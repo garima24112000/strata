@@ -3,7 +3,11 @@
 - Status: Accepted (owner, 2026-12-16, step 1.2 part B)
 - Corrected after acceptance (step 1.2 part B, implementation): the `ErrorText` length
   bound (133, not 131, characters) and the cross-protocol precedence note in section 9. Both are
-  factual slips; no decision changed.
+  factual slips; no decision changed. The owner confirmed both corrections in step 1.3.
+- Amended in step 1.3, on the owner's instruction: the planted-bug procedure (patch files checked
+  by `scripts/planted.sh`, instead of commits that are reverted) and planted bug P10. The step 1.3
+  test plan below is updated to what was built: a reference parser, time limits, statistics and
+  seeds. The parser's design is unchanged.
 - Date: 2026-12-16
 - Step: 1.2 (part A: design note; part B: corrections and decisions, then code)
 
@@ -583,12 +587,13 @@ commands is decided in ADR-002/ADR-003 at step 2.1; it is an open question in
 ## How it is tested
 
 Part B (parser, encoder, example tests, exhaustive split test, planted P8) and step 1.3
-(properties and the other planted bugs). Tests live in `protocol`. The temporary JUnit smoke test
-from step 1.1 is deleted in part B; the temporary jqwik smoke property stays until 1.3. Every
-property runs 10,000 tries (the plan's Day 1 check), with generators that include: empty and
-1-byte pieces, cuts at every structural position (inside a number, between CR and LF, at payload
-boundaries), bulk payloads with all 256 byte values including CR and LF, empty strings and arrays,
-nulls, nesting to the depth limit, and the integers `0`, `±1`, `Long.MIN_VALUE`, `Long.MAX_VALUE`.
+(properties, time limits, and the planted-bug check). Tests live in `protocol`. The temporary
+JUnit smoke test from step 1.1 was deleted in part B and the temporary jqwik smoke property in
+step 1.3. Every property runs 10,000 tries (the plan's Day 1 check), with generators that include:
+empty and 1-byte pieces, cuts at every structural position (inside a number, between CR and LF, at
+payload boundaries), bulk payloads with all 256 byte values including CR and LF, empty strings and
+arrays, nulls, nesting to the depth limit and past it, and the integers `0`, `±1`,
+`Long.MIN_VALUE`, `Long.MAX_VALUE`.
 
 ### Part B: example tests (JUnit)
 
@@ -625,33 +630,72 @@ nulls, nesting to the depth limit, and the integers `0`, `±1`, `Long.MIN_VALUE`
 
 ### Step 1.3: properties (jqwik)
 
-| Property | Checks invariant |
+All in `RespProperties`, 10,000 tries each:
+
+| Property | Checks |
 |---|---|
-| Encode then parse (`REPLY`) gives back an equal value | identity |
-| Concatenated encodings of a list of values, cut at generated points, give the same list as one piece | 1, 3 |
-| Valid streams mutated (one byte changed, inserted, deleted, or truncated) give the same outcome (values, then error kind and offset, or partial) whole and cut | 1 (errors) |
-| Several values in one buffer plus a partial one: all complete values come out in order, the position is at the boundary, and the rest completes the last value | 3 |
-| After each `next`, the whole input buffer is overwritten with random bytes; every value returned earlier is unchanged | 5 |
-| Bytes fed one at a time: the count of bytes read from input (test hook) equals the input length | 2 |
-| Generated commands (`REQUEST`) round-trip as arrays of bulk strings, in array and inline form | scope |
+| `encodeThenParseGivesTheValueBack`: encode then parse (`REPLY`), whole and cut, gives an equal value | identity |
+| `cutStreamsGiveTheSameValues`: concatenated encodings of a list of values, cut at generated points, give the same list | invariants 1, 3 |
+| `parserAgreesWithTheReference`: the parser, fed in pieces, gives what the reference parser gives for the whole stream: values, then the same error kind and offset, or the same partial state. Both modes; default limits and tight ones; valid, mutated (a byte changed, inserted or deleted, or the stream truncated) and random streams | invariant 1 for errors; this ADR's rules, read independently |
+| `severalValuesInOneBufferComeOutInOrder`: several values in one buffer plus a partial one come out one per call, in order, the position at each boundary; the rest completes the last value | invariant 3 |
+| `returnedValuesSurviveBufferReuse`: after every `next`, every consumed byte of the input buffer is overwritten with random bytes; every value returned so far is unchanged | invariant 5 |
+| `eachByteIsExaminedOnce`: however the input is cut (one byte at a time included), each consumed byte is examined exactly once (test hook `bytesExamined`) | invariant 2 |
+| `commandsRoundTripAsArraysAndInline`: generated commands (`REQUEST`), as arrays and as inline lines, with skipped `*0`, `*-1` and blank lines, give arrays of bulk strings | scope |
+
+The **reference parser** (`ReferenceParser`, test code) is written from this ADR's sections 4 to 9,
+not from `RespParser`: recursive descent over the whole input, no state kept between calls,
+integers checked with `BigInteger`. Every byte goes through one accessor that applies the
+value-size limit first and reports the end of the input, so the first rule broken in the stream
+wins. `ReferenceParserTest` checks it on every stream of the exhaustive split test.
+
+**Generators reach the edges, and prove it.** Each property records jqwik statistics and fails
+(jqwik coverage checks) if an edge it is meant to cover was never generated: every error kind in
+each mode where it can occur, a partial item in each mode, each value edge named above (the edge
+integers, empty and null values, payloads holding CR, LF and all 256 byte values, nesting exactly at
+the depth limit), and cuts between CR and LF, inside a number, right after a type byte, at the start, inside and at the
+end of a payload, inside a line, between values, empty pieces and one byte per piece.
+
+**Seeds and replay.** Each run uses a new random seed, also after a failure. A failing property
+prints its seed and the command that replays it (`-PjqwikSeed=<seed>`, read by a jqwik hook,
+`PropertyLimitsHook`). A failing input found by a property becomes a permanent example test.
+
+**Time limits.** Every test has one, so a parser that loops forever fails instead of hanging the
+build: 30 s for each JUnit Jupiter test, run in a separate thread so that a loop that never checks
+for interruption still fails; 10 s for each property try, whose parser work runs on a worker thread
+(`TryTimeLimit`; jqwik has no time limit of its own and keeps its per-property state in
+thread-locals); 5 minutes for a whole property; 20 minutes for a module's whole test task.
 
 ### Planted parser bugs
 
-Each is committed alone, marked PLANTED in its message and in the journal, run through
-`scripts/ci.sh` to show red, then reverted with `git revert` (the same procedure as step 1.1).
-Planted bugs are never counted as real bugs. P8 is planted in part B; the rest in step 1.3.
+Each planted bug is a patch file in `scripts/planted/`, listed in `scripts/planted/bugs.tsv` with
+the test that must fail. Planted bugs are never committed to the code and never counted as real
+bugs. `scripts/planted.sh` checks them all, repeatably:
 
-| Planted bug | Expected to be caught by |
+1. It refuses a dirty working tree and checks out HEAD in a temporary worktree.
+2. The unpatched code must pass the test tasks used, with nothing failed, skipped or aborted.
+3. Each patch is applied alone to a clean copy and the module's tests are run. The bug is caught
+   only if the named test FAILED (for P10, on a time limit). A compile error is not a catch. A patch
+   that no longer applies, a missing report or an overlong run is an error.
+4. It prints a table (bug, caught or MISSED, by which test) and exits non-zero if any bug is not
+   caught.
+
+It is slow (one Gradle run per bug), so it is not part of `scripts/ci.sh`. It must pass before a
+section closes. When the parser changes, a patch that no longer applies is remade so that the bug
+still means the same thing. P8 was first planted as a commit and reverted (step 1.2 part B); it is
+now a patch like the rest.
+
+| Planted bug | Must fail |
 |---|---|
-| P1. The partial number is reset at the end of each piece (lost `magnitude`) | split property |
-| P2. CR as the last byte of a piece is treated as a complete line end; the LF that starts the next piece is read as a type byte | split property |
-| P3. Off by one when a bulk payload crosses a piece boundary | split property; identity under cuts |
-| P4. The line length counter is reset per piece, so an overlong line split in two is accepted | error-equivalence property |
-| P5. When a buffer holds two values, the second is dropped (position set to limit after a value) | several-values property |
-| P6. A bulk string is returned as a slice of the input buffer | buffer-reuse property |
-| P7. `Long.MIN_VALUE` overflows (positive accumulation) | identity property with edge integers |
-| P8. The payload array is allocated at the declared length | allocation test (part B) |
-| P9. An unfinished line is rescanned from its first byte on each call | linear-work property |
+| P1. The partial number is reset at the end of each piece (lost `magnitude`) | `cutStreamsGiveTheSameValues` |
+| P2. CR as the last byte of a piece is treated as a complete line end; the LF that starts the next piece is read as a type byte | `cutStreamsGiveTheSameValues` |
+| P3. Off by one when a bulk payload crosses a piece boundary | `cutStreamsGiveTheSameValues` |
+| P4. The line length counters restart with each piece, so an overlong line split in two is accepted | `parserAgreesWithTheReference` |
+| P5. When a buffer holds two values, the second is dropped (position set to limit after a value) | `severalValuesInOneBufferComeOutInOrder` |
+| P6. A bulk string is returned as a slice of the input buffer | `returnedValuesSurviveBufferReuse` |
+| P7. `Long.MIN_VALUE` overflows (positive accumulation) | `encodeThenParseGivesTheValueBack` |
+| P8. The payload array is allocated at the declared length | `AllocationTest.aDeclared64MiBBulkWithTenBytesHoldsAtMost16KiB` |
+| P9. An unfinished line is rescanned from its first byte on each call | `eachByteIsExaminedOnce` |
+| P10. A payload copy makes no progress at the value-size limit, so the parser loops forever | `parserAgreesWithTheReference`, on its time limit |
 
 ## Worked example: `SET key value` in three pieces
 
