@@ -16,3 +16,4 @@ Backlog issues are named B1 to B8 (the plan's numbering); GitHub issue numbers d
 | ADR-005 | History checker | Day 7, extended Days 10, 11, 17, 18 | Not started | [B5 (#6)](https://github.com/garima24112000/strata/issues/6) |
 | ADR-006 | Fencing and leases | Day 18 | Not started | [B6 (#7)](https://github.com/garima24112000/strata/issues/7), [B7 (#8)](https://github.com/garima24112000/strata/issues/8) |
 | ADR-007 | Catch-up limits | Day 17 | Not started | [B8 (#9)](https://github.com/garima24112000/strata/issues/9) |
+| [ADR-008](008-resp2-parser.md) | RESP2 parser and encoder | Day 1 | Proposed | None |
