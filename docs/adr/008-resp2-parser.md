@@ -1,6 +1,6 @@
 # ADR-008: RESP2 parser and encoder
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-12-16, step 1.2 part B)
 - Date: 2026-12-16
 - Step: 1.2 (part A: design note; part B: corrections and decisions, then code)
 
