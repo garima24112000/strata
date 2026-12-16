@@ -4,15 +4,20 @@
 #   scripts/ci.sh             Run every check on the HEAD commit. Needs no GitHub access.
 #   scripts/ci.sh --publish   Same, and post the result as the GitHub commit status "local-ci".
 #                             HEAD must already be on GitHub, and gh must be logged in.
+#   scripts/ci.sh --check-reports DIR
+#                             Only step 4's test-report checks, on a tree already built in DIR (for
+#                             diagnosing, or proving a check fires). Builds nothing, posts nothing.
 #
 # What it does:
 #   1. Refuses to run if the working tree has any uncommitted or untracked change.
 #   2. Checks out exactly HEAD into a temporary git worktree, so uncommitted or ignored files in
 #      this clone cannot affect the result.
-#   3. Runs ./gradlew clean build there (no build cache, no daemon) and prints the tests run per
-#      JUnit Platform engine. Zero tests run is a failure.
-#   4. Keeps the full log and test reports in build/ci/<commit>/ (gitignored).
-#   5. Always removes the worktree: on success, failure, Ctrl-C or SIGTERM.
+#   3. Runs ./gradlew clean build there (no build cache, no daemon).
+#   4. Reads the test reports. Prints the tests run per JUnit Platform engine and the tries of every
+#      jqwik property (10,000 tries count as one test). Fails if zero tests ran, if the two report
+#      formats disagree on the count, or if any test or test class was skipped or aborted.
+#   5. Keeps the full log and test reports in build/ci/<commit>/ (gitignored).
+#   6. Always removes the worktree: on success, failure, Ctrl-C or SIGTERM.
 #
 # With --publish, "pending" is posted before the build. The final state is "failure" unless every
 # check passed: success is posted only from the end of a fully passing run, never from an
@@ -24,18 +29,102 @@
 set -euo pipefail
 
 readonly CONTEXT="local-ci"
+script_dir=$(cd "$(dirname "$0")" && pwd)
 
 publish=0
-for arg in "$@"; do
-  case "$arg" in
+check_only=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
     --publish) publish=1 ;;
-    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
-    *) echo "ci: unknown argument: $arg" >&2; exit 2 ;;
+    --check-reports) [ "$#" -ge 2 ] || { echo "ci: --check-reports needs a directory" >&2; exit 2; }
+                     check_only=$2; shift ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    *) echo "ci: unknown argument: $1" >&2; exit 2 ;;
   esac
+  shift
 done
 
 say() { printf 'ci: %s\n' "$*"; }
 die() { printf 'ci: %s\n' "$*" >&2; exit 2; }
+
+# Step 4. Reads the reports under $1; prints what ran; returns 1 and sets $description if a check
+# fails. The parsing is in scripts/test-reports.sh, shared with scripts/planted.sh.
+check_reports() {
+  local dir=$1 tool reports gradle_total gradle_skipped platform_total engine_table notpassed tries
+  tool="$script_dir/test-reports.sh"
+  reports=$(find "$dir" -path '*/build/test-results/*/open-test-report.xml' -type f | sort)
+  engine_table=""; notpassed=""; tries=""; platform_total=0
+  if [ -n "$reports" ]; then
+    # shellcheck disable=SC2086
+    engine_table=$("$tool" engines $reports)
+    # shellcheck disable=SC2086
+    notpassed=$("$tool" skipped $reports)
+    # shellcheck disable=SC2086
+    tries=$("$tool" tries $reports)
+    platform_total=$(printf '%s\n' "$engine_table" | awk -F'\t' 'NF { n += $2 } END { print n + 0 }')
+  fi
+  gradle_total=$(find "$dir" -path '*/build/test-results/*/TEST-*.xml' -type f -exec cat {} + 2>/dev/null \
+    | awk 'match($0, /<testsuite [^>]*/) { s = substr($0, RSTART, RLENGTH)
+             if (match(s, / tests="[0-9]+"/)) n += substr(s, RSTART + 8, RLENGTH - 9) }
+           END { print n + 0 }')
+  gradle_skipped=$(find "$dir" -path '*/build/test-results/*/TEST-*.xml' -type f -exec cat {} + 2>/dev/null \
+    | awk 'match($0, /<testsuite [^>]*/) { s = substr($0, RSTART, RLENGTH)
+             if (match(s, / skipped="[0-9]+"/)) n += substr(s, RSTART + 10, RLENGTH - 11) }
+           END { print n + 0 }')
+
+  echo
+  echo "Tests per engine:"
+  if [ -n "$engine_table" ]; then
+    printf '%s\n' "$engine_table" | awk -F'\t' '{ printf "%-16s %4d run: %d successful, %d failed, %d aborted, %d skipped\n", $1, $2, $3, $4, $5, $6 }'
+  else
+    echo "  (no Open Test Reporting output found)"
+  fi
+  echo "Total: $platform_total by engine; $gradle_total in Gradle's JUnit XML ($gradle_skipped skipped there)"
+  echo
+  echo "jqwik properties (each counts as one test above):"
+  if [ -n "$tries" ]; then
+    printf '%s\n' "$tries" | awk -F'\t' '{ printf "  %-62s %6d tries, %6d checks\n", $1, $2, $3 }'
+  else
+    echo "  (none)"
+  fi
+  if [ -n "$notpassed" ]; then
+    echo
+    echo "Skipped or aborted (CI accepts none):"
+    printf '%s\n' "$notpassed" | awk -F'\t' '{ printf "  %-8s %-9s %s%s\n", $1, $2, $3, ($4 != "" ? "  (" $4 ")" : "") }'
+  fi
+
+  if [ "$platform_total" -eq 0 ]; then
+    description="zero tests ran"
+    return 1
+  fi
+  if [ "$platform_total" -ne "$gradle_total" ]; then
+    description="test counts disagree: $platform_total by engine, $gradle_total in Gradle XML"
+    return 1
+  fi
+  local n failed
+  failed=$(printf '%s\n' "$engine_table" | awk -F'\t' 'NF { n += $4 } END { print n + 0 }')
+  if [ "$failed" -gt 0 ]; then
+    description="$failed tests failed"
+    return 1
+  fi
+  n=$(printf '%s' "$notpassed" | awk 'NF { n++ } END { print n + 0 }')
+  if [ "$n" -gt 0 ] || [ "$gradle_skipped" -gt 0 ]; then
+    description="skipped or aborted: $n in the engine reports, $gradle_skipped in Gradle XML"
+    return 1
+  fi
+  return 0
+}
+
+if [ -n "$check_only" ]; then
+  [ -d "$check_only" ] || die "--check-reports: no such directory: $check_only"
+  description=""
+  if check_reports "$check_only"; then
+    say "report checks PASS for $check_only"
+    exit 0
+  fi
+  say "report checks FAIL for $check_only: $description"
+  exit 1
+fi
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
 cd "$root"
@@ -196,61 +285,22 @@ build_rc=0
 wait "$build_pid" || build_rc=$?
 build_pid=""
 
-# Tests per engine, from the JUnit Open Test Reporting XML (one TEST event per test, with its
-# engine in the unique ID), cross-checked against the Gradle JUnit XML totals.
-reports=$(find "$wt" -path '*/build/test-results/*/open-test-report.xml' -type f | sort)
-engine_table=""
-platform_total=0
-if [ -n "$reports" ]; then
-  # shellcheck disable=SC2086
-  engine_table=$(awk '
-    /<e:started / && /<junit:type>TEST<\/junit:type>/ {
-      match($0, / id="[^"]*"/); id = FILENAME ":" substr($0, RSTART + 5, RLENGTH - 6)
-      match($0, /\[engine:[^]]*\]/); engine[id] = substr($0, RSTART + 8, RLENGTH - 9)
-    }
-    /<e:finished / {
-      match($0, / id="[^"]*"/); id = FILENAME ":" substr($0, RSTART + 5, RLENGTH - 6)
-      if (id in engine) {
-        match($0, /status="[^"]*"/); st = substr($0, RSTART + 8, RLENGTH - 9)
-        e = engine[id]; total[e]++; count[e "|" st]++
-      }
-    }
-    END {
-      for (e in total)
-        printf "%-16s %4d run: %d successful, %d failed, %d aborted, %d skipped\n", e, total[e],
-          count[e "|SUCCESSFUL"], count[e "|FAILED"], count[e "|ABORTED"], count[e "|SKIPPED"]
-    }' $reports | sort)
-  platform_total=$(printf '%s\n' "$engine_table" | awk 'NF { n += $2 } END { print n + 0 }')
-fi
-gradle_total=$(find "$wt" -path '*/build/test-results/*/TEST-*.xml' -type f -exec cat {} + 2>/dev/null \
-  | awk 'match($0, /<testsuite [^>]*/) { s = substr($0, RSTART, RLENGTH)
-           if (match(s, / tests="[0-9]+"/)) n += substr(s, RSTART + 8, RLENGTH - 9) }
-         END { print n + 0 }')
-
-{
-  echo
-  echo "Tests per engine (commit $short):"
-  if [ -n "$engine_table" ]; then printf '%s\n' "$engine_table"; else echo "  (no Open Test Reporting output found)"; fi
-  echo "Total: $platform_total by engine; $gradle_total in Gradle's JUnit XML"
-} | tee -a "$log"
+reports_rc=0
+check_reports "$wt" > "$out/reports.txt" || reports_rc=$?
+{ echo "Commit $short"; cat "$out/reports.txt"; } | tee -a "$log"
 
 if [ "$build_rc" -ne 0 ]; then
   description="gradle build failed (exit $build_rc)"
   say "$description"
   exit 1
 fi
-if [ "$platform_total" -eq 0 ]; then
-  description="zero tests ran"
-  say "$description"
-  exit 1
-fi
-if [ "$platform_total" -ne "$gradle_total" ]; then
-  description="test counts disagree: $platform_total by engine, $gradle_total in Gradle XML"
+if [ "$reports_rc" -ne 0 ]; then
   say "$description"
   exit 1
 fi
 
-summary=$(printf '%s\n' "$engine_table" | awk 'NF { printf "%s%s %d", sep, $1, $2; sep = ", " }')
+engine_table=$("$script_dir/test-reports.sh" engines $(find "$wt" -path '*/build/test-results/*/open-test-report.xml' -type f | sort))
+summary=$(printf '%s\n' "$engine_table" | awk -F'\t' 'NF { printf "%s%s %d", sep, $1, $2; sep = ", " }')
 description="passed: $summary tests; $(uname -s) $(uname -m), JDK $(java -version 2>&1 | awk -F'"' 'NR==1{print $2}')"
 description=${description:0:140}
 result="success"
