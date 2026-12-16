@@ -6,3 +6,6 @@ build/
 .DS_Store
 .jqwik-database
 .kotlin/
+# VS Code and its Java extension (Eclipse JDT writes compiled output to <project>/bin)
+.vscode/
+bin/
