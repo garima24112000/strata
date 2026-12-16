@@ -52,3 +52,53 @@ Purpose: every bug and surprise, planted or real, with its reproduction, root ca
   cannot trap a signal that was ignored when it started. So `scripts/ci.sh &` from another script
   cannot be stopped with SIGINT; use SIGTERM, which is handled the same way. Interactive Ctrl-C
   works.
+
+### 2026-12-16 · Step 1.2 · PLANTED: bulk payload allocated at its declared length (P8)
+- Symptom: a client that declares a 64 MiB bulk string and sends 10 bytes makes the parser hold
+  64 MiB.
+- How found: planted on purpose to prove the allocation test catches it (ADR-008, P8).
+- Minimal reproduction: at commit 5634ec1, `RespParser.forRequests(RespLimits.defaults())` fed
+  `*1\r\n$67108864\r\n0123456789`; `retainedCapacity()` is 67108864.
+- Root cause: `finishNumber` allocated `new byte[declared]` instead of
+  `new byte[Math.min(declared, INITIAL_PAYLOAD_CAPACITY)]`.
+- Fix commit: 16e63b1 (`git revert` of 5634ec1; the tree equals 8542b77's).
+- Regression test: `AllocationTest`. On 5634ec1, `scripts/ci.sh --publish` failed with
+  `aDeclared64MiBBulkWithTenBytesHoldsAtMost16KiB`: "retained 67108864 bytes for 10 received", and
+  `payloadCapacityGrowsWithTheBytesReceived`: "capacity 1000000 after 40000 bytes"; 201 of 203
+  JUnit tests passed; local-ci failure posted.
+- Planted or real: planted (not counted as a real bug).
+
+### 2026-12-16 · Step 1.2 · VS Code's Java extension builds the working tree at the same time
+- Symptom: `./gradlew :protocol:test` failed in `:build-logic:compileKotlin` with "Source file or
+  directory not found: .../build-logic/build/generated-sources/kotlin-dsl-external-plugin-spec-builders/
+  .../PluginSpecBuilders.kt". A later run printed an RMI stack trace (Kotlin daemon traffic) but
+  passed. Two untracked folders appeared: `.vscode/` and `build-logic/bin/`.
+- How found: the first local test run after adding Java sources. `ps` showed Gradle and Kotlin
+  compiler processes started by the Red Hat Java extension (`redhat.java-1.59.0`) about nine
+  minutes earlier, when the Java files appeared.
+- Minimal reproduction: open the repository in VS Code with the Java extension, add a Java file,
+  and run `./gradlew :protocol:test` from a terminal while the extension imports the project.
+- Root cause: two Gradle builds of the same project directory ran concurrently and both wrote
+  `build-logic/build`; one deleted generated sources the other was compiling. Not a defect in
+  Strata. The extension also writes compiled output to `<project>/bin` and settings to `.vscode/`.
+- Fix commit: 8542b77 ignores `.vscode/` and `bin/`, so `scripts/ci.sh` does not refuse a tree
+  that the editor dirtied. The race itself needs no fix in the repository: `scripts/ci.sh` builds
+  in its own temporary worktree, so CI cannot hit it. Local runs that fail this way can simply be
+  rerun once the extension is idle.
+- Regression test: none (environment).
+- Planted or real: real (a surprise in the environment, not a Strata bug).
+
+### 2026-12-16 · Step 1.2 · CI took about three minutes instead of about fifteen seconds
+- Symptom: `scripts/ci.sh` on da842d8 reported "BUILD SUCCESSFUL in 3m 18s"; step 1.1's runs
+  reported 12s to 15s with the same task list.
+- How found: the owner noticed the step 1.2 part A run time.
+- Minimal reproduction: not reproducible on demand; it depends on machine load.
+- Root cause: the machine, not the repository. The two logs (06a319f, 12s; da842d8, 3m 18s) run
+  identical tasks, and da842d8 changed only documentation. During the slow runs the load average
+  was about 17 to 47 on 8 cores, a long-running virtual machine (Apple Virtualization framework,
+  up 23 days) used about 2.4 to 2.7 cores, and swap was 13.2 to 13.6 GB used of 14.3 GB. In the
+  0a92369 run (2m 50s), all test suites together took 5.4 s by their own XML timings; the rest was
+  Gradle, Kotlin and javac start-up and compilation, competing for CPU and memory.
+- Fix commit: none. Processes Strata did not start were left running.
+- Regression test: none. The numbers are in results/results-log.md.
+- Planted or real: real (environment).
