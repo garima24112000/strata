@@ -11,6 +11,19 @@ Purpose: small decisions and changes of direction that do not need an ADR.
 - Alternatives considered:
 ```
 
+## Open questions
+
+Undecided. Each is settled by the step named, and the answer is then recorded as an entry below
+(or in an ADR).
+
+| Question | Settle by |
+|---|---|
+| How lists and hashes are stored in the LSM engine. | Step 5.1 |
+| What eviction means for data already in SSTables. | Step 12.1 |
+| How commit gating is tested before the WAL exists. | Step 2.1 |
+| The plan's Day 15 asks for one profiled optimization; its completion checklist asks for three. Which applies. | Step 15.2 |
+| What to cut if sections overrun. | End of Section 5 |
+
 ## Entries
 
 ### 2026-12-15 · Step 0.2 · The project plan stays private
@@ -32,3 +45,12 @@ Purpose: small decisions and changes of direction that do not need an ADR.
   manual test, not when its calendar day ends.
 - Why: the gates are the evidence; closing on a date would allow unfinished work to be counted as done.
 - Alternatives considered: time-box each section to its calendar day and carry leftovers forward.
+
+### 2026-12-16 · Step 0.3 · Commits use the GitHub noreply address; history rewritten once
+- Decision: every commit is authored with the owner's GitHub noreply address. The author address
+  on all existing commits was rewritten once, and the GitHub repository was recreated, during
+  setup and before anyone else used the repository. Commit hashes in the build log were updated
+  to match.
+- Why: keep a personal address out of a public history. Rewriting was safe only because no one
+  else had cloned or built on the repository.
+- Alternatives considered: keep the original history; change the address only for new commits.
