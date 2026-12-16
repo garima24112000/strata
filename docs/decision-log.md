@@ -67,3 +67,68 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   and risk table set the real gate: ordering, visibility and persistence failure are built and
   tested before any SSTable code.
 - Alternatives considered: keep "after Section 4" for both; gate B2 entirely before Section 6.
+
+### 2026-12-16 · Step 1.1 · jqwik pinned to 1.9.3
+- Decision: use jqwik 1.9.3 and do not upgrade to 1.10 or later. The pin and its reason are also
+  in a comment in `gradle/libs.versions.toml`.
+- Why: 1.10 added a usage request from its author and prints an extra line on every run, so the
+  project stays on 1.9.3. The licence (EPL-2.0) did not change.
+- Alternatives considered: jqwik 1.10.2 (current release); our own seeded generator instead of jqwik.
+
+### 2026-12-16 · Step 1.1 · JUnit 5.13.4
+- Decision: JUnit BOM 5.13.4, the latest patch of 5.13 (JUnit Platform 1.13.4).
+- Why: jqwik 1.9.3 is built against JUnit Platform 1.13.1, so the 5.13 line keeps both engines on
+  the same platform minor version. Both engines were confirmed to run in the step 1.1 build.
+- Alternatives considered: JUnit 5.14.5 (platform 1.14, what jqwik 1.10 needs); JUnit 6.1.3.
+
+### 2026-12-16 · Step 1.1 · Module graph and base package
+- Decision: base package `io.github.garima24112000.strata`, one subpackage per module. The
+  permitted module dependencies are a table in `build-logic/src/main/kotlin/ModuleGraph.kt`:
+
+  | Module | May depend on |
+  |---|---|
+  | protocol | nothing |
+  | storage | nothing |
+  | engine | storage |
+  | replication | engine, storage |
+  | server | protocol, engine, replication |
+  | bench | server, engine, storage, protocol |
+  | demo | server |
+  | faults | nothing (for now) |
+
+  The table lists what is permitted; a module declares only what its code uses now, so in step 1.1
+  no module declares any Strata dependency. Any module's tests may use faults; faults must never be
+  on a production module's runtime classpath. `verifyModuleGraph` runs in every module's `check`
+  and fails the build on a declared edge outside the table or on faults in a resolved
+  `runtimeClasspath` (also transitively).
+- Expected change: faults → storage in Section 7 (simulated disk), with storage's tests using
+  faults. That will be a deliberate change to this table, recorded here, not a workaround.
+- Why: protocol and storage stay independent of the rest; replication ships WAL records and
+  SSTables, so it may use storage directly; fault injection cannot leak into production code.
+- Alternatives considered: `dev.strata` as base package (domain not owned); declaring every
+  permitted edge now (would add dependencies no code uses).
+
+### 2026-12-16 · Step 1.1 · No GitHub Actions; CI is scripts/ci.sh
+- Decision: GitHub Actions is not used anywhere in this project, now or later. CI is
+  `scripts/ci.sh`: it refuses a dirty tree, builds exactly HEAD in a temporary worktree with
+  `./gradlew clean build` (no build cache, no daemon), prints the tests run per engine, and fails on
+  zero tests. With `--publish` it posts the GitHub commit status "local-ci", which is a required
+  check on main. Every step ends with `scripts/ci.sh --publish`.
+- Why: GitHub Actions does not work on the owner's account.
+- Limits, stated plainly: results are self-reported from one machine (the owner's Mac), so they
+  are weaker evidence than hosted CI. A "local-ci" success says the script passed there; it does
+  not prove it to anyone else. Anyone can reproduce a result by running `scripts/ci.sh` on the same
+  commit from a fresh clone, without GitHub access. Nightly suites will run as a scheduled job on
+  the Mac from Section 6. Linux-only tests, such as LazyFS, will run in Docker.
+- Replaces hosted wrapper validation: the wrapper jar was checked against Gradle's published
+  SHA-256 when it was generated, and `gradle-wrapper.properties` pins the distribution's SHA-256.
+- Alternatives considered: GitHub Actions (does not work on this account); another hosted CI
+  service; no published status at all.
+
+### 2026-12-16 · Step 1.1 · Tests are counted per engine from Open Test Reporting XML
+- Decision: the test task writes JUnit's Open Test Reporting XML (needs
+  `junit-platform-reporting` on the test runtime classpath); `scripts/ci.sh` counts tests per engine
+  from it and cross-checks the total against Gradle's JUnit XML.
+- Why: Gradle's JUnit XML does not say which engine ran a test; the Open Test Reporting events carry
+  the engine in each test's unique ID.
+- Alternatives considered: inferring the engine from the test class; parsing jqwik's stdout report.
