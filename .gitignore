@@ -1,0 +1,6 @@
+private/
+build/
+.gradle/
+.idea/
+*.class
+.DS_Store
