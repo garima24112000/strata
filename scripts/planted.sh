@@ -122,6 +122,10 @@ tmp=$(mktemp -d "${tmpbase%/}/strata-planted.XXXXXX")
 wt="$tmp/worktree"
 git worktree add --detach --quiet "$wt" "$sha"
 say "checking $short in $wt"
+# From here on, everything is read from the worktree (HEAD), not from the working tree, which may
+# change while this runs.
+manifest="$wt/scripts/planted/bugs.tsv"
+reports_tool="$wt/scripts/test-reports.sh"
 
 reset_worktree() {
   git -C "$wt" reset --quiet --hard "$sha"
@@ -172,8 +176,8 @@ for task in $tasks; do
     say "baseline FAILED: $task exited $rc on the unpatched code; see $log"
     exit 1
   fi
-  engines=$(scripts/test-reports.sh engines "$report")
-  notpassed=$(scripts/test-reports.sh skipped "$report")
+  engines=$("$reports_tool" engines "$report")
+  notpassed=$("$reports_tool" skipped "$report")
   printf '%s\n' "$engines" | awk -F'\t' '{ printf "planted:   %-14s %5d tests, %d failed, %d aborted, %d skipped\n", $1, $2, $4, $5, $6 }'
   if [ -n "$notpassed" ] || printf '%s\n' "$engines" | awk -F'\t' '$4 + $5 + $6 > 0 { bad = 1 } END { exit !bad }'; then
     printf '%s\n' "$notpassed"
@@ -189,10 +193,10 @@ for id in "${ids[@]}"; do
   log="$out/$id.log"
   reset_worktree
   result=""; detail=""; failing=""
-  if ! git -C "$wt" apply --check "$root/scripts/planted/$patch" 2>"$out/$id.apply.txt"; then
+  if ! git -C "$wt" apply --check "$wt/scripts/planted/$patch" 2>"$out/$id.apply.txt"; then
     result="ERROR"; detail="patch no longer applies (see $id.apply.txt)"
   else
-    git -C "$wt" apply "$root/scripts/planted/$patch"
+    git -C "$wt" apply "$wt/scripts/planted/$patch"
     say "$id: $(field "$id" 6)"
     rc=0; run_task "$task" "$log" || rc=$?
     report=$(report_of "$task")
@@ -204,7 +208,7 @@ for id in "${ids[@]}"; do
     elif [ ! -f "$report" ]; then
       result="ERROR"; detail="no test report (Gradle exit $rc)"
     else
-      failing=$(scripts/test-reports.sh failed "$report")
+      failing=$("$reports_tool" failed "$report")
       printf '%s\n' "$failing" >"$out/$id.failed.txt"
       line=$(printf '%s\n' "$failing" | awk -F'\t' -v t="$expected" '$1 == t { print; exit }')
       if [ -z "$line" ]; then
