@@ -4,3 +4,5 @@ build/
 .idea/
 *.class
 .DS_Store
+.jqwik-database
+.kotlin/
