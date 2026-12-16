@@ -141,3 +141,62 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   files. `.idea/` was already ignored for the same reason. See the journal entry of the same day.
 - Alternatives considered: deleting the folders (the editor recreates them); committing
   `.vscode/settings.json` (a personal editor setting).
+
+### 2026-12-16 · Step 1.3 · Planted bugs are patch files checked by scripts/planted.sh
+- Decision: planted bugs are no longer committed and reverted. Each is a patch file in
+  `scripts/planted/`, listed in `bugs.tsv` with the test that must fail. `scripts/planted.sh`
+  applies each alone to HEAD in a temporary worktree and requires that test to fail; the unpatched
+  code must pass first. It is not part of `scripts/ci.sh` because it is slow, and it must pass
+  before a section closes. ADR-008's test plan was amended to match.
+- Why: the owner's instruction. A committed-and-reverted bug proves the tests caught it once, on
+  that commit; a patch file can be checked again whenever the code or the tests change, and a
+  patch that stops applying shows that the check needs attention.
+- Alternatives considered: keep commit-and-revert (step 1.1, P8 in step 1.2); run the planted
+  bugs inside `scripts/ci.sh` (too slow for every commit).
+
+### 2026-12-16 · Step 1.3 · Time limits for every test
+- Decision: JUnit Jupiter tests: 30 s each, in a separate thread. jqwik property tries: 10 s each,
+  with the parser work on a worker thread (`TryTimeLimit`); after one try overruns, the property's
+  later tries fail at once. A whole property: 5 minutes. A module's test task: 20 minutes (Gradle's
+  task timeout, the backstop).
+- Why: a parser that loops forever must fail a named test, not hang the build. A test running in
+  the test thread cannot be stopped while it spins in a loop that never checks for interruption,
+  so the work runs elsewhere and the test thread stops waiting. jqwik has no time limit and keeps
+  its per-property state in thread-locals, so only each try's parser work, not the whole property,
+  can be moved to another thread. Measured on this machine under heavy load: the slowest JUnit
+  Jupiter test took 0.28 s (about a hundredth of its limit), and a property's 10,000 tries took 16
+  to 37 s (2 to 4 ms a try on average, against 10 s a try and 5 minutes a property), so the limits
+  should not fail a correct but slow run.
+- Alternatives considered: only Gradle's task timeout (it would not name the test); JUnit's
+  default same-thread timeout (it cannot stop a spinning loop); stopping the JVM from a watchdog
+  (the hung test would not be reported as failed).
+
+### 2026-12-16 · Step 1.3 · Property seeds, replay and generator settings
+- Decision: properties use a new random seed on every run, also after a failure
+  (`jqwik.failures.after.default = RANDOM_SEED`). A failure prints its seed and a replay command;
+  `-PjqwikSeed=<seed>` fixes the seed for a run. jqwik's reports go to the JUnit Platform, so the
+  tries of each property are in the Open Test Reporting XML. Stream-level generators use uniform
+  list sizes and no jqwik edge cases; the generators weight their own edge values instead, and
+  coverage checks prove each edge is reached.
+- Why: a fixed or replayed seed would test the same inputs every run. With jqwik's defaults, 54%
+  of generated streams were empty and most others held one value (measured with the properties'
+  statistics; see the journal).
+- Alternatives considered: replaying the previous failing seed first (jqwik's default, but the
+  owner asked for a new seed each run); a fixed seed per property.
+
+### 2026-12-16 · Step 1.3 · ci.sh --check-reports
+- Decision: `scripts/ci.sh --check-reports DIR` runs only the test-report checks on a tree already
+  built in DIR. It builds nothing and posts nothing.
+- Why: to prove that a check fires (for example that a skipped test fails CI) without committing
+  a skipped test, since a normal run tests only committed code. The normal run calls the same
+  function.
+- Alternatives considered: committing a skipped test and reverting it.
+
+### 2026-12-16 · Step 1.3 · Parser playground in test code, run through Gradle
+- Decision: `ParserPlayground` is a `main` class in the protocol module's test code, run with
+  `./gradlew -q --console=plain :protocol:playground` (a `JavaExec` task on the test runtime
+  classpath).
+- Why: it is for manual testing and must never be in the production jar; it uses package-private
+  test views of the parser's state. Gradle supplies the JDK 21 toolchain and the classpath.
+- Alternatives considered: a separate tools module (production code); a shell script calling
+  `java` directly (needs the right JDK and classpath by hand).
