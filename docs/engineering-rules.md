@@ -9,6 +9,7 @@ A change is done when it has:
 - tests at the right layer;
 - crash points and error injection for any new persistence step;
 - the history checker still passing;
+- the planted-bug check (`scripts/planted.sh`) passing, before a section closes;
 - an ADR if a design decision changed;
 - a row in the [results log](../results/results-log.md) if it produced a number;
 - [guarantees.md](guarantees.md) and the [journal](journal.md) updated where relevant.
@@ -19,13 +20,23 @@ A change is done when it has:
 - A test is never weakened, skipped, disabled or deleted to make the build pass. A test that looks
   wrong is raised and discussed, not edited away.
 - Nothing is reported as passing unless it was run on that commit, and the real output is kept.
+- Every test has a time limit, so code that loops forever fails a test instead of hanging the
+  build (JUnit Jupiter tests, each property try, each property, and each module's test task).
+- Property tests use a new random seed on every run. A failure prints its seed and the command
+  that replays it; the failing input then becomes a permanent example test.
 
 ## Planted bugs
 
-To prove that the tests catch what they claim to catch, bugs are sometimes planted on purpose:
-one commit adds the bug, CI is shown failing on it, and the next commit reverts it. The commit
-subject says "PLANTED", and the [journal](journal.md) entry is marked "planted". Planted bugs are
-never counted as real bugs.
+To prove that the tests catch what they claim to catch, bugs are planted on purpose. Each planted
+bug is a patch file in `scripts/planted/`, listed in `scripts/planted/bugs.tsv` with the test that
+must fail; it is never committed to the code. `scripts/planted.sh` checks them repeatably: in a
+temporary worktree of HEAD, the unpatched code must pass first; then each patch is applied alone
+and the module's tests are run, and the named test must FAIL (on a time limit, for a bug that
+loops forever). A compile error is not a catch, and a patch that no longer applies is an error.
+It prints a table of bug, caught or MISSED, and the test that caught it, and exits non-zero if any
+bug is missed. It is slow, so it is not part of `scripts/ci.sh`; it must pass before a section
+closes. Planted bugs are marked "planted" in the [journal](journal.md) and are never counted as
+real bugs.
 
 ## Design decisions
 
@@ -57,6 +68,8 @@ never counted as real bugs.
 - GitHub Actions is not used, now or later: no workflow files and no hosted CI. CI is
   `scripts/ci.sh`. It builds and tests exactly the HEAD commit in a temporary git worktree and
   needs no GitHub access. See the [decision log](decision-log.md) for why, and for its limits.
+- CI fails if any test fails, if no test ran, or if any test or test class is skipped or aborted.
+  It prints the tries of each property, since a property with 10,000 tries counts as one test.
 - `scripts/ci.sh --publish` also posts the commit status "local-ci", which the main branch
   requires. Every step ends with it, after the step's last commit is pushed.
 
