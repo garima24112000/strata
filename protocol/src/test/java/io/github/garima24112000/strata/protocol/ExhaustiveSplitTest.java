@@ -15,7 +15,6 @@ import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
-import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -29,7 +28,11 @@ import org.junit.jupiter.params.provider.MethodSource;
  */
 class ExhaustiveSplitTest {
 
-    record Case(String name, Supplier<RespParser> parser, byte[] input) {
+    record Case(String name, boolean request, RespLimits limits, byte[] input) {
+        RespParser parser() {
+            return request ? RespParser.forRequests(limits) : RespParser.forReplies(limits);
+        }
+
         @Override
         public String toString() {
             return name;
@@ -37,11 +40,11 @@ class ExhaustiveSplitTest {
     }
 
     private static Case reply(String name, RespLimits limits, String input) {
-        return new Case("REPLY " + name, () -> RespParser.forReplies(limits), bytes(input));
+        return new Case("REPLY " + name, false, limits, bytes(input));
     }
 
     private static Case request(String name, RespLimits limits, String input) {
-        return new Case("REQUEST " + name, () -> RespParser.forRequests(limits), bytes(input));
+        return new Case("REQUEST " + name, true, limits, bytes(input));
     }
 
     static List<Case> cases() {
@@ -89,7 +92,7 @@ class ExhaustiveSplitTest {
     void theCasesCoverEveryErrorKind() {
         Set<Kind> seen = EnumSet.noneOf(Kind.class);
         for (Case c : cases()) {
-            TestSupport.Outcome whole = TestSupport.runWhole(c.parser().get(), c.input());
+            TestSupport.Outcome whole = TestSupport.runWhole(c.parser(), c.input());
             if (whole.errorKind() != null) {
                 seen.add(whole.errorKind());
             }
@@ -102,7 +105,7 @@ class ExhaustiveSplitTest {
     void everySplitGivesTheWholeStreamsOutcome(Case c) {
         byte[] in = c.input();
         int n = in.length;
-        TestSupport.Outcome whole = TestSupport.runWhole(c.parser().get(), in);
+        TestSupport.Outcome whole = TestSupport.runWhole(c.parser(), in);
         assertFalse(whole.values().isEmpty() && whole.errorKind() == null && !whole.partial(),
                 "a case should produce something");
 
@@ -124,7 +127,7 @@ class ExhaustiveSplitTest {
     }
 
     private static void check(Case c, TestSupport.Outcome expected, List<byte[]> pieces, String how) {
-        TestSupport.Outcome actual = TestSupport.run(c.parser().get(), pieces);
+        TestSupport.Outcome actual = TestSupport.run(c.parser(), pieces);
         assertEquals(expected, actual, c.name() + ", " + how);
     }
 
