@@ -147,7 +147,8 @@ if [ "$publish" -eq 1 ]; then
   pending_posted=1
 fi
 
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/strata-ci.XXXXXX")
+tmpbase=${TMPDIR:-/tmp}
+tmp=$(mktemp -d "${tmpbase%/}/strata-ci.XXXXXX")
 wt="$tmp/worktree"
 git worktree add --detach --quiet "$wt" "$sha"
 say "testing $short in $wt"
