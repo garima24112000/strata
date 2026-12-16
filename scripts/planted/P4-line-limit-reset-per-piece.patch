@@ -1,0 +1,40 @@
+diff --git a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+index 7777b04..7e9f63e 100644
+--- a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
++++ b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+@@ -102,6 +102,7 @@ public final class RespParser {
+ 
+     // INLINE: content bytes so far (the ending CR and LF do not count)
+     private int inlineLength;
++    private int lineBase; // PLANTED P4
+ 
+     private RespParser(Mode mode, RespLimits limits) {
+         this.mode = mode;
+@@ -130,6 +131,10 @@ public final class RespParser {
+         if (state == State.FAILED) {
+             throw new IllegalStateException("parser already failed: " + failure.getMessage(), failure);
+         }
++        lineBase = line.length(); // PLANTED P4: line length counters restart with each piece
++        if (state == State.INLINE) {
++            inlineLength = 0;
++        }
+         while (in.hasRemaining()) {
+             if (state == State.START && stack.isEmpty()) {
+                 itemStart = offset;
+@@ -400,6 +405,7 @@ public final class RespParser {
+     private void beginLine(boolean isError) {
+         state = State.LINE;
+         lineIsError = isError;
++        lineBase = 0;
+     }
+ 
+     private void lineByte(byte b) throws RespProtocolException {
+@@ -410,7 +416,7 @@ public final class RespParser {
+         if (b == '\n') {
+             throw crlf();
+         }
+-        if (line.length() >= limits.maxLineLength()) {
++        if (line.length() - lineBase >= limits.maxLineLength()) {
+             throw fail(Kind.LINE_TOO_LONG, "line too long");
+         }
+         line.append(b);

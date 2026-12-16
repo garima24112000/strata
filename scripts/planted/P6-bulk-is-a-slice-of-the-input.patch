@@ -1,0 +1,121 @@
+diff --git a/protocol/src/main/java/io/github/garima24112000/strata/protocol/BulkString.java b/protocol/src/main/java/io/github/garima24112000/strata/protocol/BulkString.java
+index 153a9ca..47cb80b 100644
+--- a/protocol/src/main/java/io/github/garima24112000/strata/protocol/BulkString.java
++++ b/protocol/src/main/java/io/github/garima24112000/strata/protocol/BulkString.java
+@@ -5,10 +5,30 @@ import java.util.Arrays;
+ 
+ /** RESP2 bulk string. Holds any bytes, including CR and LF. Equality compares contents. */
+ public final class BulkString implements RespValue {
+-    private final byte[] bytes;
++    private final byte[] array;
++    private final ByteBuffer slice; // PLANTED P6: may be a view of the parser's input buffer
+ 
+     private BulkString(byte[] bytes) {
+-        this.bytes = bytes;
++        this.array = bytes;
++        this.slice = null;
++    }
++
++    private BulkString(ByteBuffer slice) {
++        this.array = null;
++        this.slice = slice;
++    }
++
++    static BulkString slice(ByteBuffer slice) {
++        return new BulkString(slice);
++    }
++
++    private byte[] bytes() {
++        if (slice == null) {
++            return array;
++        }
++        byte[] out = new byte[slice.remaining()];
++        slice.duplicate().get(out);
++        return out;
+     }
+ 
+     /** Copies {@code bytes}. */
+@@ -28,34 +48,34 @@ public final class BulkString implements RespValue {
+ 
+     /** The internal array; callers in this package must not modify it. */
+     byte[] internalBytes() {
+-        return bytes;
++        return bytes();
+     }
+ 
+     public int length() {
+-        return bytes.length;
++        return bytes().length;
+     }
+ 
+     /** A copy of the bytes. */
+     public byte[] toByteArray() {
+-        return bytes.clone();
++        return bytes().clone();
+     }
+ 
+     public ByteBuffer asReadOnlyBuffer() {
+-        return ByteBuffer.wrap(bytes).asReadOnlyBuffer();
++        return ByteBuffer.wrap(bytes()).asReadOnlyBuffer();
+     }
+ 
+     @Override
+     public boolean equals(Object o) {
+-        return o instanceof BulkString other && Arrays.equals(bytes, other.bytes);
++        return o instanceof BulkString other && Arrays.equals(bytes(), other.bytes());
+     }
+ 
+     @Override
+     public int hashCode() {
+-        return Arrays.hashCode(bytes);
++        return Arrays.hashCode(bytes());
+     }
+ 
+     @Override
+     public String toString() {
+-        return "BulkString[" + ErrorText.escape(bytes, 64) + "]";
++        return "BulkString[" + ErrorText.escape(bytes(), 64) + "]";
+     }
+ }
+diff --git a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+index 7777b04..ead3008 100644
+--- a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
++++ b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+@@ -97,6 +97,7 @@ public final class RespParser {
+ 
+     // BULK
+     private byte[] payload;
++    private ByteBuffer payloadSlice; // PLANTED P6
+     private int declared;
+     private int filled;
+ 
+@@ -424,6 +425,16 @@ public final class RespParser {
+ 
+     private void copyPayload(ByteBuffer in) {
+         long budget = limits.maxValueBytes() - (offset - itemStart); // > 0, checked by next()
++        if (filled == 0 && in.hasArray() && in.remaining() >= declared && budget >= declared) {
++            // PLANTED P6: a payload that is all in the input is returned as a view of it, not a copy
++            payloadSlice = in.slice(in.position(), declared);
++            in.position(in.position() + declared);
++            examined += declared;
++            offset += declared;
++            filled = declared;
++            state = State.BULK_CR;
++            return;
++        }
+         int n = (int) Math.min(Math.min(declared - filled, in.remaining()), budget);
+         if (filled + n > payload.length) {
+             long grown = Math.max(2L * payload.length, (long) filled + n);
+@@ -439,6 +450,12 @@ public final class RespParser {
+     }
+ 
+     private RespValue finishBulk() {
++        if (payloadSlice != null) {
++            ByteBuffer slice = payloadSlice;
++            payloadSlice = null;
++            payload = null;
++            return complete(BulkString.slice(slice));
++        }
+         byte[] bytes = payload;
+         payload = null;
+         return complete(BulkString.owned(bytes));

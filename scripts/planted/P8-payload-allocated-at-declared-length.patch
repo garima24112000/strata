@@ -1,0 +1,13 @@
+diff --git a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+index 7777b04..f318394 100644
+--- a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
++++ b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+@@ -374,7 +374,7 @@ public final class RespParser {
+                     payload = EMPTY;
+                     state = State.BULK_CR;
+                 } else {
+-                    payload = new byte[Math.min(declared, INITIAL_PAYLOAD_CAPACITY)];
++                    payload = new byte[declared]; // PLANTED P8: allocates what the client declared
+                     state = State.BULK;
+                 }
+                 return null;

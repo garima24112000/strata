@@ -1,0 +1,14 @@
+diff --git a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+index 7777b04..7c35281 100644
+--- a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
++++ b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+@@ -423,6 +423,9 @@ public final class RespParser {
+     }
+ 
+     private void copyPayload(ByteBuffer in) {
++        if (filled > 0) {
++            filled--; // PLANTED P3: a payload continued from an earlier piece restarts one byte early
++        }
+         long budget = limits.maxValueBytes() - (offset - itemStart); // > 0, checked by next()
+         int n = (int) Math.min(Math.min(declared - filled, in.remaining()), budget);
+         if (filled + n > payload.length) {

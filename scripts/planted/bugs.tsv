@@ -1,0 +1,15 @@
+# Planted bugs, checked by scripts/planted.sh. One bug per line, fields separated by one tab:
+#   id, patch file (in this folder), Gradle test task, the test that must fail (Class.method),
+#   how it must fail ("fail", or "timeout": on a time limit), what the bug does.
+# Each patch is made against the current code; when the code changes, a patch that no longer
+# applies is an error, and must be remade so the bug still means the same thing.
+P1	P1-number-reset-per-piece.patch	:protocol:test	RespProperties.cutStreamsGiveTheSameValues	fail	The partial number is reset at the end of each piece (lost magnitude)
+P2	P2-cr-at-piece-end-ends-line.patch	:protocol:test	RespProperties.cutStreamsGiveTheSameValues	fail	A CR that ends a piece is taken as a complete line end; the LF that starts the next piece is read as a type byte
+P3	P3-payload-off-by-one-across-pieces.patch	:protocol:test	RespProperties.cutStreamsGiveTheSameValues	fail	Off by one when a bulk payload crosses a piece boundary
+P4	P4-line-limit-reset-per-piece.patch	:protocol:test	RespProperties.parserAgreesWithTheReference	fail	Line length counters restart with each piece, so an overlong line split in two is accepted
+P5	P5-second-value-dropped.patch	:protocol:test	RespProperties.severalValuesInOneBufferComeOutInOrder	fail	When a buffer holds two values, the second is dropped (position set to the limit after a value)
+P6	P6-bulk-is-a-slice-of-the-input.patch	:protocol:test	RespProperties.returnedValuesSurviveBufferReuse	fail	A bulk string is returned as a slice of the input buffer
+P7	P7-integer-accumulated-positively.patch	:protocol:test	RespProperties.encodeThenParseGivesTheValueBack	fail	Integers accumulate positively, so Long.MIN_VALUE overflows
+P8	P8-payload-allocated-at-declared-length.patch	:protocol:test	AllocationTest.aDeclared64MiBBulkWithTenBytesHoldsAtMost16KiB	fail	The payload array is allocated at the declared length
+P9	P9-unfinished-line-rescanned.patch	:protocol:test	RespProperties.eachByteIsExaminedOnce	fail	An unfinished line is parsed again from its first byte on each call
+P10	P10-payload-copy-stalls-at-value-limit.patch	:protocol:test	RespProperties.parserAgreesWithTheReference	timeout	A payload copy makes no progress at the value-size limit, so the parser loops forever

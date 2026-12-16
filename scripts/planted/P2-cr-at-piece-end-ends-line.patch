@@ -1,0 +1,14 @@
+diff --git a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+index 7777b04..02e767c 100644
+--- a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
++++ b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+@@ -144,6 +144,9 @@ public final class RespParser {
+             RespValue value = step(in.get(in.position()));
+             in.position(in.position() + 1);
+             offset++;
++            if (state == State.LINE_LF && !in.hasRemaining()) {
++                value = finishLine(); // PLANTED P2: a CR that ends a piece is taken as the line end
++            }
+             if (value != null) {
+                 return value;
+             }

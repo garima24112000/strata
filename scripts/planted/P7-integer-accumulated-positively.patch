@@ -1,0 +1,32 @@
+diff --git a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+index 7777b04..192b63e 100644
+--- a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
++++ b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+@@ -311,15 +311,11 @@ public final class RespParser {
+             } else if (zeroFirst) {
+                 throw badNumber(); // leading zero
+             }
+-            long limit = negative ? Long.MIN_VALUE : -Long.MAX_VALUE;
+-            if (acc < limit / 10) {
++            // PLANTED P7: accumulates positively, so Long.MIN_VALUE overflows
++            if (acc > (Long.MAX_VALUE - d) / 10) {
+                 throw badNumber();
+             }
+-            acc *= 10;
+-            if (acc < limit + d) {
+-                throw badNumber();
+-            }
+-            acc -= d;
++            acc = acc * 10 + d;
+             digits++;
+             return;
+         }
+@@ -363,7 +359,7 @@ public final class RespParser {
+     private RespValue finishNumber() {
+         switch (numKind) {
+             case INT:
+-                return complete(new IntegerValue(negative ? acc : -acc));
++                return complete(new IntegerValue(negative ? -acc : acc));
+             case BULK_LEN:
+                 if (negative) {
+                     return complete(NullBulkString.INSTANCE);
