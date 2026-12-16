@@ -13,10 +13,4 @@ class TemporaryJqwikSmokeProperties {
     boolean reversingAStringTwiceGivesItBack(@ForAll String s) {
         return new StringBuilder(s).reverse().reverse().toString().equals(s);
     }
-
-    /** PLANTED FAILURE (step 1.1): proves CI goes red on a failing property. Reverted next. */
-    @Property
-    boolean plantedFailureEveryIntIsEven(@ForAll int n) {
-        return n % 2 == 0;
-    }
 }
