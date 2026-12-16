@@ -24,6 +24,7 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 | The plan's Day 15 asks for one profiled optimization; its completion checklist asks for three. Which applies. | Step 15.2 |
 | What to cut if sections overrun. | End of Section 5 |
 | Under `everysec`, replies are sent before fsync, so a later fsync failure can affect values clients have already seen. What "no client sees a value whose write later fails" means for each durability level (ADR-003; B1, B2). | Step 2.1 |
+| The per-connection limit on unanswered commands (replies held back until commit). Capping the output buffer does not bound them (ADR-008, section 11; ADR-002, ADR-003). | Step 2.1 |
 | Whether the leader lease needs a majority to confirm each write, or only to confirm the leader (lease renewal) (ADR-006; B6). | Step 18.1 |
 
 ## Entries

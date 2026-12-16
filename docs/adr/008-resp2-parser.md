@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-16
-- Step: 1.2 (part A: design note; no code yet)
+- Step: 1.2 (part A: design note; part B: corrections and decisions, then code)
 
 ## Context
 
@@ -54,7 +54,8 @@ It does not say what a server does with malformed input.
   `too big inline request`, `unbalanced quotes in request`, `NUL byte in inline request`,
   `too big mbulk count string`, `too big bulk count string`, `expected '$', got '%c'`,
   `invalid bulk length`, `invalid multibulk length` (plus two for unauthenticated clients, which do
-  not apply to Strata).
+  not apply to Strata). Note that `got '%c'` puts a raw client byte into the reply; Strata does
+  not (section 8).
 - A request whose first byte is `*` is parsed as an array; any other first byte means inline
   ([networking.c:3910](https://github.com/redis/redis/blob/3265c9f52ca35a0a8c8198073be947fb81a01b2a/src/networking.c#L3910)).
 - Inside a client's array, every element must start with `$` (the `expected '$'` error). A bulk
@@ -72,6 +73,14 @@ It does not say what a server does with malformed input.
   `LONG_STR_SIZE` is 21 in `util.h`).
 - Inline requests and header lines are limited to `PROTO_INLINE_MAX_SIZE`, 64 KiB
   ([server.h:210](https://github.com/redis/redis/blob/3265c9f52ca35a0a8c8198073be947fb81a01b2a/src/server.h#L210)).
+- Cross-protocol guard: when command lookup fails and the first argument is `host:` or `post`
+  (compared with `strcasecmp`, so case-insensitively), Redis calls `securityWarningCommand`, which
+  logs a warning at most once a minute and frees the client **without a reply**
+  ([server.c:4814](https://github.com/redis/redis/blob/3265c9f52ca35a0a8c8198073be947fb81a01b2a/src/server.c#L4814),
+  [networking.c:5221](https://github.com/redis/redis/blob/3265c9f52ca35a0a8c8198073be947fb81a01b2a/src/networking.c#L5221)).
+  The check is at command lookup, so it applies to inline and array requests alike. Its comment
+  explains the attack: a browser can be made to send an HTTP request to the server's port, and a
+  server that skips invalid lines would run what follows as commands.
 - Defaults: `proto-max-bulk-len 512mb`, `client-query-buffer-limit 1gb`
   ([redis.conf:2623](https://github.com/redis/redis/blob/3265c9f52ca35a0a8c8198073be947fb81a01b2a/redis.conf#L2623),
   [redis.conf:2595](https://github.com/redis/redis/blob/3265c9f52ca35a0a8c8198073be947fb81a01b2a/redis.conf#L2595)).
@@ -82,6 +91,8 @@ It does not say what a server does with malformed input.
   That its other tests send arrays is **unverified**.
 - `redis-cli` (through hiredis), Jedis and redis-py send commands as arrays of bulk strings:
   **unverified** in this step (widely documented, not read here).
+- Redis splits inline lines with `sdssplitargs`, which handles quotes and, as far as is known,
+  treats every `isspace` byte as a separator: **unverified** (not read in this step).
 - How Redis keeps state between reads: it keeps the unparsed bytes in a query buffer plus the
   remaining array count and current bulk length, and searches for `\r` again from the start of an
   unfinished header line on the next read. This is from reading `processMultibulkBuffer` in this
@@ -97,17 +108,17 @@ It does not say what a server does with malformed input.
   - For: the parser is a plain recursive function with no saved state; easy to read.
   - Against: work is quadratic when a value arrives in small pieces. A 3-element command split into
     1-byte reads re-parses the prefix up to 33 times; a 1 MiB `MSET` of small values arriving in
-    1 KiB reads is re-parsed up to 1,024 times, about 512 MiB of scanning. A client can cause this on purpose by sending
-    slowly. The whole unfinished value must stay buffered contiguously, so the server's input
-    buffer grows to the largest value (up to the bulk limit), and the bytes are copied when the
-    buffer grows or is compacted.
+    1 KiB reads is re-parsed up to 1,024 times, about 512 MiB of scanning. A client can cause this
+    on purpose by sending slowly. The whole unfinished value must stay buffered contiguously, so
+    the server's input buffer grows to the largest value (up to the value limit), and the bytes are
+    copied when the buffer grows or is compacted.
   - Against: "incomplete" and "malformed" must be told apart at every point; mistakes there are
     the classic split-dependent bug.
 - **A2, explicit state machine (chosen).** Each byte is consumed exactly once, moving a small
   automaton between states; what is needed later is kept in fields, not re-read.
   - For: linear work however the input is split; the caller's buffer can be reused after every
     call; the parser decides validity byte by byte, so errors do not depend on where reads end.
-  - Against: more code and more states, each a place for a bug. The property tests below exist to
+  - Against: more code and more states, each a place for a bug. The split tests below exist to
     catch those bugs, and the planted bugs prove they would.
 - **A3, hybrid (what Redis does, as summarised above).** Rescan only unfinished header lines; keep
   the bulk length and array count. Header lines are short, so the rescan is bounded by the 64 KiB
@@ -135,7 +146,8 @@ It does not say what a server does with malformed input.
 
 - Recursion cannot pause in the middle of a nested array without re-parsing (option A1) or
   continuations. An explicit stack of open arrays (chosen) pauses anywhere, and its depth is a
-  counted limit rather than a `StackOverflowError`.
+  counted limit rather than a `StackOverflowError`. The encoder uses an explicit stack too
+  (section 10).
 
 ### D. Push API against pull API
 
@@ -165,16 +177,16 @@ It does not say what a server does with malformed input.
 - `REPLY` mode accepts any RESP2 value, arrays nested to the depth limit. Strata uses it in tests,
   and later in any client code (benchmarks, the history checker's client).
 - `REQUEST` mode accepts what a client sends: an array of one or more non-null bulk strings, or an
-  inline command if question Q1 is decided yes. The result has the same type as an ordinary array
-  value, so the command layer sees one shape. `*0` and `*-1` from a client are skipped without a
-  value and without a reply, as Redis does (question Q2).
+  inline command (section 5). Both give the same type, an array of bulk strings, so the command
+  layer sees one shape. `*0` and `*-1` from a client are skipped without a value and without a
+  reply, as Redis does.
 - The encoder writes every RESP2 value in canonical form (below). "Encode then parse is identity"
   is claimed for `REPLY` mode on every value within the limits.
 - Not in scope: RESP3, the `HELLO` command, the meaning of commands, and the server's I/O.
 
 ### 2. Value model
 
-- `RespValue` is a sealed interface with seven immutable records or final classes:
+- `RespValue` is a sealed interface with seven immutable types:
   `SimpleString`, `ErrorValue`, `IntegerValue(long)`, `BulkString`, `NullBulkString` (singleton),
   `ArrayValue`, `NullArray` (singleton).
 - Simple strings, errors and bulk strings hold **bytes**, not `String`. No charset is applied
@@ -186,7 +198,10 @@ It does not say what a server does with malformed input.
   will never touch again.
 - `SimpleString` and `ErrorValue` reject CR or LF at construction, so the encoder can never emit
   a broken frame.
-- `ArrayValue` holds an unmodifiable list of elements.
+- `ArrayValue` holds an unmodifiable list of elements. Its `equals`, `hashCode` and `toString`
+  recurse; for values from the parser that is at most 32 levels. A value built by code with
+  thousands of levels can overflow the stack in those three methods (not in the encoder). That
+  limit is accepted: no Strata command builds such a value.
 
 ### 3. Canonical encoding
 
@@ -194,40 +209,75 @@ It does not say what a server does with malformed input.
 - Lengths and counts: `-1` (nulls only) or `0` or digits without a leading zero.
 - Every line ends in `\r\n`; a bulk payload is followed by `\r\n`.
 
-### 4. Grammar the parser accepts
+### 4. Grammar the parser accepts (RESP values)
 
 - Integer line (`:`): `0`, or an optional `+` or `-` followed by digits that do not start with
   `0`. The spec allows a `+`; Strata accepts it in replies even though it never writes one. `-0`,
   `+0`, leading zeros and an empty value are errors. The value must fit in a signed 64-bit long,
   `-9223372036854775808` included.
 - Length and count lines (`$`, `*`): `-1`, `0`, or digits without a leading zero; no `+`. This is
-  the same set `string2ll` accepts for Redis, restricted to `>= -1` (Redis's own lower bound for
-  bulk lengths is 0 for clients).
+  the same set `string2ll` accepts for Redis, restricted to `>= -1`.
+- There is **no separate limit on the length of a number line.** None is reachable: a leading zero
+  is rejected at the second digit, an integer overflows by its 20th digit at the latest (19 digits
+  plus a sign is the longest valid line), and a length or count fails at the digit that crosses
+  its limit (limits are `int`s, so by the 10th digit; with the defaults, by the 9th). A test proves that over-long numbers fail with
+  the expected kind and offset.
 - Simple string and error lines: any bytes except CR and LF, then CRLF.
-- CR must be followed by LF, everywhere. A bare LF is an error, except in inline commands (Q1).
+- CR must be followed by LF, everywhere. A bare LF inside a line is an error. In inline requests a
+  bare LF ends the line (section 5).
 - After a bulk payload of exactly the declared length, the next two bytes must be CR and LF.
+- Line length limits count content bytes only. **The CR and LF that end a line never count**, so
+  a line of exactly the limit followed by CRLF is accepted.
 
-### 5. The state machine
+### 5. Inline requests (`REQUEST` mode only)
+
+- A top-level request whose first byte is not `*` is an inline line.
+- The line ends at the first LF. A CR is allowed only directly before that LF; a CR followed by any
+  other byte is `BAD_LINE_END`, at the offset of the byte after the CR.
+- Words are separated by runs of spaces (0x20) and tabs (0x09); leading and trailing separators
+  are ignored. Any other byte, including other control bytes, belongs to a word.
+- A line with no words (empty, or only spaces and tabs) is skipped: no value, no reply.
+- At most 64 KiB of content (the bytes before the final LF, minus a CR directly before it);
+  `LINE_TOO_LONG` otherwise.
+- A NUL byte, `"` or `'` is `INLINE`. Strata does not implement Redis's quoting rules, so it
+  refuses quotes rather than read them differently.
+- Cross-protocol guard: if the first word is `POST` or `Host:`, compared case-insensitively
+  (ASCII), the request is `CROSS_PROTOCOL`, at the offset of the byte that ends that word (the
+  space, tab, CR or LF after it). So an HTTP request cannot have its body run as commands. Strata
+  differs from Redis in three ways, all deliberate: the check is in the parser, so it fires before
+  the line's end and before any later line is parsed; it applies to inline requests only, because
+  an HTTP request is always a text line and never a RESP array; and the client gets the usual
+  protocol-error reply before the close, which costs nothing and keeps one error path. An HTTP
+  `GET` request line is not caught by its first word; its following `Host:` line is.
+- The result is an `ArrayValue` of `BulkString`s, the same as the array form.
+- `hasPartialValue()` is true from the first byte of an inline line until its LF, even when only
+  spaces have arrived so far. If the client closes at that point, the line was never complete and
+  nothing runs.
+
+### 6. The state machine
 
 States (the parser is in exactly one):
 
 | State | Waiting for | Kept fields |
 |---|---|---|
-| `START` | a type byte | none |
-| `NUM` | digits of an integer, bulk length or array count, or CR | `kind` (INT, BULK_LEN, ARRAY_LEN), `sign`, `magnitude`, `lineLen` |
+| `START` | a type byte (or, at the top level in `REQUEST` mode, the first byte of a request) | none |
+| `NUM` | digits of an integer, bulk length or array count, or CR | `kind` (INT, BULK_LEN, ARRAY_LEN), `sign`, `magnitude`, digit count |
 | `NUM_LF` | LF ending a number line | the finished number and its `kind` |
 | `LINE` | bytes of a simple string or error, or CR | `kind` (SIMPLE, ERROR), growable line buffer |
 | `LINE_LF` | LF ending that line | the line buffer |
 | `BULK` | payload bytes | `declared`, payload array, `filled` |
 | `BULK_CR` | CR after the payload | the payload |
 | `BULK_LF` | LF after the payload | the payload |
-| `INLINE`, `INLINE_CR` | inline command bytes (only if Q1 is yes) | line buffer, `lineLen` |
+| `INLINE` | inline line bytes, CR or LF | words so far, current word, content length |
+| `INLINE_LF` | LF directly after a CR in an inline line | words so far |
 | `FAILED` | nothing; terminal | the `RespProtocolException` |
 
 Also kept, whatever the state:
 
 - `stack`: one frame per open array, holding its declared count and the elements so far.
-- `offset`: total bytes consumed since the parser was created. Error offsets and limits use it.
+- `offset`: total bytes consumed since the parser was created. Error offsets use it.
+- `itemStart`: the offset of the first byte of the current top-level item (a value, a skipped
+  `*0`/`*-1`, or an inline line). The value-size limit uses it.
 
 Nothing else. In particular the parser holds **no reference to any caller buffer**: every byte it
 needs later has been copied into a field above before `next` returns.
@@ -255,28 +305,36 @@ Transitions (`complete(v)` is the step that hands a finished value up):
    +------   else add v to top frame; if top frame full: pop it, complete(Array of its elements)
                                     else state = START
 
+ REQUEST mode, top level, first byte not '*':
+          START --> INLINE --CR--> INLINE_LF --LF--> words? complete(Array of Bulk) : skip
+                      |  (space/tab: end word; other: append)
+                      +--LF--> same as above
+
  Any byte not allowed by the current state (and any limit exceeded) -> FAILED.
 ```
 
 `REQUEST` mode differences:
 
-- At the top level (empty stack), `START` accepts only `*`; any other byte starts `INLINE` if Q1
-  is yes, and is an error otherwise.
-- `*0` and `*-1` at the top level go back to `START` without returning a value (Q2).
-- With a frame open, `START` accepts only `$`, and the `$` line must not be `-1`. So the depth is
-  always 1 and the elements are always non-null bulk strings.
+- At the top level (empty stack), `START` reads `*` as an array; any other byte starts an inline
+  line (section 5).
+- `*0` and `*-1` at the top level go back to `START` without returning a value.
+- With a frame open, `START` accepts only `$`, and the bulk length must not be negative: the `-`
+  right after `$` is already `BAD_LENGTH` (section 9). So the depth is always 1 and the elements are
+  always non-null bulk strings.
 
 Each transition depends only on the current state, its fields and the one byte being read. No
 state ever needs to look at a byte after the current one: a value is complete when its final LF
 is consumed. That is what makes splitting irrelevant (invariant 1).
 
-### 6. Invariants
+### 7. Invariants
 
 1. **Split independence.** For any byte sequence and any way of cutting it into pieces (including
    empty pieces and one byte per piece), calling `next` until it returns null on each piece in turn
    yields the same sequence of values, and then the same error (same kind, same offset) or none,
    as giving the whole sequence in one piece. Reason: the parser is a deterministic function of
-   the bytes read so far (section 5); a piece boundary only pauses it between two bytes.
+   the bytes read so far (section 6); a piece boundary only pauses it between two bytes. Payload
+   copies stop at the value-size limit as well as at the piece end, so even the size limit fails
+   at the same byte however the payload is cut (section 8).
 2. **No rescanning; linear work.** Every input byte is read from the caller's buffer exactly once
    (singly, or in one bulk copy for payloads). Per-byte work is constant, except payload array
    growth, which doubles and so costs at most one extra copy per payload byte in total. Total work
@@ -284,7 +342,7 @@ is consumed. That is what makes splitting irrelevant (invariant 1).
 3. **Several values per buffer, in order; leftovers kept.** `next` returns the first complete
    value and leaves the buffer's position just after its last byte, so later values are still in
    the caller's buffer and come out, in order, from later calls. If the buffer ends inside a value,
-   `next` consumes those bytes into its own state (section 5), returns null, and finishes the value
+   `next` consumes those bytes into its own state (section 6), returns null, and finishes the value
    from the next piece.
 4. **Bytes, not text.** Payloads and lines are copied byte for byte. Any byte 0x00–0xFF may appear
    in a bulk string, including CR, LF and invalid UTF-8.
@@ -294,45 +352,94 @@ is consumed. That is what makes splitting irrelevant (invariant 1).
    to allocate. A bulk payload array starts at `min(declared, 16 KiB)` and doubles as bytes arrive,
    never above `declared`; so its capacity is at most `max(16 KiB, 2 × bytes received)`. An array's
    element list starts at `min(count, 16)` and grows the same way.
-7. **After a failure, nothing more.** Once `FAILED`, every later call throws (section 8).
+7. **After a failure, nothing more.** Once `FAILED`, every later call throws (section 9).
 
-### 7. Limits for hostile input
+### 8. Limits for hostile input
 
 All limits are fields of a `RespLimits` record passed to the parser, so tests can use small
 values. Defaults:
 
 | Limit | Default | Error when | Reason |
 |---|---|---|---|
-| Bulk string length | 512 MiB (536,870,912) | the digit that makes the declared length exceed it | Redis's default `proto-max-bulk-len`, so a value that Redis accepts is not rejected for size (Q3). Allocation still follows the data (invariant 6). |
-| Array count | 1,048,576 (2^20) | the digit that makes the count exceed it | Redis allows `INT_MAX`. Each element costs an object even when empty, several times its 6 wire bytes (an estimate, not measured), so 2^20 bounds that at tens of MiB. It allows an `MSET` of 524,287 pairs; the plan caps batch-record size separately (Day 6). |
-| Total bytes of one value | 1 GiB | the byte that would make the current value's consumed bytes exceed it | Without it, 2^20 elements × 512 MiB is unbounded. Equals Redis's default `client-query-buffer-limit`. |
-| Nesting depth | `REQUEST`: 1 (structural); `REPLY`: 32 | the `*` that would open frame 33 | The planned command set's replies are flat arrays (depth 1); 32 leaves room. The stack is explicit, so the limit bounds frames, not the Java stack. |
-| Number line length | 20 bytes after the type byte | the 21st byte | The longest valid number, `-9223372036854775808`, is 20 bytes. Matches `string2ll`'s 21-byte rejection. |
-| Simple string / error / inline line length | 64 KiB (65,536 bytes) | the 65,537th byte | Redis's `PROTO_INLINE_MAX_SIZE`. Strata's own error and status replies are far shorter. |
-| Integer range | signed 64-bit | the digit that overflows | The spec's range. Checked before each multiply-add, accumulating negatively so `Long.MIN_VALUE` fits. |
+| Bulk string length | 64 MiB (67,108,864) | the digit that makes the declared length exceed it (`BAD_LENGTH`) | See "why smaller than Redis" below. Allocation still follows the data (invariant 6). |
+| Total bytes of one value | 128 MiB (134,217,728) | the first byte past the limit (`VALUE_TOO_LARGE`) | Bounds one request, whatever its shape: without it, 2^20 elements × 64 MiB is unbounded. Counts every byte of the top-level item, from its first byte to its final LF. |
+| Array count | 1,048,576 (2^20) | the digit that makes the count exceed it (`BAD_LENGTH`) | Redis allows `INT_MAX`. Each element costs an object even when empty, several times its 6 wire bytes (an estimate, not measured), so 2^20 bounds that at tens of MiB. |
+| Nesting depth | `REQUEST`: 1 (structural); `REPLY`: 32 | the `*` that would open an array at depth 33 (`TOO_DEEP`) | The planned command set's replies are flat arrays (depth 1); 32 leaves room. The stack is explicit, so the limit bounds frames, not the Java stack. |
+| Simple string / error / inline line length | 64 KiB (65,536 content bytes) | the 65,537th content byte (`LINE_TOO_LONG`); CR and LF do not count | Redis's `PROTO_INLINE_MAX_SIZE`. Strata's own error and status replies are far shorter. |
+| Integer range | signed 64-bit | the digit that overflows (`BAD_NUMBER`) | The spec's range. Checked before each multiply-add, accumulating negatively so `Long.MIN_VALUE` fits. |
 
-Each limit is checked on the byte that breaks it, so the error offset does not depend on how the
-input was split. There is no limit on the number of values per buffer: the caller pulls them one at
-a time.
+**Why 64 MiB and 128 MiB, smaller than Redis.** Strata has no server-wide memory accounting until
+Section 12, so until then these limits are the only bound on what one request can make the server
+hold. And Section 6 caps unsynced bytes, so a write larger than that cap could never be admitted
+anyway; accepting it at the protocol layer would only delay the failure. **This rejects values
+that Redis accepts** (Redis's default bulk limit is 512 MB, and a 1 GB query buffer): a client
+that sends a 100 MiB value gets a protocol error and a closed connection from Strata where Redis
+would store it. compatibility.md states this.
 
-What the parser does **not** bound: memory across many connections. That is the server's memory
-accounting (plan, later sections), not this ADR.
+The value-size limit is enforced per byte, including inside bulk payloads: a payload copy takes
+`min(payload still missing, bytes in the input, bytes left under the value limit)`. When the value
+limit is reached and the next byte is present, that byte fails with `VALUE_TOO_LARGE` at offset
+`itemStart + maxValueBytes`, however the input was cut.
 
-### 8. Errors
+There is no limit on the number of values per buffer: the caller pulls them one at a time. What
+the parser does **not** bound: memory across many connections, and commands waiting for commit
+(section 11).
 
-Every error is a `RespProtocolException` with a `kind`, a message, and the stream `offset` of the
-byte that made the input invalid.
+### 9. Errors
 
-| Kind | Cases | Redis's reason text (for the reply) |
+Every error is a `RespProtocolException` with a `kind`, a safe reason text, and the stream
+`offset` of the byte that made the input invalid. On a throw, the input buffer's position is left
+**at** that byte (it is not consumed).
+
+| Kind | Cases | Reason text (Redis's wording where Redis has one) |
 |---|---|---|
-| `BAD_TYPE` | `REPLY`: first byte of a value not one of `+ - : $ *`. `REQUEST` with a frame open: not `$`. `REQUEST` at top level, not `*`, inline off. | `expected '$', got 'x'` (in a frame); otherwise Strata's own: `invalid type byte` |
-| `BAD_NUMBER` | empty number; a non-digit; misplaced or `+` sign in a length; leading zero; `-0`; overflow; line over 20 bytes | `invalid bulk length` / `invalid multibulk length` for lengths; Strata's own for integers |
-| `BAD_LENGTH` | bulk length or array count below -1 or above its limit; `$-1` inside a `REQUEST` array | `invalid bulk length` / `invalid multibulk length` |
-| `BAD_LINE_END` | CR not followed by LF; bare LF; the two bytes after a bulk payload are not CR LF | Strata's own: `expected CRLF` |
-| `LINE_TOO_LONG` | simple string, error or inline line over 64 KiB | `too big inline request` for inline; Strata's own otherwise |
-| `TOO_DEEP` | nesting over the depth limit | Strata's own: `nesting too deep` |
-| `VALUE_TOO_LARGE` | one value over 1 GiB in total | Strata's own: `request too large` |
-| `INLINE` (if Q1 yes) | NUL byte; a quote character (Q1) | `NUL byte in inline request`; Strata's own for quotes |
+| `BAD_TYPE` | `REPLY`: first byte of a value not one of `+ - : $ *` (a bare CR or LF there included). `REQUEST` with a frame open: not `$`. | `expected '$', got <byte>` in a request; `invalid type byte <byte>` otherwise |
+| `BAD_NUMBER` | a CR or non-digit where a digit is needed (empty number, `+` or other junk in a length, a sign with no digits); a leading zero; `-0`/`+0`; integer overflow | `invalid bulk length` / `invalid multibulk length` for lengths; `invalid integer` for integers |
+| `BAD_LENGTH` | bulk length or count below -1 or above its limit; in a `REQUEST` array, the `-` of a negative bulk length | `invalid bulk length` / `invalid multibulk length` |
+| `BAD_LINE_END` | CR not followed by LF (offset of the byte after the CR); bare LF in a line or number; the two bytes after a bulk payload are not CR LF | `expected CRLF` |
+| `LINE_TOO_LONG` | simple string, error or inline content over 64 KiB | `too big inline request` for inline; `line too long` otherwise |
+| `TOO_DEEP` | an array at depth 33 in `REPLY` mode | `nesting too deep` |
+| `VALUE_TOO_LARGE` | one top-level item over 128 MiB | `request too large` |
+| `INLINE` | NUL byte, `"` or `'` in an inline line | `NUL byte in inline request`; `quotes are not supported in inline requests` |
+| `CROSS_PROTOCOL` | first inline word is `POST` or `Host:` (any case) | `possible cross-protocol attack (POST or Host:)` |
+
+**Safe reason text.** A reason never contains a raw client byte. Redis's `got '%c'` would put a CR
+or LF into the reply, which `ErrorValue` rejects and which would break the client's framing. Client
+bytes enter text only through one helper, `ErrorText.show(byte...)`, which Section 2 will also use
+to echo unknown command names:
+
+- bytes 0x20–0x7E are written as themselves, except `\` (written `\\`), `'` and `"` (written
+  `\x27` and `\x22`); every other byte is written `\xHH` (lowercase hex);
+- at most 32 bytes are shown; if there are more, `...` is appended, so the result is at most 131
+  characters;
+- the result is quoted with `'`: `'\x0d'` for a CR.
+
+`ErrorText.error(String)` builds an `ErrorValue` from text and rejects any character outside
+printable ASCII, so text that bypassed `show` fails in tests rather than on the wire.
+
+**Which rule wins when one byte breaks two.** Checks for each byte run in this order; the first
+that fails decides kind and offset:
+
+1. `VALUE_TOO_LARGE`, if the byte would be number `maxValueBytes + 1` of its top-level item.
+2. In `LINE` and `INLINE`: `LINE_TOO_LONG`, if the byte is content (not the ending CR or LF) and
+   the content limit is already reached. So a NUL or a quote past the limit is `LINE_TOO_LONG`.
+3. In `LINE_LF`, `NUM_LF`, `BULK_CR`, `BULK_LF`, `INLINE_LF`: `BAD_LINE_END` for anything but the
+   expected byte. So in an inline line `\r"` is `BAD_LINE_END`, not `INLINE`.
+4. The state's own rule: `BAD_TYPE`, `BAD_NUMBER`, `BAD_LENGTH`, `TOO_DEEP` (checked at the `*`
+   byte, before its count is read, so `*0` and `*-1` at depth 33 fail too), `INLINE`.
+5. `CROSS_PROTOCOL`, at the byte that ends the first word. Being a space, tab, CR or LF, that byte
+   cannot also break rules 2–4.
+
+Within a number:
+
+- Lengths: after `-` only `1` may follow; `0` is `BAD_NUMBER` (`-0`), `2`–`9` is `BAD_LENGTH`
+  (below -1), CR or anything else is `BAD_NUMBER`. After `-1`, a digit is `BAD_LENGTH` and
+  anything but CR is `BAD_NUMBER`. After a leading `0`, a digit is `BAD_NUMBER`. A digit that
+  would exceed the limit is `BAD_LENGTH` at that digit.
+- **`$-` inside a request:** `BAD_LENGTH` at the offset of the `-`, reason `invalid bulk length`.
+  So `$-1\r\n` in a command fails at the `-`, before the `1` arrives.
+- `*-` at the top level of a request is allowed (it may be the skipped `*-1`).
+- A bare LF anywhere in a number is `BAD_LINE_END`; any other non-digit is `BAD_NUMBER`.
 
 What the caller sees:
 
@@ -343,21 +450,34 @@ What the caller sees:
   because the parser cannot know where the next value begins.
 - **The connection cannot continue.** Both servers do what Redis does: after every reply for
   commands before the error has been sent (ADR-003's ordering), send
-  `-ERR Protocol error: <reason>\r\n`, then close the connection. The reason text uses Redis's
-  string where Redis has one (table above), so clients that match on it behave the same.
+  `-ERR Protocol error: <reason>\r\n`, then close the connection. The exception provides this
+  reply as an `ErrorValue`.
 - End of input in the middle of a value is not a parser error. The server asks
   `hasPartialValue()` when the client closes, and simply closes its side. Some bytes of a command
-  were received; no part of it executed.
+  were received; no part of it executed. `hasPartialValue()` is true whenever at least one byte
+  of an unfinished top-level item has been consumed (an inline line included, section 5), and
+  false after a failure.
 - In `REPLY` mode (tests, clients), any exception is a test failure or a broken connection.
 
-### 9. API sketch (signatures are a sketch; part B may rename)
+### 10. Encoder
+
+- Writes the canonical form (section 3) of any `RespValue`.
+- **No recursion.** `encodedLength` and `encode` walk the value with an explicit stack of
+  element iterators, so their Java stack use does not grow with nesting depth; their heap use is
+  one iterator per open level. A test encodes a value nested 100,000 levels deep.
+- `encodedLength` returns a `long`, because a value can exceed 2 GiB in total. `encode(v, out)`
+  checks `out.remaining()` first and throws `BufferOverflowException` without writing anything if
+  it is too small. `encode(v)` returns a new array and throws `IllegalArgumentException` if the
+  value cannot fit in one.
+
+### 11. API sketch
 
 ```java
 // protocol module, package io.github.garima24112000.strata.protocol
 public sealed interface RespValue permits SimpleString, ErrorValue, IntegerValue,
         BulkString, NullBulkString, ArrayValue, NullArray { }
 
-public record RespLimits(long maxBulkLength, int maxArrayCount, long maxValueBytes,
+public record RespLimits(int maxBulkLength, int maxArrayCount, long maxValueBytes,
                          int maxDepth, int maxLineLength) {
     public static RespLimits defaults();
 }
@@ -368,18 +488,29 @@ public final class RespParser {          // one per connection; not thread-safe
 
     /** Reads from in.position() up to in.limit(). Returns the next complete value and leaves
      *  in.position() just after it; or consumes every remaining byte, keeps the partial value,
-     *  and returns null. Throws RespProtocolException on malformed input; afterwards always
-     *  throws IllegalStateException. Never keeps a reference to in. */
+     *  and returns null. Throws RespProtocolException on malformed input, leaving in.position()
+     *  at the bad byte; afterwards always throws IllegalStateException. Never keeps a
+     *  reference to in. */
     public RespValue next(ByteBuffer in) throws RespProtocolException;
 
     public boolean hasPartialValue();     // for end of input
     public long offset();                 // bytes consumed so far
 }
 
+public final class RespProtocolException extends Exception {
+    public Kind kind();  public long offset();  public String reason();
+    public ErrorValue toReply();          // "ERR Protocol error: <reason>"
+}
+
 public final class RespEncoder {
-    public static int encodedLength(RespValue v);
+    public static long encodedLength(RespValue v);
     public static void encode(RespValue v, ByteBuffer out); // BufferOverflowException if too small
     public static byte[] encode(RespValue v);
+}
+
+public final class ErrorText {
+    public static String show(byte... clientBytes);  // escaped, capped, quoted
+    public static ErrorValue error(String text);     // printable ASCII only
 }
 ```
 
@@ -393,7 +524,7 @@ loop:
     buf.flip()
     while ((v = parser.next(buf)) != null): hand v to the executor in order
     buf.clear()                                        // safe: nothing refers to buf (invariant 5)
-on RespProtocolException: queue the error reply after earlier replies, flush, close
+on RespProtocolException e: queue e.toReply() after earlier replies, flush, close
 ```
 
 Section 3, event loop (NIO selector, one buffer per connection):
@@ -412,17 +543,23 @@ Both servers write replies with `RespEncoder` into their output buffer. Because 
 each value, the event loop can stop taking commands when its output buffer is full without losing
 any input.
 
+**Capping the output buffer does not bound commands waiting for commit.** A command whose reply is
+held back until the commit point reaches it (ADR-003) occupies no output space yet, so a client
+can pipeline many writes whose replies are all pending. The per-connection limit on unanswered
+commands is decided in ADR-002/ADR-003 at step 2.1; it is an open question in
+[the decision log](../decision-log.md).
+
 ## Consequences
 
 - Easier: both servers share one parser with one test suite; input buffers can be small and
   reused; a slow or hostile client cannot make the parser do quadratic work or allocate memory it
   has not sent.
-- Harder: the state machine has about ten states and a frame stack; a bug in a rarely hit
-  transition (for example CR as the last byte of a piece) would only show under particular splits.
-  The test plan is built around this.
+- Harder: the state machine has eleven states and a frame stack; a bug in a rarely hit transition
+  (for example CR as the last byte of a piece) would only show under particular splits. The test
+  plan is built around this.
 - Given up: zero-copy payloads (one copy per payload byte); recovery after a protocol error (the
   connection is closed, as in Redis); parsing `+`-signed or zero-padded lengths (Redis rejects
-  them too).
+  them too); values between 64 MiB and Redis's 512 MB; quoted inline arguments.
 
 ## Failure modes
 
@@ -430,38 +567,56 @@ any input.
 |---|---|
 | Client sends malformed bytes | `RespProtocolException` at the bad byte; earlier commands still answered; error reply; connection closed. |
 | Client declares a huge bulk or count and sends nothing | Within the limit: a 16 KiB array at most, or a 16-slot list; nothing more until bytes arrive. Over the limit: error at the digit that crosses it. |
-| Client sends a valid but enormous value slowly | Memory grows with bytes received, at most 2× plus 16 KiB, up to the 1 GiB per-value cap. Server-wide memory limits are the server's job. |
+| Client sends a valid but enormous request slowly | Memory grows with bytes received, at most 2× plus 16 KiB, up to the 128 MiB per-value cap. Server-wide memory limits are the server's job (Section 12). |
 | Client nests arrays deeply | `REQUEST`: impossible, a nested `*` is `BAD_TYPE`. `REPLY`: `TOO_DEEP` at depth 33. |
+| A browser is tricked into sending HTTP to the port | The `POST` or `Host:` line fails as `CROSS_PROTOCOL`; the connection closes before the body is read as commands. A `GET` request line itself reaches the command layer as a command named `GET`, as in Redis. |
 | Client closes in the middle of a command | Not an error; the partial command never runs. |
 | Caller reuses the parser after an error | `IllegalStateException`; no further bytes read. |
-| A parser bug drops or reorders a value under some split | Caught by the split properties (below), not in production. |
+| Client input is echoed in an error | Only through `ErrorText.show`; never raw bytes, never more than 32 of them. |
+| A parser bug drops or reorders a value under some split | Caught by the split tests (below), not in production. |
 
 ## How it is tested
 
-Part B (parser, encoder, example tests) and step 1.3 (properties). Tests live in `protocol`; the
-temporary smoke tests from step 1.1 are deleted when these replace them. Every property runs
-10,000 tries (the plan's Day 1 check), with generators that include: empty and 1-byte pieces,
-cuts at every structural position (inside a number, between CR and LF, at payload boundaries),
-bulk payloads with all 256 byte values including CR and LF, empty strings and arrays, nulls,
-nesting to the depth limit, and the integers `0`, `±1`, `Long.MIN_VALUE`, `Long.MAX_VALUE`.
+Part B (parser, encoder, example tests, exhaustive split test, planted P8) and step 1.3
+(properties and the other planted bugs). Tests live in `protocol`. The temporary JUnit smoke test
+from step 1.1 is deleted in part B; the temporary jqwik smoke property stays until 1.3. Every
+property runs 10,000 tries (the plan's Day 1 check), with generators that include: empty and
+1-byte pieces, cuts at every structural position (inside a number, between CR and LF, at payload
+boundaries), bulk payloads with all 256 byte values including CR and LF, empty strings and arrays,
+nulls, nesting to the depth limit, and the integers `0`, `±1`, `Long.MIN_VALUE`, `Long.MAX_VALUE`.
 
 ### Part B: example tests (JUnit)
 
 - One golden test per type against the spec's own examples (for example `$0\r\n\r\n`, `*0\r\n`,
   `$-1\r\n`, `*-1\r\n`, `:-123\r\n`), in both directions.
 - One test per row of the error table, asserting kind and offset; each limit at exactly its value
-  (accepted) and one above (rejected).
-- `REQUEST` mode: `$-1` in a command, `*` inside a command, `*0`/`*-1` skipped, inline cases if Q1
-  is yes.
+  (accepted) and one above (rejected); CR not counted toward line limits.
+- Over-long numbers: a 20-digit integer, a 30-digit length, an 8-digit count each fail with the
+  kind and offset of section 9.
+- Each "which rule wins" case of section 9, including `$-` in a request and the value limit
+  reached inside a payload.
+- `REQUEST` mode: `$-1` in a command, `*` inside a command, `*0`/`*-1` skipped, and inline:
+  words, tabs, empty and blank lines, bare LF, CR not before LF, quotes, NUL, line limit,
+  `POST`/`Host:` in any case, `hasPartialValue()` during a partial line.
+- `ErrorText`: every byte value 0x00–0xFF, the 32-byte cap, and that `error` rejects non-printable
+  text; every `RespProtocolException` reason passes `ErrorText.error`.
 - Failed parser: the next call throws `IllegalStateException` and the buffer position does not move.
 - End of input mid-value: `hasPartialValue()` is true; after a full value it is false.
-- Allocation: declare a 512 MiB bulk and send 10 bytes; the parser's retained capacity (a
+- Several values in one buffer come out in order with the position at each boundary; a returned
+  value is unchanged after its input buffer is overwritten; all 256 byte values survive a round
+  trip.
+- Allocation: declare a 64 MiB bulk and send 10 bytes; the parser's retained capacity (a
   package-private test hook) is at most 16 KiB, and the thread's allocated bytes
   (`com.sun.management.ThreadMXBean`) grow by less than 1 MiB.
 - Encoder: `SimpleString`/`ErrorValue` with CR or LF cannot be built; `encodedLength` equals the
-  bytes written.
+  bytes written; a too-small buffer is left untouched; a value nested 100,000 deep encodes.
 - The worked example below, as a test that checks the state after each piece through a
   package-private state view.
+- **Exhaustive split test.** A fixed set of short streams covering every type, every error kind
+  and inline commands (the test asserts that every kind is covered). For each: the unsplit outcome
+  (values, then error kind and offset or a partial value) is compared with every one-cut split,
+  every two-cut split, and one byte at a time. Each piece is copied into a reused buffer that is
+  overwritten after use, so the same test checks invariant 5.
 
 ### Step 1.3: properties (jqwik)
 
@@ -473,13 +628,13 @@ nesting to the depth limit, and the integers `0`, `±1`, `Long.MIN_VALUE`, `Long
 | Several values in one buffer plus a partial one: all complete values come out in order, the position is at the boundary, and the rest completes the last value | 3 |
 | After each `next`, the whole input buffer is overwritten with random bytes; every value returned earlier is unchanged | 5 |
 | Bytes fed one at a time: the count of bytes read from input (test hook) equals the input length | 2 |
-| Generated commands (`REQUEST`) round-trip as arrays of bulk strings; inline commands if Q1 is yes | scope |
+| Generated commands (`REQUEST`) round-trip as arrays of bulk strings, in array and inline form | scope |
 
-### Planted parser bugs the properties must catch
+### Planted parser bugs
 
 Each is committed alone, marked PLANTED in its message and in the journal, run through
 `scripts/ci.sh` to show red, then reverted with `git revert` (the same procedure as step 1.1).
-Planted bugs are never counted as real bugs.
+Planted bugs are never counted as real bugs. P8 is planted in part B; the rest in step 1.3.
 
 | Planted bug | Expected to be caught by |
 |---|---|
@@ -490,7 +645,7 @@ Planted bugs are never counted as real bugs.
 | P5. When a buffer holds two values, the second is dropped (position set to limit after a value) | several-values property |
 | P6. A bulk string is returned as a slice of the input buffer | buffer-reuse property |
 | P7. `Long.MIN_VALUE` overflows (positive accumulation) | identity property with edge integers |
-| P8. The payload array is allocated at the declared length | allocation test (example, part B) |
+| P8. The payload array is allocated at the declared length | allocation test (part B) |
 | P9. An unfinished line is rescanned from its first byte on each call | linear-work property |
 
 ## Worked example: `SET key value` in three pieces
@@ -516,10 +671,10 @@ Pieces: **A** = offsets 0–14 (ends in the middle of the length line `$3\r\n`, 
 | 8–10 | `SET` | one copy of 3 bytes → `BULK_CR` |
 | 11–12 | CR LF | complete(Bulk "SET") → frame items [SET] (1 of 3) → `START` |
 | 13 | `$` | `NUM` (BULK_LEN) |
-| 14 | `3` | magnitude 3, lineLen 1 |
+| 14 | `3` | magnitude 3, 1 digit |
 
 Returns null. Buffer fully consumed (position = limit). State kept:
-`NUM {kind BULK_LEN, sign +, magnitude 3, lineLen 1}`; stack `[frame {want 3, items [SET]}]`;
+`NUM {kind BULK_LEN, sign +, magnitude 3, 1 digit}`; stack `[frame {want 3, items [SET]}]`;
 offset 15. No reference to piece A. (Had the length been `$12` cut after the `1`, the state would
 be `magnitude 1`, and the `2` from the next piece would make it 12.)
 
@@ -550,24 +705,12 @@ Returns `Array[Bulk "SET", Bulk "key", Bulk "value"]`; position = 33 (end of C);
 Fed one byte at a time, the same input takes 33 calls: 32 return null and the last returns the
 same array; each byte is read once. Fed as one piece, the first call returns the array.
 
-## Open questions (for the owner to decide)
+## Decisions taken on the step 1.2 open questions (owner, 2026-12-16)
 
-- **Q1. Inline commands.** Recommendation: **support them, minimally**, in `REQUEST` mode only:
-  a top-level request not starting with `*` is one line ending at LF (a CR right before the LF is
-  dropped); words are split on spaces and tabs; empty lines are skipped; a NUL byte, a line over
-  64 KiB, or a quote character (`"` or `'`) is a protocol error, because Strata will not implement
-  Redis's quoting rules; documented in compatibility.md. Why: `redis-benchmark` sends `PING\r\n`
-  inline in its default run and with `-t ping` (verified above), and the plan's Day 3 benchmark
-  uses redis-benchmark; telnet use also needs it. The alternative, rejecting inline, makes every
-  benchmark run exclude `ping_inline`, and a forgotten flag shows as a protocol error rather than
-  a number. `redis-cli` itself sends arrays (unverified), so it does not need inline.
-- **Q2. `*0` and `*-1` from a client.** Recommendation: **skip silently, as Redis does** (verified
-  above). The alternative is a protocol error, which is stricter but differs from Redis for no
-  gain.
-- **Q3. Default limits.** Recommendation: **accept the table in section 7** (512 MiB bulk, 2^20
-  elements, 1 GiB per value, depth 32 for replies, 64 KiB lines). The main alternative is a much
-  smaller bulk limit (for example 64 MiB), which protects memory before Strata has memory
-  accounting, at the cost of rejecting values Redis would take.
-- **Q4. Number.** This is ADR-008, outside the plan's ADR-001 to ADR-007. Recommendation: keep it
-  separate, since parsing is independent of connection handling (ADR-001) and the I/O model
-  (ADR-002).
+- **Q1, inline commands: yes, minimal**, as in section 5. Reason: `redis-benchmark` sends
+  `PING\r\n` inline in its default run and with `-t ping`, and the plan's Day 3 benchmark uses it.
+- **Q2, `*0` and `*-1` from a client: skipped silently**, as Redis does.
+- **Q3, limits: 64 MiB per bulk string, 128 MiB per value**; 2^20 elements, depth 32 for replies
+  and 64 KiB lines unchanged. Reasons in section 8. This rejects values Redis accepts.
+- **Q4, numbering: a separate ADR-008**, since parsing is independent of connection handling
+  (ADR-001) and the I/O model (ADR-002).
