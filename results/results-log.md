@@ -4,3 +4,9 @@ Purpose: every measured number, with enough context to reproduce it. A number us
 
 | Date | Commit | Hardware | Configuration | Metric | Value | Baseline |
 |---|---|---|---|---|---|---|
+| 2026-12-16 | 22136ab | Owner's Mac, 8 cores, 16 GiB RAM, Darwin 27.2.0 | `scripts/ci.sh`: clean build in a temporary worktree, `--no-daemon`, `--no-build-cache` | CI Gradle build time (step 1.1 baseline) | 15 s | — |
+| 2026-12-16 | da842d8 | Owner's Mac, 8 cores, 16 GiB RAM, Darwin 27.2.0 | `scripts/ci.sh`: clean build in a temporary worktree, `--no-daemon`, `--no-build-cache`; load average ~17–20 before the run, swap 93% used | CI Gradle build time | 3 m 18 s | 15 s (22136ab) |
+| 2026-12-16 | da842d8 | Owner's Mac, 8 cores, 16 GiB RAM, Darwin 27.2.0 | `scripts/ci.sh`: clean build in a temporary worktree, `--no-daemon`, `--no-build-cache`; same commit rerun, load average 16.6 before, 33.6 after | CI Gradle build time | 3 m 9 s | 15 s (22136ab) |
+| 2026-12-16 | 0a92369 | Owner's Mac, 8 cores, 16 GiB RAM, Darwin 27.2.0 | `scripts/ci.sh`: clean build in a temporary worktree, `--no-daemon`, `--no-build-cache`; load average 44.7 before, 31.0 after; swap 93–95% used | CI Gradle build time | 2 m 50 s | 15 s (22136ab) |
+| 2026-12-16 | 0a92369 | Owner's Mac, 8 cores, 16 GiB RAM, Darwin 27.2.0 | `scripts/ci.sh`: clean build in a temporary worktree, `--no-daemon`, `--no-build-cache`; same run | Sum of protocol test-suite times (JUnit XML `time`) | 5.4 s | — |
+| 2026-12-16 | 06a319f | Owner's Mac, 8 cores, 16 GiB RAM, Darwin 27.2.0 | `scripts/ci.sh`: clean build in a temporary worktree, `--no-daemon`, `--no-build-cache` | CI Gradle build time (step 1.1 report commit) | 12 s | — |
