@@ -362,7 +362,7 @@ public final class RespParser {
                     payload = EMPTY;
                     state = State.BULK_CR;
                 } else {
-                    payload = new byte[declared]; // PLANTED P8: allocates the declared length up front
+                    payload = new byte[Math.min(declared, INITIAL_PAYLOAD_CAPACITY)];
                     state = State.BULK;
                 }
                 return null;
