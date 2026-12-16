@@ -209,6 +209,14 @@ class ParserErrorTest {
     }
 
     @Test
+    void crossProtocolLosesToTheLineLimitOnlyWhenTheEndingSpaceIsPastIt() {
+        // "  POST" is 6 content bytes; the space after it is the 7th, past a 6-byte limit
+        assertError(RespParser.forRequests(withLine(6)), wire("  POST x"), Kind.LINE_TOO_LONG, 6);
+        // a CR is not content, so the same word ended by CR is caught as cross-protocol
+        assertError(RespParser.forRequests(withLine(6)), wire("  POST~|"), Kind.CROSS_PROTOCOL, 6);
+    }
+
+    @Test
     void badLineEndWinsOverInlineByteRules() {
         assertError(requests(), wire("PI~\""), Kind.BAD_LINE_END, 3);
         assertError(requests(), wire("PI~\0"), Kind.BAD_LINE_END, 3);

@@ -1,6 +1,9 @@
 # ADR-008: RESP2 parser and encoder
 
 - Status: Accepted (owner, 2026-12-16, step 1.2 part B)
+- Corrected after acceptance (step 1.2 part B, implementation): the `ErrorText` length
+  bound (133, not 131, characters) and the cross-protocol precedence note in section 9. Both are
+  factual slips; no decision changed.
 - Date: 2026-12-16
 - Step: 1.2 (part A: design note; part B: corrections and decisions, then code)
 
@@ -410,8 +413,8 @@ to echo unknown command names:
 
 - bytes 0x20–0x7E are written as themselves, except `\` (written `\\`), `'` and `"` (written
   `\x27` and `\x22`); every other byte is written `\xHH` (lowercase hex);
-- at most 32 bytes are shown; if there are more, `...` is appended, so the result is at most 131
-  characters;
+- at most 32 bytes are shown; if there are more, `...` is appended, so the result, quotes
+  included, is at most 133 characters;
 - the result is quoted with `'`: `'\x0d'` for a CR.
 
 `ErrorText.error(String)` builds an `ErrorValue` from text and rejects any character outside
@@ -427,8 +430,10 @@ that fails decides kind and offset:
    expected byte. So in an inline line `\r"` is `BAD_LINE_END`, not `INLINE`.
 4. The state's own rule: `BAD_TYPE`, `BAD_NUMBER`, `BAD_LENGTH`, `TOO_DEEP` (checked at the `*`
    byte, before its count is read, so `*0` and `*-1` at depth 33 fail too), `INLINE`.
-5. `CROSS_PROTOCOL`, at the byte that ends the first word. Being a space, tab, CR or LF, that byte
-   cannot also break rules 2–4.
+5. `CROSS_PROTOCOL`, at the byte that ends the first word (a space, tab, CR or LF). A CR or LF is
+   not content and breaks no other rule. A space or tab is content, so if it is past the line limit
+   (possible only after about 64 KiB of leading spaces), rule 2 wins and the error is
+   `LINE_TOO_LONG`.
 
 Within a number:
 
