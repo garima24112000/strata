@@ -93,14 +93,6 @@ check_reports() {
     printf '%s\n' "$notpassed" | awk -F'\t' '{ printf "  %-8s %-9s %s%s\n", $1, $2, $3, ($4 != "" ? "  (" $4 ")" : "") }'
   fi
 
-  if [ "$platform_total" -eq 0 ]; then
-    description="zero tests ran"
-    return 1
-  fi
-  if [ "$platform_total" -ne "$gradle_total" ]; then
-    description="test counts disagree: $platform_total by engine, $gradle_total in Gradle XML"
-    return 1
-  fi
   local n failed
   failed=$(printf '%s\n' "$engine_table" | awk -F'\t' 'NF { n += $4 } END { print n + 0 }')
   if [ "$failed" -gt 0 ]; then
@@ -110,6 +102,14 @@ check_reports() {
   n=$(printf '%s' "$notpassed" | awk 'NF { n++ } END { print n + 0 }')
   if [ "$n" -gt 0 ] || [ "$gradle_skipped" -gt 0 ]; then
     description="skipped or aborted: $n in the engine reports, $gradle_skipped in Gradle XML"
+    return 1
+  fi
+  if [ "$platform_total" -eq 0 ]; then
+    description="zero tests ran"
+    return 1
+  fi
+  if [ "$platform_total" -ne "$gradle_total" ]; then
+    description="test counts disagree: $platform_total by engine, $gradle_total in Gradle XML"
     return 1
   fi
   return 0
