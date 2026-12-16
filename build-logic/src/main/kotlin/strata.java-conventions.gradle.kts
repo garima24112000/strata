@@ -1,4 +1,8 @@
 // Shared settings for every Strata module.
+import java.time.Duration
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+import org.gradle.api.tasks.testing.logging.TestLogEvent
+
 plugins {
     `java-library`
 }
@@ -27,6 +31,15 @@ tasks.withType<Test>().configureEach {
             "-Djunit.platform.reporting.open.xml.enabled=true",
             "-Djunit.platform.reporting.output.dir=${outputDir.get().asFile.absolutePath}",
         )
+    }
+    // Replays a failing jqwik property: ./gradlew :<module>:test --tests '<Class.method>' -PjqwikSeed=<seed>
+    providers.gradleProperty("jqwikSeed").orNull?.let { systemProperty("strata.jqwik.seed", it) }
+    // Each test has its own time limit (junit-platform.properties, PropertyLimitsHook). This is the
+    // backstop for a hang outside them: the whole test task fails after 20 minutes.
+    timeout = Duration.ofMinutes(20)
+    testLogging {
+        events(TestLogEvent.FAILED, TestLogEvent.SKIPPED)
+        exceptionFormat = TestExceptionFormat.FULL
     }
 }
 
