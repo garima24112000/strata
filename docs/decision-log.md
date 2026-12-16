@@ -38,7 +38,7 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 
 ### 2026-12-15 · Step 0.2 · One section = one plan day
 - Decision: work is split into sections. Section N covers plan Day N; Section 0 is setup. Each
-  section has one branch, one build log and one PR.
+  section has one branch and one PR.
 - Why: each plan day already has its own tasks and "done when" checks, so a section has a clear scope
   and a clear gate.
 - Alternatives considered: one section per week; one section per milestone or cut line.
@@ -49,12 +49,12 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Why: the gates are the evidence; closing on a date would allow unfinished work to be counted as done.
 - Alternatives considered: time-box each section to its calendar day and carry leftovers forward.
 
-### 2026-12-16 · Step 0.3 · Commits use the GitHub noreply address; history rewritten once
-- Decision: every commit is authored with the owner's GitHub noreply address. The author address
-  on all existing commits was rewritten once, and the GitHub repository was recreated, during
-  setup and before anyone else used the repository. Commit hashes in the build log were updated
-  to match.
-- Why: keep a personal address out of a public history. Rewriting was safe only because no one
+### 2026-12-16 · Step 0.3 · Commits use the GitHub noreply address; history rewritten twice
+- Decision: every commit is authored with the owner's GitHub noreply address. The history was
+  rewritten twice during setup, to clean commit metadata, before anyone else used the
+  repository, and the GitHub repository was recreated. Commit hashes in the docs were updated to
+  match.
+- Why: keep personal details out of a public history. Rewriting was safe only because no one
   else had cloned or built on the repository.
 - Alternatives considered: keep the original history; change the address only for new commits.
 

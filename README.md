@@ -8,8 +8,11 @@ client histories.
 ## Status
 
 Section 1, protocol parser, in progress. The Gradle build, its eight modules and the local CI
-script exist; the modules are still empty and the only tests are two temporary ones that prove the
-test engines run. Nothing is claimed about performance, durability or compatibility.
+script exist. The `protocol` module has an incremental RESP2 parser and a canonical encoder
+([ADR-008](docs/adr/008-resp2-parser.md)), with tests for encoding, errors and limits, request
+framing, allocation and every split of the input. Property-based tests come next; one temporary
+jqwik test remains until then. The other modules are still empty, and there is no server yet.
+Nothing is claimed about performance, durability or compatibility.
 
 ## Build and test
 
@@ -37,5 +40,5 @@ self-reported (see the [decision log](docs/decision-log.md)).
 - [Architecture decision records](docs/adr/README.md)
 - [Decision log](docs/decision-log.md): smaller decisions and changes of direction
 - [Engineering failure journal](docs/journal.md): bugs and surprises
-- Build logs, one report per step: [Section 0](docs/build-log/section-00.md), [Section 1](docs/build-log/section-01.md)
+- [Engineering rules](docs/engineering-rules.md): definition of done, tests, planted bugs, ADRs, CI and git
 - [Results log](results/results-log.md): every measured number
