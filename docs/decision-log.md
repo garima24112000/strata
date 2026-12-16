@@ -133,3 +133,11 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Why: Gradle's JUnit XML does not say which engine ran a test; the Open Test Reporting events carry
   the engine in each test's unique ID.
 - Alternatives considered: inferring the engine from the test class; parsing jqwik's stdout report.
+
+### 2026-12-16 · Step 1.2 · Ignore VS Code and Java extension output
+- Decision: `.gitignore` ignores `.vscode/` and `bin/`.
+- Why: VS Code's Java extension wrote `.vscode/settings.json` and compiled output to
+  `build-logic/bin/` during this step, and `scripts/ci.sh` refuses to run on a tree with untracked
+  files. `.idea/` was already ignored for the same reason. See the journal entry of the same day.
+- Alternatives considered: deleting the folders (the editor recreates them); committing
+  `.vscode/settings.json` (a personal editor setting).
