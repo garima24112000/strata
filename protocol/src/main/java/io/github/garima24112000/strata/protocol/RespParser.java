@@ -80,6 +80,8 @@ public final class RespParser {
     /** Offset of the first byte of the current top-level item. */
     private long itemStart;
     private RespProtocolException failure;
+    /** Byte examinations: one per byte stepped through the state machine, one per payload byte copied. */
+    private long examined;
 
     // NUM
     private NumKind numKind;
@@ -166,6 +168,15 @@ public final class RespParser {
         return (payload == null ? 0 : payload.length) + line.capacity() + word.capacity();
     }
 
+    /**
+     * How many times a byte has been examined (ADR-008 invariant 2): every consumed byte once, plus
+     * the byte that failed, if a state rule failed it. A parser that re-read kept bytes would count
+     * them again.
+     */
+    long bytesExamined() {
+        return examined;
+    }
+
     Snapshot snapshot() {
         boolean inNumber = state == State.NUM || state == State.NUM_LF;
         boolean inBulk = state == State.BULK || state == State.BULK_CR || state == State.BULK_LF;
@@ -184,6 +195,7 @@ public final class RespParser {
     // ---- the state machine
 
     private RespValue step(byte b) throws RespProtocolException {
+        examined++;
         switch (state) {
             case START:
                 return start(b);
@@ -418,6 +430,7 @@ public final class RespParser {
             payload = Arrays.copyOf(payload, (int) Math.min(declared, grown));
         }
         in.get(payload, filled, n);
+        examined += n;
         filled += n;
         offset += n;
         if (filled == declared) {
