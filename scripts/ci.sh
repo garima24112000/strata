@@ -83,6 +83,38 @@ stop_build() {
   build_pid=""
 }
 
+# Gradle forks a single-use daemon in its own process group, which stop_build cannot signal; it
+# stops by itself when its client goes away. Before the worktree is removed, wait for every process
+# that still has a file or working directory inside it, and stop those that do not exit.
+stop_worktree_processes() {
+  [ -n "$tmp" ] && [ -d "$tmp" ] || return 0
+  if ! command -v lsof >/dev/null 2>&1; then
+    echo "ci: WARNING: lsof not found; cannot check for processes still using the worktree" >&2
+    return 0
+  fi
+  local pids waited=0
+  while :; do
+    pids=$( (lsof -t +D "$tmp" 2>/dev/null || true) | sort -u | tr '\n' ' ')
+    if [ -z "${pids// /}" ]; then
+      [ "$waited" -gt 0 ] && say "processes using the worktree have exited"
+      return 0
+    fi
+    if [ "$waited" -eq 0 ]; then
+      say "waiting for processes still using the worktree: $pids"
+    elif [ "$waited" -eq 50 ]; then
+      say "stopping processes still using the worktree: $pids"
+      # shellcheck disable=SC2086
+      kill -TERM $pids 2>/dev/null || true
+    elif [ "$waited" -ge 75 ]; then
+      # shellcheck disable=SC2086
+      kill -KILL $pids 2>/dev/null || true
+      sleep 0.5
+      return 0
+    fi
+    sleep 0.2; waited=$((waited + 1))
+  done
+}
+
 save_reports() {
   [ -n "$wt" ] && [ -d "$wt" ] || return 0
   local dir module
@@ -98,6 +130,7 @@ cleanup() {
   local rc=$?
   trap '' INT TERM
   stop_build
+  stop_worktree_processes
   save_reports
   if [ -n "$wt" ]; then
     git -C "$root" worktree remove --force "$wt" >/dev/null 2>&1 || true
