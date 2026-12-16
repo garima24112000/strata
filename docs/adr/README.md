@@ -1,0 +1,18 @@
+# Architecture decision records
+
+Purpose: one record per significant design decision, with its options, failure modes and tests.
+
+New ADRs start from [template.md](template.md). Status is one of: Not started, Proposed, Accepted, Superseded.
+Accepted ADRs take precedence over the plan.
+
+Backlog issues are named B1 to B8 (the plan's numbering); GitHub issue numbers differ.
+
+| ADR | Title | Plan days | Status | Issues |
+|---|---|---|---|---|
+| ADR-001 | Server (connection handling: virtual threads or event loop) | Day 3 | Not started | None |
+| ADR-002 | I/O model | Day 2 | Not started | None |
+| ADR-003 | Ordering, visibility, commit | Days 2–6 | Not started | [B1 (#2)](https://github.com/garima24112000/strata/issues/2), [B2 (#3)](https://github.com/garima24112000/strata/issues/3) |
+| ADR-004 | Durability limits and checkpoint | Days 6, 8 | Not started | [B3 (#4)](https://github.com/garima24112000/strata/issues/4), [B4 (#5)](https://github.com/garima24112000/strata/issues/5) |
+| ADR-005 | History checker | Day 7, extended Days 10, 11, 17, 18 | Not started | [B5 (#6)](https://github.com/garima24112000/strata/issues/6) |
+| ADR-006 | Fencing and leases | Day 18 | Not started | [B6 (#7)](https://github.com/garima24112000/strata/issues/7), [B7 (#8)](https://github.com/garima24112000/strata/issues/8) |
+| ADR-007 | Catch-up limits | Day 17 | Not started | [B8 (#9)](https://github.com/garima24112000/strata/issues/9) |
