@@ -102,3 +102,116 @@ Purpose: every bug and surprise, planted or real, with its reproduction, root ca
 - Fix commit: none. Processes Strata did not start were left running.
 - Regression test: none. The numbers are in results/results-log.md.
 - Planted or real: real (environment).
+
+### 2026-12-16 · Step 1.3 · The first 10,000-try run hung, and generation was slow
+- Symptom: the first run of the new properties did not finish. After about ten minutes the test
+  JVM was idle: its report stopped at the start of the first property, and its main thread was
+  waiting inside Gradle's worker shutdown. Its garbage-collector threads had used about 80 s of CPU
+  against 5 s for the test thread. The run was stopped by hand. With 500 tries, the properties
+  then took 36 ms per try.
+- How found: running `./gradlew :protocol:test`; then `jstack` on the test JVM, and stack samples
+  during a smaller run.
+- Minimal reproduction: not kept. The generators built new jqwik arbitraries on every try
+  (`flatMap` over a depth-34 family of recursive arbitraries, and new cut arbitraries for each
+  input length).
+- Root cause: in the samples, the time went to jqwik hashing its own arbitraries
+  (`HashCodeSupport.hash`, `FrequencyOfArbitrary.hashCode`): jqwik looks generators up by an
+  arbitrary's structural hash, so deeply nested arbitraries are re-hashed on every try. The hang
+  is most likely the heap running out (the GC time points that way), but no heap dump was taken,
+  so that part is unverified.
+- Fix commit: fixed before the first commit of the properties, 2a70bfc (arbitraries built once and
+  kept flat: a tree is a list of leaves plus a list of open and close operations; cuts are
+  fractions of the length, applied after generation). About 3 ms per try afterwards. The same step
+  added a 20-minute timeout to every test task, so a run that hangs this way now fails instead of
+  waiting forever.
+- Regression test: none directly; the properties' run times are in the results log.
+- Planted or real: real (test infrastructure, not the parser).
+
+### 2026-12-16 · Step 1.3 · Default jqwik generation hid most of the stream cases
+- Symptom: in `parserAgreesWithTheReference`, 54% of generated streams were empty, and in
+  `returnedValuesSurviveBufferReuse` 82% of tries returned no value, so the reuse check rarely had
+  anything to check. All coverage checks still passed.
+- How found: reading the statistics each property records.
+- Minimal reproduction: a list arbitrary such as `value.list().ofMaxSize(5)` inside the stream
+  generator, sampled 3,000 times: most lists were empty or held one value.
+- Root cause: jqwik's default list sizes lean heavily towards the minimum, and its edge cases are
+  mixed in at every nested level of a combined arbitrary. After the value lists stopped producing
+  edge cases, the edge cases that remained all came from the noise branch, which then made up 53%
+  of streams.
+- Fix commit: fixed before the first commit of the properties, 2a70bfc (stream-level lists have at
+  least one element and uniform sizes; jqwik edge cases are off for the stream generator, which
+  weights its own edge values). Afterwards: 49% of streams end in an error before any value, 20%
+  give one value and 31% several; the rarest outcome (`REPLY LINE_TOO_LONG`) occurred 145 times in
+  10,000 tries.
+- Regression test: the statistics and coverage checks in `RespProperties`.
+- Planted or real: real (test quality).
+
+### 2026-12-16 · Step 1.3 · Mistakes in the new test generators, caught by the first runs
+- Symptom: three property failures in the first runs, none of them a parser bug.
+- How found: the properties themselves, with shrunk samples.
+- Minimal reproduction and root cause, one per mistake:
+  1. A chain of 32 nested arrays ending in `*0` or `*-1` is 33 levels deep, and the parser rightly
+     fails it with `TOO_DEEP` (ADR-008 checks depth at every `*`). The generator counted only
+     non-empty arrays as levels.
+  2. The generator's "near miss" first words for the cross-protocol check included `post`, which
+     is a cross-protocol word: the check ignores case.
+  3. An inline command whose first word starts with `*`, such as `*\r\n`, is an array, not an inline
+     line (ADR-008 section 5). The generator expected an inline command.
+- Fix commit: fixed before the first commit of the properties, 2a70bfc (the depth function counts
+  every `*`; `post` replaced by real near misses; an inline first word never starts with `*`).
+- Regression test: the properties.
+- Planted or real: real (test code).
+
+### 2026-12-16 · Step 1.3 · A disabled test class is not a test in the Open Test Reporting XML
+- Symptom: a test class marked `@Disabled` appears in `open-test-report.xml` as one skipped
+  container, and its tests never appear as tests. Gradle's JUnit XML counts each of its tests as
+  skipped.
+- How found: an experiment in a temporary worktree (nothing committed) with a disabled method, a
+  disabled class, a failed assumption and a disabled jqwik property, before adding the skip check
+  to `scripts/ci.sh`.
+- Minimal reproduction: a class `@Disabled("x") class T { @Test void a() {} @Test void b() {} }`:
+  the XML has one `e:finished` with status `SKIPPED` of type `CONTAINER`, and no `TEST` for `a` or
+  `b`; Gradle's `TEST-T.xml` says `skipped="2"`.
+- Root cause: JUnit reports a skipped container without starting its children. A check that
+  counted only skipped tests would have missed a whole disabled class (the old count cross-check
+  would have failed, but only by accident).
+- Fix commit: 00c0afa (`scripts/ci.sh` fails on any skipped or aborted node, containers included,
+  and on any skipped count in Gradle's JUnit XML).
+- Regression test: none automated. Checked by hand on 1e75539, nothing committed: a build with
+  one disabled test method, then a build with a failed assumption, a disabled class of two tests
+  and a disabled jqwik property. Gradle passed both builds; `scripts/ci.sh --check-reports` failed
+  both, the second with "skipped or aborted: 3 in the engine reports, 4 in Gradle XML", naming the
+  container, the aborted test and the property.
+- Planted or real: real (a surprise in the tooling).
+
+### 2026-12-16 · Step 1.3 · PLANTED: P1 to P10 checked by scripts/planted.sh
+- Symptom: each of the ten planted parser bugs of ADR-008 must make a named test fail; P10 makes
+  the parser loop forever on a bulk payload that reaches the value-size limit.
+- How found: planted on purpose. Each bug is a patch file in `scripts/planted/`, listed in
+  `bugs.tsv` with the test that must fail; `scripts/planted.sh` applies each alone to a clean
+  worktree of the commit and runs `:protocol:test`.
+- Minimal reproduction: `git apply scripts/planted/P10-payload-copy-stalls-at-value-limit.patch`,
+  then feed `RespParser.forReplies` with a value-size limit of 5 the bytes `$10\r\n0123456789\r\n`:
+  the payload copy reaches the limit, copies nothing, and the loop calls it again.
+- Root cause: planted. P10 moves the value-size check after the payload copy, so the copy runs
+  with no bytes it may take and no error is raised. The other nine are described in ADR-008.
+- Fix commit: none needed; the patches are never committed to the code. Run on 07b2b66: the
+  unpatched baseline passed (jqwik 7, JUnit Jupiter 236, none failed, aborted or skipped), then:
+
+  | Bug | Result | Caught by | How | Tests failed |
+  |---|---|---|---|---|
+  | P1 | caught | `RespProperties.cutStreamsGiveTheSameValues` | fail | 11 |
+  | P2 | caught | `RespProperties.cutStreamsGiveTheSameValues` | fail | 8 |
+  | P3 | caught | `RespProperties.cutStreamsGiveTheSameValues` | fail | 10 |
+  | P4 | caught | `RespProperties.parserAgreesWithTheReference` | fail | 3 |
+  | P5 | caught | `RespProperties.severalValuesInOneBufferComeOutInOrder` | fail | 19 |
+  | P6 | caught | `RespProperties.returnedValuesSurviveBufferReuse` | fail | 14 |
+  | P7 | caught | `RespProperties.encodeThenParseGivesTheValueBack` | fail | 8 |
+  | P8 | caught | `AllocationTest.aDeclared64MiBBulkWithTenBytesHoldsAtMost16KiB` | fail | 2 |
+  | P9 | caught | `RespProperties.eachByteIsExaminedOnce` | fail | 1 |
+  | P10 | caught | `RespProperties.parserAgreesWithTheReference` | time limit | 7 |
+
+  Under P10, four JUnit Jupiter tests stopped at their 30 s limit and three properties at the 10 s
+  try limit; the build finished instead of hanging.
+- Regression test: the tests in the table, run by `scripts/planted.sh`.
+- Planted or real: planted (not counted as real bugs).
