@@ -163,10 +163,10 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   the test thread cannot be stopped while it spins in a loop that never checks for interruption,
   so the work runs elsewhere and the test thread stops waiting. jqwik has no time limit and keeps
   its per-property state in thread-locals, so only each try's parser work, not the whole property,
-  can be moved to another thread. Measured on this machine under heavy load: the slowest JUnit
-  Jupiter test took 0.28 s (about a hundredth of its limit), and a property's 10,000 tries took 16
-  to 37 s (2 to 4 ms a try on average, against 10 s a try and 5 minutes a property), so the limits
-  should not fail a correct but slow run.
+  can be moved to another thread. Measured on 07b2b66 under heavy load (results log): the slowest
+  JUnit Jupiter test took 0.76 s, about a fortieth of its limit, and a property's 10,000 tries took
+  15 to 35 s (1.5 to 3.5 ms a try on average, against 10 s a try and 5 minutes a property), so the
+  limits should not fail a correct but slow run.
 - Alternatives considered: only Gradle's task timeout (it would not name the test); JUnit's
   default same-thread timeout (it cannot stop a spinning loop); stopping the JVM from a watchdog
   (the hung test would not be reported as failed).
