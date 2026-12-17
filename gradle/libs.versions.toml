@@ -1,0 +1,13 @@
+[versions]
+# JUnit 5.13.x: the JUnit Platform 1.13 line, which jqwik 1.9.3 is built against (platform 1.13.1).
+junit = "5.13.4"
+# Pinned. Do NOT bump to 1.10 or later: 1.10 added a usage request from the jqwik author and
+# prints an extra line on every run. See docs/decision-log.md (2026-12-16, step 1.1).
+jqwik = "1.9.3"
+
+[libraries]
+junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
+junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
+junit-platform-reporting = { module = "org.junit.platform:junit-platform-reporting" }
+jqwik = { module = "net.jqwik:jqwik", version.ref = "jqwik" }

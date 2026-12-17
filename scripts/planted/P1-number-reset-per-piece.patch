@@ -1,0 +1,14 @@
+diff --git a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+index 7777b04..8d2f5f1 100644
+--- a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
++++ b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+@@ -148,6 +148,9 @@ public final class RespParser {
+                 return value;
+             }
+         }
++        if (state == State.NUM) {
++            acc = 0; // PLANTED P1: the partial number is lost at the end of each piece
++        }
+         return null;
+     }
+ 

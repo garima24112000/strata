@@ -24,6 +24,7 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 | The plan's Day 15 asks for one profiled optimization; its completion checklist asks for three. Which applies. | Step 15.2 |
 | What to cut if sections overrun. | End of Section 5 |
 | Under `everysec`, replies are sent before fsync, so a later fsync failure can affect values clients have already seen. What "no client sees a value whose write later fails" means for each durability level (ADR-003; B1, B2). | Step 2.1 |
+| The per-connection limit on unanswered commands (replies held back until commit). Capping the output buffer does not bound them (ADR-008, section 11; ADR-002, ADR-003). | Step 2.1 |
 | Whether the leader lease needs a majority to confirm each write, or only to confirm the leader (lease renewal) (ADR-006; B6). | Step 18.1 |
 
 ## Entries
@@ -37,7 +38,7 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 
 ### 2026-12-15 · Step 0.2 · One section = one plan day
 - Decision: work is split into sections. Section N covers plan Day N; Section 0 is setup. Each
-  section has one branch, one build log and one PR.
+  section has one branch and one PR.
 - Why: each plan day already has its own tasks and "done when" checks, so a section has a clear scope
   and a clear gate.
 - Alternatives considered: one section per week; one section per milestone or cut line.
@@ -48,12 +49,12 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Why: the gates are the evidence; closing on a date would allow unfinished work to be counted as done.
 - Alternatives considered: time-box each section to its calendar day and carry leftovers forward.
 
-### 2026-12-16 · Step 0.3 · Commits use the GitHub noreply address; history rewritten once
-- Decision: every commit is authored with the owner's GitHub noreply address. The author address
-  on all existing commits was rewritten once, and the GitHub repository was recreated, during
-  setup and before anyone else used the repository. Commit hashes in the build log were updated
-  to match.
-- Why: keep a personal address out of a public history. Rewriting was safe only because no one
+### 2026-12-16 · Step 0.3 · Commits use the GitHub noreply address; history rewritten twice
+- Decision: every commit is authored with the owner's GitHub noreply address. The history was
+  rewritten twice during setup, to clean commit metadata, before anyone else used the
+  repository, and the GitHub repository was recreated. Commit hashes in the docs were updated to
+  match.
+- Why: keep personal details out of a public history. Rewriting was safe only because no one
   else had cloned or built on the repository.
 - Alternatives considered: keep the original history; change the address only for new commits.
 
@@ -67,3 +68,135 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   and risk table set the real gate: ordering, visibility and persistence failure are built and
   tested before any SSTable code.
 - Alternatives considered: keep "after Section 4" for both; gate B2 entirely before Section 6.
+
+### 2026-12-16 · Step 1.1 · jqwik pinned to 1.9.3
+- Decision: use jqwik 1.9.3 and do not upgrade to 1.10 or later. The pin and its reason are also
+  in a comment in `gradle/libs.versions.toml`.
+- Why: 1.10 added a usage request from its author and prints an extra line on every run, so the
+  project stays on 1.9.3. The licence (EPL-2.0) did not change.
+- Alternatives considered: jqwik 1.10.2 (current release); our own seeded generator instead of jqwik.
+
+### 2026-12-16 · Step 1.1 · JUnit 5.13.4
+- Decision: JUnit BOM 5.13.4, the latest patch of 5.13 (JUnit Platform 1.13.4).
+- Why: jqwik 1.9.3 is built against JUnit Platform 1.13.1, so the 5.13 line keeps both engines on
+  the same platform minor version. Both engines were confirmed to run in the step 1.1 build.
+- Alternatives considered: JUnit 5.14.5 (platform 1.14, what jqwik 1.10 needs); JUnit 6.1.3.
+
+### 2026-12-16 · Step 1.1 · Module graph and base package
+- Decision: base package `io.github.garima24112000.strata`, one subpackage per module. The
+  permitted module dependencies are a table in `build-logic/src/main/kotlin/ModuleGraph.kt`:
+
+  | Module | May depend on |
+  |---|---|
+  | protocol | nothing |
+  | storage | nothing |
+  | engine | storage |
+  | replication | engine, storage |
+  | server | protocol, engine, replication |
+  | bench | server, engine, storage, protocol |
+  | demo | server |
+  | faults | nothing (for now) |
+
+  The table lists what is permitted; a module declares only what its code uses now, so in step 1.1
+  no module declares any Strata dependency. Any module's tests may use faults; faults must never be
+  on a production module's runtime classpath. `verifyModuleGraph` runs in every module's `check`
+  and fails the build on a declared edge outside the table or on faults in a resolved
+  `runtimeClasspath` (also transitively).
+- Expected change: faults → storage in Section 7 (simulated disk), with storage's tests using
+  faults. That will be a deliberate change to this table, recorded here, not a workaround.
+- Why: protocol and storage stay independent of the rest; replication ships WAL records and
+  SSTables, so it may use storage directly; fault injection cannot leak into production code.
+- Alternatives considered: `dev.strata` as base package (domain not owned); declaring every
+  permitted edge now (would add dependencies no code uses).
+
+### 2026-12-16 · Step 1.1 · No GitHub Actions; CI is scripts/ci.sh
+- Decision: GitHub Actions is not used anywhere in this project, now or later. CI is
+  `scripts/ci.sh`: it refuses a dirty tree, builds exactly HEAD in a temporary worktree with
+  `./gradlew clean build` (no build cache, no daemon), prints the tests run per engine, and fails on
+  zero tests. With `--publish` it posts the GitHub commit status "local-ci", which is a required
+  check on main. Every step ends with `scripts/ci.sh --publish`.
+- Why: GitHub Actions does not work on the owner's account.
+- Limits, stated plainly: results are self-reported from one machine (the owner's Mac), so they
+  are weaker evidence than hosted CI. A "local-ci" success says the script passed there; it does
+  not prove it to anyone else. Anyone can reproduce a result by running `scripts/ci.sh` on the same
+  commit from a fresh clone, without GitHub access. Nightly suites will run as a scheduled job on
+  the Mac from Section 6. Linux-only tests, such as LazyFS, will run in Docker.
+- Replaces hosted wrapper validation: the wrapper jar was checked against Gradle's published
+  SHA-256 when it was generated, and `gradle-wrapper.properties` pins the distribution's SHA-256.
+- Alternatives considered: GitHub Actions (does not work on this account); another hosted CI
+  service; no published status at all.
+
+### 2026-12-16 · Step 1.1 · Tests are counted per engine from Open Test Reporting XML
+- Decision: the test task writes JUnit's Open Test Reporting XML (needs
+  `junit-platform-reporting` on the test runtime classpath); `scripts/ci.sh` counts tests per engine
+  from it and cross-checks the total against Gradle's JUnit XML.
+- Why: Gradle's JUnit XML does not say which engine ran a test; the Open Test Reporting events carry
+  the engine in each test's unique ID.
+- Alternatives considered: inferring the engine from the test class; parsing jqwik's stdout report.
+
+### 2026-12-16 · Step 1.2 · Ignore VS Code and Java extension output
+- Decision: `.gitignore` ignores `.vscode/` and `bin/`.
+- Why: VS Code's Java extension wrote `.vscode/settings.json` and compiled output to
+  `build-logic/bin/` during this step, and `scripts/ci.sh` refuses to run on a tree with untracked
+  files. `.idea/` was already ignored for the same reason. See the journal entry of the same day.
+- Alternatives considered: deleting the folders (the editor recreates them); committing
+  `.vscode/settings.json` (a personal editor setting).
+
+### 2026-12-16 · Step 1.3 · Planted bugs are patch files checked by scripts/planted.sh
+- Decision: planted bugs are no longer committed and reverted. Each is a patch file in
+  `scripts/planted/`, listed in `bugs.tsv` with the test that must fail. `scripts/planted.sh`
+  applies each alone to HEAD in a temporary worktree and requires that test to fail; the unpatched
+  code must pass first. It is not part of `scripts/ci.sh` because it is slow, and it must pass
+  before a section closes. ADR-008's test plan was amended to match.
+- Why: the owner's instruction. A committed-and-reverted bug proves the tests caught it once, on
+  that commit; a patch file can be checked again whenever the code or the tests change, and a
+  patch that stops applying shows that the check needs attention.
+- Alternatives considered: keep commit-and-revert (step 1.1, P8 in step 1.2); run the planted
+  bugs inside `scripts/ci.sh` (too slow for every commit).
+
+### 2026-12-16 · Step 1.3 · Time limits for every test
+- Decision: JUnit Jupiter tests: 30 s each, in a separate thread. jqwik property tries: 10 s each,
+  with the parser work on a worker thread (`TryTimeLimit`); after one try overruns, the property's
+  later tries fail at once. A whole property: 5 minutes. A module's test task: 20 minutes (Gradle's
+  task timeout, the backstop).
+- Why: a parser that loops forever must fail a named test, not hang the build. A test running in
+  the test thread cannot be stopped while it spins in a loop that never checks for interruption,
+  so the work runs elsewhere and the test thread stops waiting. jqwik has no time limit and keeps
+  its per-property state in thread-locals, so only each try's parser work, not the whole property,
+  can be moved to another thread. Measured on 07b2b66 under heavy load (results log): the slowest
+  JUnit Jupiter test took 0.76 s, about a fortieth of its limit, and a property's 10,000 tries took
+  15 to 35 s (1.5 to 3.5 ms a try on average, against 10 s a try and 5 minutes a property), so the
+  limits should not fail a correct but slow run.
+- Alternatives considered: only Gradle's task timeout (it would not name the test); JUnit's
+  default same-thread timeout (it cannot stop a spinning loop); stopping the JVM from a watchdog
+  (the hung test would not be reported as failed).
+
+### 2026-12-16 · Step 1.3 · Property seeds, replay and generator settings
+- Decision: properties use a new random seed on every run, also after a failure
+  (`jqwik.failures.after.default = RANDOM_SEED`). A failure prints its seed and a replay command;
+  `-PjqwikSeed=<seed>` fixes the seed for a run. jqwik's reports go to the JUnit Platform, so the
+  tries of each property are in the Open Test Reporting XML. Stream-level generators use uniform
+  list sizes and no jqwik edge cases; the generators weight their own edge values instead, and
+  coverage checks prove each edge is reached.
+- Why: a fixed or replayed seed would test the same inputs every run. With jqwik's defaults, 54%
+  of generated streams were empty and most others held one value (measured with the properties'
+  statistics; see the journal).
+- Alternatives considered: replaying the previous failing seed first (jqwik's default, but the
+  owner asked for a new seed each run); a fixed seed per property.
+
+### 2026-12-16 · Step 1.3 · ci.sh --check-reports
+- Decision: `scripts/ci.sh --check-reports DIR` runs only the test-report checks on a tree already
+  built in DIR. It builds nothing and posts nothing.
+- Why: to prove that a check fires (for example that a skipped test fails CI) without committing
+  a skipped test, since a normal run tests only committed code. The normal run calls the same
+  function.
+- Alternatives considered: committing a skipped test and reverting it.
+
+### 2026-12-16 · Step 1.3 · Parser playground in test code, run through Gradle
+- Decision: `ParserPlayground` is a `main` class in the protocol module's test code, run with
+  `./gradlew -q --console=plain :protocol:playground` (a `JavaExec` task on the test runtime
+  classpath).
+- Why: it is for manual testing and must never be in the production jar; it uses package-private
+  test views of the parser's state. Gradle supplies the JDK 21 toolchain and the classpath.
+- Alternatives considered: a separate tools module (production code); a shell script calling
+  `java` directly (needs the right JDK and classpath by hand).

@@ -1,0 +1,12 @@
+diff --git a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+index 7777b04..9ff0fa1 100644
+--- a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
++++ b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+@@ -145,6 +145,7 @@ public final class RespParser {
+             in.position(in.position() + 1);
+             offset++;
+             if (value != null) {
++                in.position(in.limit()); // PLANTED P5: the rest of the buffer is dropped after a value
+                 return value;
+             }
+         }

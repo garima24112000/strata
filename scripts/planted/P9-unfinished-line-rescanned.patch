@@ -1,0 +1,19 @@
+diff --git a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+index 7777b04..9a1b2cd 100644
+--- a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
++++ b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+@@ -130,6 +130,14 @@ public final class RespParser {
+         if (state == State.FAILED) {
+             throw new IllegalStateException("parser already failed: " + failure.getMessage(), failure);
+         }
++        if (state == State.LINE && line.length() > 0) {
++            // PLANTED P9: the unfinished line is parsed again from its first byte on each call
++            byte[] kept = line.toArray();
++            line.clear();
++            for (byte b : kept) {
++                step(b);
++            }
++        }
+         while (in.hasRemaining()) {
+             if (state == State.START && stack.isEmpty()) {
+                 itemStart = offset;

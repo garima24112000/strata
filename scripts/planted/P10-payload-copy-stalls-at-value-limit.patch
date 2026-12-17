@@ -1,0 +1,22 @@
+diff --git a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+index 7777b04..17615b4 100644
+--- a/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
++++ b/protocol/src/main/java/io/github/garima24112000/strata/protocol/RespParser.java
+@@ -134,13 +134,13 @@ public final class RespParser {
+             if (state == State.START && stack.isEmpty()) {
+                 itemStart = offset;
+             }
+-            if (offset - itemStart >= limits.maxValueBytes()) {
+-                throw fail(Kind.VALUE_TOO_LARGE, "request too large");
+-            }
+             if (state == State.BULK) {
+-                copyPayload(in);
++                copyPayload(in); // PLANTED P10: copies nothing at the value limit, so this loops forever
+                 continue;
+             }
++            if (offset - itemStart >= limits.maxValueBytes()) {
++                throw fail(Kind.VALUE_TOO_LARGE, "request too large");
++            }
+             RespValue value = step(in.get(in.position()));
+             in.position(in.position() + 1);
+             offset++;
