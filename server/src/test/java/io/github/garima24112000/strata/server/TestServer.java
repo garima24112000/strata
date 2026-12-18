@@ -1,0 +1,119 @@
+package io.github.garima24112000.strata.server;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.github.garima24112000.strata.engine.CommitStage;
+import io.github.garima24112000.strata.engine.ControllableCommitStage;
+import io.github.garima24112000.strata.engine.StoreView;
+import java.io.IOException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+
+/**
+ * A server on a free port of 127.0.0.1 for one test, with a controllable commit stage. Closing it
+ * is the credit check every server test ends with: the clients are closed, the stage commits what
+ * it still holds, and then every credit must be back at its limit and no connection registered;
+ * then the server shuts down, after which the same must hold, and no fatal error may have occurred.
+ */
+final class TestServer implements AutoCloseable {
+    static final Duration LIMIT = Duration.ofSeconds(10);
+
+    final StrataServer server;
+    final ControllableCommitStage stage;
+    final RecordingLog log = new RecordingLog();
+    final List<Throwable> fatals = new CopyOnWriteArrayList<>();
+    private final List<RespClient> clients = new ArrayList<>();
+    private boolean expectFatal;
+
+    TestServer() throws IOException {
+        this(ServerConfig.defaults(), ControllableCommitStage.running());
+    }
+
+    TestServer(ServerConfig config, ControllableCommitStage stage) throws IOException {
+        this(config, stage, ReplyObserver.NONE);
+    }
+
+    TestServer(ServerConfig config, ControllableCommitStage stage, ReplyObserver observer) throws IOException {
+        this.stage = stage;
+        this.server = StrataServer.start(config.withPort(0), (CommitStage) stage, log, fatals::add, observer);
+    }
+
+    RespClient client() throws IOException {
+        RespClient c = new RespClient(server.address());
+        clients.add(c);
+        return c;
+    }
+
+    RespClient client(int receiveBuffer) throws IOException {
+        RespClient c = new RespClient(server.address(), receiveBuffer);
+        clients.add(c);
+        return c;
+    }
+
+    /** Runs {@code task} on the executor after everything admitted so far. */
+    <T> T view(Function<StoreView, T> task) {
+        return server.view(task, LIMIT);
+    }
+
+    /** Waits, without sleeping, until {@code condition} holds; fails after the limit. */
+    static void await(String what, BooleanSupplier condition) {
+        long end = System.nanoTime() + LIMIT.toNanos();
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() > end) {
+                throw new AssertionError("timed out waiting for: " + what);
+            }
+            Thread.onSpinWait();
+            Thread.yield();
+        }
+    }
+
+    /** Commands executed on all connections so far. */
+    long executed() {
+        return server.connections().stream().mapToLong(c -> c.executed.get()).sum();
+    }
+
+    int openConnections() {
+        return server.creditSnapshot().connections();
+    }
+
+    private boolean awaitIdle() {
+        try {
+            return server.awaitIdle(LIMIT);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
+
+    /** The test expects the server to stop with a fatal error: the credit check is skipped. */
+    void expectFatal() {
+        expectFatal = true;
+    }
+
+    @Override
+    public void close() throws IOException {
+        try {
+            for (RespClient c : clients) {
+                c.close();
+            }
+            if (!expectFatal) {
+                if (stage.failedFrom() == 0) {
+                    stage.resume(); // commit whatever is still held, so every reply can be released
+                }
+                assertTrue(awaitIdle(), "credits back and no connection registered before shutdown: "
+                        + server.creditSnapshot());
+            }
+        } finally {
+            server.close();
+        }
+        if (!expectFatal) {
+            assertTrue(server.creditSnapshot().idle(), "credits after shutdown: " + server.creditSnapshot());
+            assertEquals(List.of(), fatals, "fatal errors");
+        }
+    }
+}

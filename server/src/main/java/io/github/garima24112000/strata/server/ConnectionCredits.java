@@ -1,0 +1,192 @@
+package io.github.garima24112000.strata.server;
+
+import java.time.Duration;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
+
+/**
+ * One connection's credits (ADR-002, section 4), under the connection's own lock: unanswered
+ * commands and their request bytes (taken at admission, returned when the gate releases the
+ * reply) and output bytes (counted when the reply's slot is filled, returned when its bytes are
+ * written or discarded).
+ *
+ * <p>The reader waits here before it asks {@link Credits} for anything, and releases this lock
+ * first: no thread holds both.
+ */
+public final class ConnectionCredits {
+    /** Why {@link #acquire} returned. */
+    public enum Admission {
+        ADMITTED,
+        /** The connection closed (or the server is shutting down) while the reader waited. */
+        CLOSED,
+        /** Reading was stopped by the output limit and the socket accepted no reply bytes for the stall time. */
+        STALLED,
+    }
+
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Condition changed = lock.newCondition();
+    private final int maxCommands;
+    private final long maxRequestBytes;
+    private final long outputLimit;
+    private final long stallNanos;
+    private final LongSupplier clock;
+
+    // Guarded by lock.
+    private long commands;
+    private long requestBytes;
+    private long output;
+    private volatile boolean closed;
+    /** Last time the socket accepted reply bytes (nanos). */
+    private volatile long lastOutputProgress;
+    /** While the reader waits on the output limit: when that wait began; otherwise -1. */
+    private long stoppedByOutputSince = -1;
+
+    public ConnectionCredits(int maxCommands, long maxRequestBytes, long outputLimit, Duration stallTime) {
+        this(maxCommands, maxRequestBytes, outputLimit, stallTime, System::nanoTime);
+    }
+
+    ConnectionCredits(int maxCommands, long maxRequestBytes, long outputLimit, Duration stallTime, LongSupplier clock) {
+        this.maxCommands = maxCommands;
+        this.maxRequestBytes = maxRequestBytes;
+        this.outputLimit = outputLimit;
+        this.stallNanos = stallTime.toNanos();
+        this.clock = clock;
+        this.lastOutputProgress = clock.getAsLong();
+    }
+
+    /** A snapshot, for checks and the stall log. */
+    public record Snapshot(long commands, long requestBytes, long output, boolean closed) {
+    }
+
+    public Snapshot snapshot() {
+        lock.lock();
+        try {
+            return new Snapshot(commands, requestBytes, output, closed);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public boolean isClosed() {
+        return closed;
+    }
+
+    /**
+     * Takes one command and its request bytes, waiting while the connection is at its count,
+     * request-byte or output limit. A command is always admitted when nothing is unanswered, however
+     * large its request (ADR-002, section 4). While the output limit stops it, the stall rule applies.
+     */
+    public Admission acquire(long bytes) throws InterruptedException {
+        lock.lock();
+        try {
+            while (true) {
+                if (closed) {
+                    return Admission.CLOSED;
+                }
+                boolean countFits = commands < maxCommands;
+                boolean bytesFit = commands == 0 || requestBytes + bytes <= maxRequestBytes;
+                boolean outputFits = output < outputLimit;
+                if (countFits && bytesFit && outputFits) {
+                    stoppedByOutputSince = -1;
+                    commands++;
+                    requestBytes += bytes;
+                    return Admission.ADMITTED;
+                }
+                if (!outputFits) {
+                    long now = clock.getAsLong();
+                    if (stoppedByOutputSince < 0) {
+                        stoppedByOutputSince = now;
+                    }
+                    long since = Math.max(stoppedByOutputSince, lastOutputProgress);
+                    long left = since + stallNanos - now;
+                    if (left <= 0) {
+                        return Admission.STALLED;
+                    }
+                    changed.awaitNanos(left);
+                } else {
+                    stoppedByOutputSince = -1;
+                    changed.await();
+                }
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * The protocol-error command: admitted even at the limits, because it is the connection's last
+     * command, but counted like any other (ADR-002, section 6).
+     */
+    public void acquireAlways(long bytes) {
+        lock.lock();
+        try {
+            commands++;
+            requestBytes += bytes;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** The gate released a reply: its command and request bytes come back. */
+    public void releaseCommand(long count, long bytes) {
+        if (count == 0 && bytes == 0) {
+            return;
+        }
+        lock.lock();
+        try {
+            if (count < 0 || bytes < 0 || count > commands || bytes > requestBytes) {
+                throw new CreditViolation("returned " + count + " commands and " + bytes + " request bytes, but "
+                        + commands + " and " + requestBytes + " are in use");
+            }
+            commands -= count;
+            requestBytes -= bytes;
+            changed.signalAll();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** A reply's slot was filled: its output bytes count from now. */
+    public void addOutput(long bytes) {
+        lock.lock();
+        try {
+            output += bytes;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** A reply's bytes were written (or discarded): its output bytes come back. */
+    public void releaseOutput(long bytes) {
+        if (bytes == 0) {
+            return;
+        }
+        lock.lock();
+        try {
+            if (bytes < 0 || bytes > output) {
+                throw new CreditViolation("returned " + bytes + " output bytes, but " + output + " are in use");
+            }
+            output -= bytes;
+            changed.signalAll();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** The socket accepted reply bytes: the stall timer restarts. */
+    public void outputProgress() {
+        lastOutputProgress = clock.getAsLong();
+    }
+
+    /** The connection closed: a waiting reader gives up. */
+    public void close() {
+        lock.lock();
+        try {
+            closed = true;
+            changed.signalAll();
+        } finally {
+            lock.unlock();
+        }
+    }
+}
