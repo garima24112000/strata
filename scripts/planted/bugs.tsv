@@ -26,3 +26,6 @@ Q12	Q12-released-skipped-for-closed-connection.patch	:server:test	ConnectionEndT
 Q14	Q14-next-waiter-not-woken.patch	:server:test	CreditsTest.whenTheHeadWaiterLeavesTheNextAreAdmittedAtOnce	fail	When the head of the pending-write queue leaves, the next waiter is not checked
 Q15	Q15-half-close-drops-replies.patch	:server:test	ConnectionEndTest.halfCloseStillGetsEveryReplyThenTheConnectionCloses	fail	End of input closes the connection at once and drops the replies of admitted commands
 Q16	Q16-stall-timer-runs-for-held-replies.patch	:server:test	BackpressureTest.repliesHeldByASlowCommitDoNotTriggerTheStallRule	fail	The stall timer runs while replies are only held by the gate for a commit
+Q8	Q8-executor-blocks-on-a-full-outbound-queue.patch	:server:test	BackpressureTest.clientThatNeverReadsDoesNotStopOthers	fail	Outbound queues get a fixed capacity and a blocking put, so the executor waits for a slow connection
+Q9	Q9-unanswered-limit-not-enforced.patch	:server:test	BackpressureTest.readerStopsAtUnansweredLimit	fail	The per-connection limit on unanswered commands is not enforced
+Q10	Q10-protocol-error-written-ahead-of-held-replies.patch	:server:test	ConnectionEndTest.protocolErrorReplyComesAfterPendingSet	fail	The protocol-error reply is written at once, ahead of held replies, and the connection closed

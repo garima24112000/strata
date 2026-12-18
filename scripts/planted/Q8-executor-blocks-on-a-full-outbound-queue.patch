@@ -1,0 +1,26 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/Session.java b/engine/src/main/java/io/github/garima24112000/strata/engine/Session.java
+index c3848c8..360fb5f 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/Session.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/Session.java
+@@ -18,7 +18,7 @@ public final class Session {
+ 
+     private final long id;
+     final ReplySink sink;
+-    private final ConcurrentLinkedQueue<Reply> outbound = new ConcurrentLinkedQueue<>();
++    private final java.util.concurrent.ArrayBlockingQueue<Reply> outbound = new java.util.concurrent.ArrayBlockingQueue<>(16);
+ 
+     // Executor thread only.
+     final ArrayDeque<Slot> gate = new ArrayDeque<>();
+@@ -41,7 +41,11 @@ public final class Session {
+ 
+     /** Executor thread: hand a released reply to the connection layer. */
+     void deliver(Reply reply) {
+-        outbound.add(reply);
++        try {
++            outbound.put(reply); // waits while the connection's writer is behind
++        } catch (InterruptedException e) {
++            Thread.currentThread().interrupt();
++        }
+     }
+ 
+     @Override

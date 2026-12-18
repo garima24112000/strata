@@ -1,0 +1,13 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/ConnectionCredits.java b/server/src/main/java/io/github/garima24112000/strata/server/ConnectionCredits.java
+index 61e4b69..77ef9cb 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/ConnectionCredits.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/ConnectionCredits.java
+@@ -110,7 +110,7 @@ public final class ConnectionCredits {
+                 }
+                 boolean outputFits = output < outputLimit;
+                 if (admit) {
+-                    boolean countFits = commands < maxCommands;
++                    boolean countFits = true; // the unanswered-command limit is not enforced
+                     boolean bytesFit = commands == 0 || requestBytes + bytes <= maxRequestBytes;
+                     if (countFits && bytesFit && outputFits) {
+                         stoppedByOutputSince = -1;
