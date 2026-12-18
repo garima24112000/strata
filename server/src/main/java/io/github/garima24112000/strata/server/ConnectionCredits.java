@@ -68,6 +68,16 @@ public final class ConnectionCredits {
         }
     }
 
+    /** Whether a reader waits in {@link #acquire} (tests). */
+    boolean hasWaiter() {
+        lock.lock();
+        try {
+            return lock.hasWaiters(changed);
+        } finally {
+            lock.unlock();
+        }
+    }
+
     public boolean isClosed() {
         return closed;
     }
