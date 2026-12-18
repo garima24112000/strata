@@ -163,8 +163,15 @@ Only steps 1, 3 (waiting) and 7 (writing) differ between the servers:
 |---|---|---|
 | Reading | the reader blocks in `SocketChannel.read` | on `OP_READ`, one non-blocking read |
 | Waiting for credit | the reader parks on `Credits`, holding the parsed command | `Credits.tryTake` fails: the command waits in the connection's parked-command field (below); clear `OP_READ`; the credit's return enqueues a resume for the loop and calls `selector.wakeup()` |
-| Wake-up after release | `LockSupport.unpark(writer)` | add the connection to the loop's ready set; `selector.wakeup()` |
+| Wake-up after release | a wake-request flag set, then `LockSupport.unpark(writer)`; the writer clears the flag before it looks at its queue and parks only while the flag is clear | add the connection to the loop's ready set; `selector.wakeup()` |
 | Writing | the writer blocks in `SocketChannel.write` | on `OP_WRITE`, non-blocking writes from the output buffer |
+
+**Waking a parked thread.** Every thread that parks waiting for work (the executor, each writer)
+is woken by setting a wake-request flag and then unparking it; it clears the flag before it looks
+for work and parks only while the flag is still clear. The park permit alone is not enough: a
+thread that waits for a lock, or blocks in a socket write on a virtual thread, parks too, and that
+consumes the permit, so a wake-up given meanwhile would be lost (journal, step 2.3 for the writer
+and step 2.4 for the executor).
 
 **Where a parsed command waits in the event loop.** Each connection has one parked-command field.
 A command that cannot get its credit is kept there, already decoded, and the loop neither reads the
