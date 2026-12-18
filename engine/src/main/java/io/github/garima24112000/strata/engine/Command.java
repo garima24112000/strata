@@ -64,7 +64,7 @@ public sealed interface Command {
         }
     }
 
-    /** {@code EXISTS key [key ...]}; a key named twice counts twice, as in Redis. */
+    /** {@code EXISTS key [key ...]}; a key named twice counts twice, as in Redis (compat.sh: exists-repeated). */
     record Exists(List<Key> keys) implements Command {
         public Exists {
             keys = List.copyOf(keys);

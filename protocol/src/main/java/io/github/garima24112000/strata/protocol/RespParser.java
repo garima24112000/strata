@@ -382,7 +382,7 @@ public final class RespParser {
             default:
                 int count = negative ? -1 : (int) acc;
                 if (mode == Mode.REQUEST && count <= 0) {
-                    state = State.START; // *0 and *-1 from a client are skipped, as in Redis
+                    state = State.START; // *0 and *-1 from a client are skipped, as in Redis (compat.sh: proto-empty-and-null-arrays)
                     return null;
                 }
                 if (count == -1) {

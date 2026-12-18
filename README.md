@@ -43,6 +43,19 @@ $ redis-cli -p 6380 set a b EX 10
 (error) ERR SET option EX is not supported yet; only SET key value is
 ```
 
+Bounds ([ADR-002](docs/adr/002-io-model.md), section 4, and [ADR-008](docs/adr/008-resp2-parser.md)),
+with their defaults. Only `--port` and `--bind` can be set from the command line in this version.
+
+| Bound | Default | When it is reached |
+|---|---|---|
+| Connections | 10,000 | `-ERR max number of clients reached`, then close |
+| Unanswered commands per connection | 1,024 commands and 16 MiB of request bytes | reading pauses until replies are released |
+| Unread replies per connection | 16 MiB (payload plus 64 bytes per reply) | reading pauses; if the socket then accepts none of the released reply bytes for 60 s, the connection is closed (the stall rule) |
+| Commands waiting for the executor | 16,384 | reading pauses |
+| Writes waiting for their commit | 256 MiB of request bytes | write commands wait, first come first served |
+| Shutdown | 10 s | connections still open are closed |
+| Bulk string / one request / inline line | 64 MiB / 128 MiB / 64 KiB | protocol error, then close |
+
 ## Manual test server
 
 The same server with a commit stage you control from the terminal, to watch replies wait for

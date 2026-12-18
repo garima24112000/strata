@@ -497,7 +497,7 @@ restart may still bring `v2` back (section 7).
 ### 11. Planted bugs the tests must catch
 
 Patch files in `scripts/planted/`, listed in `bugs.tsv` with the test that must fail (step 2.2
-for Q1 to Q7, step 2.3 for Q11 to Q14, step 2.4 for Q8 to Q10). Each must fail its test, not break compilation.
+for Q1 to Q7, step 2.3 for Q11 to Q14, step 2.4 for Q8 to Q10, Q15 and Q16). Each must fail its test, not break compilation.
 
 | Bug | What the patch does | Must fail |
 |---|---|---|
@@ -515,6 +515,8 @@ for Q1 to Q7, step 2.3 for Q11 to Q14, step 2.4 for Q8 to Q10). Each must fail i
 | Q12 | A ticket's `released()` returns nothing for a closed connection, so its credit leaks (ADR-002, section 4). | `ConnectionEndTest.clientClosingWithRepliesPendingReturnsEveryCredit` |
 | Q13 | Shutdown in the old order: the executor stops once everything admitted has executed, before the commit stage closes (ADR-002, section 6). | `ShutdownOrderTest.closeReleasesEveryHeldReplyWhenCommitsAreDelayed` |
 | Q14 | When the head of the pending-write queue leaves, the next waiter is not checked (ADR-002, section 4). | `CreditsTest.whenTheHeadWaiterLeavesTheNextAreAdmittedAtOnce` |
+| Q15 | End of input closes the connection at once and drops the replies of admitted commands (ADR-002, section 6; journal, step 2.4). | `ConnectionEndTest.halfCloseStillGetsEveryReplyThenTheConnectionCloses` |
+| Q16 | The stall timer runs while replies are only held by the gate for a commit (ADR-002, section 4; journal, step 2.4). | `BackpressureTest.repliesHeldByASlowCommitDoNotTriggerTheStallRule` |
 
 `OrderingProperties` should also catch Q1 to Q7; `planted.sh` names one test per bug, so each also
 has an example test that fails deterministically.

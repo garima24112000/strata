@@ -540,7 +540,7 @@ public final class CommandExecutor implements AutoCloseable {
         long dependency = NONE;
         for (Key key : keys) {
             if (!seen.add(key)) {
-                continue; // a key named twice is deleted once, as in Redis
+                continue; // a key named twice is deleted once, as in Redis (compat.sh: del-repeated-key)
             }
             Lookup l = lookup(key);
             dependency = Math.max(dependency, l.dependency());

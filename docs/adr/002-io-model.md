@@ -215,7 +215,7 @@ configuration; they are revisited with Day 3's measurements.
 
 | Bound | Default | Counted from → to | When reached | Who waits, and who frees it |
 |---|---|---|---|---|
-| Connections | 10,000 | accept → close | the acceptor replies `-ERR max number of clients reached` and closes (as Redis does) | nobody |
+| Connections | 10,000 | accept → close | the acceptor replies `-ERR max number of clients reached` and closes, as Redis does (checked by scripts/compat.sh, `max-clients-reached`) | nobody |
 | Unanswered commands per connection | 1,024 | admission → its reply is **released by the gate** (not written) | the connection stops reading its socket | that connection; freed by execution and commit progress, never by the client |
 | Unanswered request bytes per connection | 16 MiB | same | same. A command is always admitted when the connection has nothing unanswered, so one large request (up to ADR-008's 128 MiB) cannot be stuck | same |
 | Output bytes per connection (soft) | 16 MiB | each reply's payload length plus a fixed 64 bytes per reply, added when the executor fills its slot (held for commit or released) → its bytes written to the socket | the connection stops reading; the stall rule below starts | that connection; freed by the client reading |
@@ -521,7 +521,7 @@ Planned, by step (section "Work split" below). Test names are proposals.
 - `NoPinningTest` (server): JFR `jdk.VirtualThreadPinned` events during a load of 500 connections
   must be zero; and the build check for `synchronized`.
 - `ProductionClasspathTest` (server): no test-fixture class on the production runtime classpath.
-- Planted bugs for this ADR are listed with ADR-003's (Q8 to Q10, Q12 to Q14), because they need
+- Planted bugs for this ADR are listed with ADR-003's (Q8 to Q10, Q12 to Q16), because they need
   its gate.
 
 ## Decisions on the open questions (owner, 2026-12-18)
