@@ -1,10 +1,10 @@
 diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-index 78b4816..8a9b898 100644
+index a25c99e..10468f4 100644
 --- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
 +++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-@@ -325,12 +325,13 @@ public final class CommandExecutor implements AutoCloseable {
-         while ((head = pendingLog.peekFirst()) != null && head.seq() <= seq) {
+@@ -598,12 +598,13 @@ public final class CommandExecutor implements AutoCloseable {
              pendingLog.removeFirst();
+             ticketSettled(pendingTickets.removeFirst());
              for (Effect e : head.effects()) {
 -                if (e.isDelete()) {
 +                StoreView.PendingEntry latest = overlay.get(e.key());
