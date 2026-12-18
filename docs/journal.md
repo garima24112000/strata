@@ -593,3 +593,16 @@ half-close rule, keeps the connection open for the replies. A plain-close varian
     (server send and client receive buffers of 4 MiB), the opposite assumption, and checks nothing that depends on
     the kernel's choice. The other tests use the paused stage, not buffer sizes.
 - Planted or real: real (a test bug).
+
+### 2026-12-18 · Step 2.4 · PLANTED: Q17, and Q13's patch stopped applying
+Planted, not real; patch in `scripts/planted/`, listed in `bugs.tsv`.
+
+| Bug | What the patch does | Must fail | Result |
+|---|---|---|---|
+| Q17 | The executor parks once on the thread's permit, with no wake-up flag | `ExecutorWakeupTest.aReportMadeWhileACallbackWaitsForALockIsApplied` | caught ("expected 2 replies within PT5S, got 1") |
+
+The full `scripts/planted.sh` run on 93dce54 reported Q13 as an error: its patch no longer applied,
+because the executor fix (e1e5ce0) changed a line of the patch's context. The bug it plants is
+unchanged (the executor stops at the drain, before the commit stage closes); the patch was rebuilt
+against the new code in 0932816. Q17 had been run alone after that fix, which did not show the
+problem: only a full run checks every patch. Full run on 0932816: all 27 planted bugs caught.
