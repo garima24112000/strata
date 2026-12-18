@@ -1,0 +1,14 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index e659923..2e0c2a8 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -313,7 +313,8 @@ public final class CommandExecutor implements AutoCloseable {
+                     }
+                     LockSupport.park(this);
+                 } else if (item == DRAIN) {
+-                    drained.complete(null); // keep running: the stage's last reports are still to come
++                    drained.complete(null);
++                    return;
+                 } else if (item instanceof Submission s) {
+                     execute(s.session(), s.command());
+                 } else {
