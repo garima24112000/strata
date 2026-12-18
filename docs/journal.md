@@ -303,3 +303,19 @@ Purpose: every bug and surprise, planted or real, with its reproduction, root ca
   both folders.
 - Planted or real: real (test tooling).
 
+### 2026-12-18 · Step 2.2 · The module-graph check rejected the engine's test fixtures
+- Symptom: `scripts/ci.sh --publish` on 8e70a92 failed in `:engine:verifyModuleGraph`:
+  ":engine -> :engine (in 'testFixturesApi') is not in the allowed-edge table" and the same for
+  `testImplementation`. All 43 engine tests had passed.
+- How found: the step's CI run. Locally only `:engine:test` had been run, which does not run
+  `check`, so the failure was first seen in CI.
+- Minimal reproduction: apply the `java-test-fixtures` plugin to any module and run
+  `./gradlew :<module>:verifyModuleGraph`.
+- Root cause: the plugin makes the module's test fixtures depend on its own main code, and its
+  tests on its own test fixtures, as project dependencies on itself. The check treated every
+  project dependency as an edge between modules, including one from a module to itself.
+- Fix commit: the commit that adds this entry (a dependency of a module on itself is not an edge
+  between modules and is skipped; the allowed-edge table is unchanged).
+- Regression test: `scripts/ci.sh` (`check` runs `verifyModuleGraph` on every module).
+- Planted or real: real (build check, and a step skipped locally).
+
