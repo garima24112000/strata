@@ -49,6 +49,12 @@ final class TestServer implements AutoCloseable {
         return c;
     }
 
+    RespClient client(int receiveBuffer, int sendBuffer) throws IOException {
+        RespClient c = new RespClient(server.address(), receiveBuffer, sendBuffer);
+        clients.add(c);
+        return c;
+    }
+
     RespClient client(int receiveBuffer) throws IOException {
         RespClient c = new RespClient(server.address(), receiveBuffer);
         clients.add(c);

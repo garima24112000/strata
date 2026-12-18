@@ -39,9 +39,17 @@ final class RespClient implements AutoCloseable {
 
     /** {@code receiveBuffer} > 0 sets SO_RCVBUF before connecting. */
     RespClient(InetSocketAddress address, int receiveBuffer) throws IOException {
+        this(address, receiveBuffer, 0);
+    }
+
+    /** {@code receiveBuffer} and {@code sendBuffer} > 0 set SO_RCVBUF and SO_SNDBUF before connecting. */
+    RespClient(InetSocketAddress address, int receiveBuffer, int sendBuffer) throws IOException {
         socket = new Socket();
         if (receiveBuffer > 0) {
             socket.setReceiveBufferSize(receiveBuffer);
+        }
+        if (sendBuffer > 0) {
+            socket.setSendBufferSize(sendBuffer);
         }
         socket.connect(address, (int) READ_LIMIT.toMillis());
         socket.setSoTimeout((int) READ_LIMIT.toMillis());

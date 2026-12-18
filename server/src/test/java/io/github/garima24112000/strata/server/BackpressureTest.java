@@ -62,40 +62,91 @@ class BackpressureTest {
         }
     }
 
+    /** How the greedy client's sending ended in {@link #greedyClientIsClosedByTheStallRule}. */
+    enum Sending { COMPLETED, FAILED }
+
+    /**
+     * A client sends {@code commands} GETs of a 1 MiB value and reads nothing. It must be closed by
+     * the stall rule, with the reason logged, while another client is still answered; then it reads
+     * to the end, which comes with fewer replies than it sent commands.
+     *
+     * <p>The client reads nothing until the stall is logged: reading is progress and would reset
+     * the stall timer. Its sending may block (the server stops reading it) and then fail when the
+     * connection is closed, or may complete first if the kernel buffers hold every request; both
+     * are accepted (journal, step 2.4: the test used to assume that sending must block).
+     *
+     * @param sendBuffer the client's SO_SNDBUF, or 0 for the system's (autotuned) size
+     */
+    private static Sending greedyClientIsClosedByTheStallRule(int commands, int sendBuffer) throws Exception {
+        ServerConfig config = ServerConfig.defaults().withStallTime(Duration.ofSeconds(2));
+        try (TestServer t = new TestServer(config, ControllableCommitStage.running())) {
+            RespClient other = t.client();
+            other.sendRaw(RespClient.command("SET".getBytes(), "big".getBytes(), new byte[1 << 20]));
+            assertEquals("+OK\r\n", other.readText());
+
+            RespClient greedy = t.client(0, sendBuffer);
+            TestServer.await("both connections registered", () -> t.server.connections().size() == 2);
+            long id = t.server.connections().stream().mapToLong(c -> c.id).max().orElseThrow();
+            java.util.concurrent.CompletableFuture<Sending> sent = new java.util.concurrent.CompletableFuture<>();
+            Thread sender = Thread.ofVirtual().start(() -> {
+                try {
+                    sendMany(greedy, RespClient.command("GET", "big"), commands);
+                    sent.complete(Sending.COMPLETED);
+                } catch (IOException e) {
+                    sent.complete(Sending.FAILED);
+                }
+            });
+
+            String stalled = "connection " + id + ": stall rule:";
+            long end = System.nanoTime() + config.stallTime().plus(TestServer.LIMIT).toNanos();
+            while (!t.log.contains(stalled)) { // no sleep: other clients are served meanwhile
+                assertTrue(System.nanoTime() < end, "the stall rule did not close the greedy client within the stall time "
+                        + "plus " + TestServer.LIMIT + "; log " + t.log.lines());
+                other.send("PING");
+                assertEquals("+PONG\r\n", other.readText(), "other clients are answered");
+            }
+
+            long expected = (long) commands * (("$" + (1 << 20) + "\r\n").length() + (1 << 20) + 2);
+            long got = 0;
+            java.io.InputStream in = greedy.socket.getInputStream();
+            byte[] buf = new byte[1 << 20];
+            try {
+                int n;
+                while ((n = in.read(buf)) >= 0) {
+                    got += n;
+                }
+            } catch (IOException reset) {
+                // a reset ends the connection too
+            }
+            assertTrue(got < expected, "the connection ended before every reply: " + got + " of " + expected + " bytes");
+            Sending how = sent.get(TestServer.LIMIT.toSeconds(), TimeUnit.SECONDS);
+            sender.join();
+            System.out.println("greedy client's sending " + how + " (" + commands + " commands, send buffer " + sendBuffer + ")");
+            other.send("PING");
+            assertEquals("+PONG\r\n", other.readText(), "other clients are still answered");
+            return how;
+        }
+    }
+
+    /** The natural case: 1,000,000 commands with the system's buffers; either sending outcome. */
     @Test
     @Timeout(value = 120, unit = TimeUnit.SECONDS)
     void millionLargeRepliesAreClosedByTheStallRuleWhileOthersAreServed() throws Exception {
-        ServerConfig config = ServerConfig.defaults().withStallTime(Duration.ofSeconds(2));
-        try (TestServer t = new TestServer(config, ControllableCommitStage.running())) {
-            RespClient setup = t.client();
-            setup.sendRaw(RespClient.command("SET".getBytes(), "big".getBytes(), new byte[1 << 20]));
-            assertEquals("+OK\r\n", setup.readText());
+        greedyClientIsClosedByTheStallRule(COMMANDS, 0);
+    }
 
-            RespClient greedy = t.client();
-            long start = System.nanoTime();
-            IOException ended = null;
-            try {
-                sendMany(greedy, RespClient.command("GET", "big"), COMMANDS);
-            } catch (IOException e) {
-                ended = e;
-            }
-            if (ended == null) { // say what the server did, to explain how every command was sent
-                long ms = (System.nanoTime() - start) / 1_000_000;
-                StringBuilder state = new StringBuilder();
-                for (Connection c : t.server.connections()) {
-                    state.append(" connection ").append(c.id).append(": executed ").append(c.executed.get()).append(", ")
-                            .append(c.credits.snapshot()).append(';');
-                }
-                throw new AssertionError("the server closes the connection; the client's sending fails instead of hanging."
-                        + " All " + COMMANDS + " commands were sent in " + ms + " ms;" + state + " server " + t.server.creditSnapshot()
-                        + "; log " + t.log.lines());
-            }
+    /** Sending forced to block: a 16 KiB send buffer cannot hold 22 MB of requests. */
+    @Test
+    @Timeout(value = 120, unit = TimeUnit.SECONDS)
+    void stallRuleClosesAClientWhoseSendingBlocks() throws Exception {
+        assertEquals(Sending.FAILED, greedyClientIsClosedByTheStallRule(COMMANDS, 16 << 10));
+    }
 
-            assertTrue(t.log.contains("stall rule: reading stopped by the output limit and no reply bytes accepted for 2000 ms"),
-                    "the reason is logged; " + ended);
-            setup.send("PING");
-            assertEquals("+PONG\r\n", setup.readText(), "other clients are answered");
-        }
+    /** Sending forced to complete: 1,000 requests (22 KB) fit in the buffers at once. */
+    @Test
+    @Timeout(value = 120, unit = TimeUnit.SECONDS)
+    void stallRuleClosesAClientThatSentEverythingAndReadsNothing() throws Exception {
+        assertEquals(Sending.COMPLETED, greedyClientIsClosedByTheStallRule(1_000, 0));
     }
 
     /**
@@ -286,8 +337,19 @@ class BackpressureTest {
             assertEquals("+OK\r\n", setup.readText());
 
             RespClient slow = t.client(4 << 10);
+            int count = 2_000; // about 2 MiB of replies
+            long replyBytes = (long) count * ("$1024\r\n".length() + 1024 + 2);
+            // The writer must be blocked between reads, so the replies must be far more than the
+            // kernel buffers hold. The system may give more than was asked: macOS reported a
+            // 326,640-byte receive buffer for a request of 4 KiB (journal, step 2.4).
+            int sendBuffer;
+            try (java.net.Socket probe = new java.net.Socket()) {
+                probe.setSendBufferSize(4 << 10);
+                sendBuffer = probe.getSendBufferSize();
+            }
+            long buffers = slow.socket.getReceiveBufferSize() + (long) sendBuffer;
+            assertTrue(replyBytes >= 3 * buffers, "replies " + replyBytes + " bytes, buffers " + buffers + " bytes");
             byte[] get = RespClient.command("GET", "v");
-            int count = 800; // about 800 KiB of replies: a dozen pauses, several stall times in all
             Thread sender = Thread.ofVirtual().start(() -> {
                 try {
                     sendMany(slow, get, count);
@@ -296,7 +358,7 @@ class BackpressureTest {
                 }
             });
             java.io.InputStream in = slow.socket.getInputStream();
-            long expected = (long) count * ("$1024\r\n".length() + 1024 + 2);
+            long expected = replyBytes;
             long got = 0;
             byte[] buf = new byte[16 << 10];
             long start = System.nanoTime();
@@ -307,7 +369,7 @@ class BackpressureTest {
                 got += n;
                 sincePause += n;
                 if (sincePause >= Connection.WRITE_PIECE) {
-                    Thread.sleep(300); // slower than the socket, each pause shorter than the stall time
+                    Thread.sleep(200); // slower than the socket, each pause shorter than the stall time
                     sincePause = 0;
                 }
             }
