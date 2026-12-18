@@ -3,7 +3,10 @@ package io.github.garima24112000.strata.server;
 import io.github.garima24112000.strata.engine.ControllableCommitStage;
 import java.io.PrintStream;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * The manual server's console (ADR-003, section 8): one command per line controls the commit stage.
@@ -12,7 +15,8 @@ import java.util.Locale;
 final class ManualConsole {
     static final String HELP = String.join("\n",
             "commands (one per line):",
-            "  status            stage mode, submitted and committed seqs, commit point, credits",
+            "  status            stage mode, commit point, last assigned seq, failure point, pending seqs,",
+            "                    overlay keys with their seqs, held replies per connection, credits",
             "  pause             hold every write that is not yet committed",
             "  resume            commit everything held, then each write as it arrives",
             "  release [SEQ]     commit through SEQ (all held writes if no SEQ)",
@@ -86,15 +90,46 @@ final class ManualConsole {
         return true;
     }
 
+    /** At most this many seqs, keys or connections are listed in a status line; the rest are counted. */
+    static final int LISTED = 20;
+
     private String status() {
         String engine;
         try {
-            engine = server.view(v -> "commit point C=" + v.commitPoint() + ", last assigned L=" + v.lastAssigned()
-                    + (v.failurePoint() != 0 ? ", failed from F=" + v.failurePoint() + " (read-only)" : "")
-                    + ", pending writes " + v.pendingSeqs().size(), Duration.ofSeconds(5));
+            List<Connection> connections = server.connections().stream().sorted(java.util.Comparator.comparingLong(c -> c.id)).toList();
+            engine = server.view(v -> {
+                StringBuilder b = new StringBuilder();
+                b.append("commit point C=").append(v.commitPoint()).append(", last assigned L=").append(v.lastAssigned());
+                if (v.failurePoint() != 0) {
+                    b.append(", failed from F=").append(v.failurePoint()).append(" (read-only)");
+                }
+                b.append("\npending seqs: ").append(listed(v.pendingSeqs().stream().map(String::valueOf).toList()));
+                b.append("\noverlay: ").append(listed(v.overlay().entrySet().stream()
+                        .sorted(Map.Entry.comparingByKey())
+                        .map(e -> e.getKey() + " -> seq " + e.getValue().seq()
+                                + (e.getValue().value() == null ? " (delete)" : " (" + e.getValue().value().length + " bytes)"))
+                        .toList()));
+                List<String> held = new ArrayList<>();
+                for (Connection c : connections) {
+                    int n = v.heldReplies(c.session);
+                    if (n > 0) {
+                        held.add("connection " + c.id + ": " + n);
+                    }
+                }
+                b.append("\nheld replies: ").append(listed(held));
+                return b.toString();
+            }, Duration.ofSeconds(5));
         } catch (IllegalStateException e) {
             engine = "engine not answering: " + e.getMessage();
         }
         return "stage: " + stage.status() + "\nengine: " + engine + "\ncredits: " + server.creditSnapshot();
+    }
+
+    private static String listed(List<String> items) {
+        if (items.isEmpty()) {
+            return "none";
+        }
+        String shown = String.join(", ", items.subList(0, Math.min(items.size(), LISTED)));
+        return items.size() > LISTED ? shown + ", ... and " + (items.size() - LISTED) + " more" : shown;
     }
 }
