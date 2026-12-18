@@ -212,15 +212,18 @@ public final class CommandExecutor implements AutoCloseable {
         long progress = reportedProgress.get();
         if (failure != null && failurePoint == NONE) {
             long f = failure.seq();
-            if (progress >= f) {
-                throw new ContractViolation("committed through " + progress + " reported, but failed from " + f);
+            // The failure is read before the progress value, so every progress report the stage
+            // made before the failure is visible here. The contract says F is that progress + 1;
+            // anything else would acknowledge writes no stage reported committed, or none at all.
+            if (progress != f - 1) {
+                throw new ContractViolation("failed from " + f + ", but the last reported progress is " + progress
+                        + " (it must be " + (f - 1) + ")");
             }
-            if (f <= commitPoint || f > lastAssigned + 1) {
-                throw new ContractViolation("failed from " + f + " with commit point " + commitPoint
-                        + " and last assigned seq " + lastAssigned);
+            if (f > lastAssigned + 1) {
+                throw new ContractViolation("failed from " + f + ", but the last assigned seq is " + lastAssigned);
             }
-            if (f - 1 > commitPoint) {
-                advanceTo(f - 1);
+            if (progress > commitPoint) {
+                advanceTo(progress);
             }
             fail(f);
         } else if (failurePoint != NONE) {

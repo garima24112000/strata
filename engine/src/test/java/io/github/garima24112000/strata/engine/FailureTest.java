@@ -143,17 +143,40 @@ class FailureTest {
         }
     }
 
+    /**
+     * The contract says F is the last reported "committed through" plus 1. A failure from F above
+     * that would mean writes between them were never reported committed; acknowledging them would
+     * be a false success. The server must stop instead (journal, step 2.3).
+     */
     @Test
-    void aFailureImpliesTheProgressBeforeItEvenIfThatReportWasNotSeen() throws Exception {
+    void failureBeyondTheReportedProgressStopsTheServer() throws Exception {
+        ManualCommitStage stage = new ManualCommitStage();
+        try (Harness h = new Harness(stage)) {
+            Client a = h.client();
+            for (int i = 1; i <= 5; i++) {
+                a.send(set("k", "v" + i));
+            }
+            h.sync();
+            stage.listener.committedThrough(1);
+            h.sync();
+            stage.listener.failedFrom(4, new IOException("disk"));
+            Throwable cause = h.executor.fatalError().get(Harness.LIMIT.toMillis(), TimeUnit.MILLISECONDS);
+            assertInstanceOf(CommandExecutor.ContractViolation.class, cause);
+            assertEquals(List.of(Result.OK), a.results(), "writes 2 and 3 were never reported committed");
+        }
+    }
+
+    @Test
+    void failureWithNoProgressReportedBeforeItStopsTheServerUnlessItIsTheFirstSeq() throws Exception {
         ManualCommitStage stage = new ManualCommitStage();
         try (Harness h = new Harness(stage)) {
             Client a = h.client();
             a.send(set("k", "v1"), set("k", "v2"), set("k", "v3"));
             h.sync();
-            stage.listener.failedFrom(3, new IOException("disk")); // the report of 2 was coalesced away
-            h.sync();
-            assertEquals(List.of(Result.OK, Result.OK, uncertainWrite(3)), a.results());
-            assertEquals(2, h.commitPoint());
+            stage.listener.failedFrom(3, new IOException("disk")); // nothing reported committed
+            Throwable cause = h.executor.fatalError().get(Harness.LIMIT.toMillis(), TimeUnit.MILLISECONDS);
+            assertInstanceOf(CommandExecutor.ContractViolation.class, cause);
+            assertEquals(List.of(), a.results());
         }
     }
 

@@ -266,8 +266,9 @@ narrowing was decided as question 2.
 ### 6. Failure at seq F
 
 The commit stage reports "failed from F" with F = (the highest seq it reported committed) + 1, so
-F is the lowest seq whose commit is not known. The executor first applies "committed through
-F − 1" if it has not yet, then:
+F is the lowest seq whose commit is not known. The executor checks that the highest progress it
+has read is exactly F − 1 (anything else stops the server; see below), moves C to F − 1 if it is
+not there yet, then:
 
 | What | Outcome |
 |---|---|
@@ -285,14 +286,23 @@ After a failure, every slot has d ≤ F − 1 = C or d ≥ F, so every held repl
 **Coalescing never hides or reorders a failure.** The control inbox keeps commit progress as one
 value (the highest "committed through" reported), but a failure in a separate field that is set
 once and never overwritten or merged with progress. Each time the executor looks at the control
-inbox it reads both, and always acts in the same order: if a failure F is present, it first applies
-"committed through F − 1" (whatever progress value it has read), then the failure; otherwise it
-applies the progress value. This is safe whatever the two reports' arrival order relative to the
-executor's reads, because a stage reports "failed from F" only after its last "committed through",
-and F is that value plus 1 (contract, section 8). So every progress value is below F: coalescing
-can drop intermediate progress values, which are implied by later ones, but it can never drop the
-failure, never let C pass F − 1, and never make the executor see the failure before the progress
-that preceded it. A progress value at or above F is a contract violation, and the server stops.
+inbox it reads the failure field first and the progress value second, and always acts in the same
+order: if a failure F is present, it applies the progress value it has read, then the failure;
+otherwise it applies the progress value. A stage reports "failed from F" only after its last
+"committed through", and F is that value plus 1 (contract, section 8). Because the failure is read
+before the progress value, every progress report made before the failure is visible by the time
+the failure is seen, so the progress value read must be exactly F − 1. Coalescing can drop
+intermediate progress values, which are implied by later ones, but it can never drop the failure,
+never let C pass F − 1, and never make the executor see the failure before the progress that
+preceded it.
+
+The executor never derives commits from a failure report. If the progress value read is not exactly
+F − 1, that is a contract violation and the server stops: a value at or above F claims a commit the
+failure denies, and a value below F − 1 would mean writes between it and F that no stage reported
+committed. Treating those as committed would acknowledge writes whose outcome is unknown. Example:
+5 writes, "committed through 1", then "failed from 4": writes 2 and 3 were never reported committed,
+so the server stops instead of sending `+OK` for them. (A failure at the first seq after the commit
+point, with no progress reported since, is the case F − 1 = C and is accepted.)
 
 A failed write is never retried as success: the stage never reports a seq as committed after
 reporting it failed, and the executor would stop if it did (invariant 7).
@@ -429,7 +439,7 @@ the `server` runtime classpath.
 | 4 | Every result equals the state at its command's position, and its dependency is the highest overlay seq it read, or none. | `OrderingProperties.modelAgrees`; `VisibilityTest` |
 | 5 | No reply leaves as a success while its dependency is above C. | `ReplyGateTest.setReplyWaitsForCommit`; `VisibilityTest.otherSessionsGetWaitsForCommit`; property |
 | 6 | On each connection, replies leave in command order. | `ReplyGateTest.pingWaitsBehindPendingSet`; property |
-| 7 | C never decreases; once F is set, C = F − 1 and F never changes; a report that breaks this stops the server. | `FailureTest.reportsAfterFailureStopTheServer`; `FailureTest.failureAfterCoalescedProgressAppliesTheCommittedPrefixFirst`; property |
+| 7 | C never decreases; once F is set, C = F − 1 and F never changes; a report that breaks this stops the server. A failure report is accepted only when the reported progress is exactly F − 1, so no write is ever acknowledged that was not reported committed. | `FailureTest.reportsAfterFailureStopTheServer`; `FailureTest.failureAfterCoalescedProgressAppliesTheCommittedPrefixFirst`; `FailureTest.failureBeyondTheReportedProgressStopsTheServer`; `FailureTest.failureWithNoProgressReportedBeforeItStopsTheServerUnlessItIsTheFirstSeq`; property |
 | 8 | After a failure at F, every write with seq ≥ F and every reply with dependency ≥ F gets an error; nothing at or after F reaches committed state. | `FailureTest.writesAtAndAfterFailedSeqGetErrors`; property |
 | 9 | No value written at seq ≥ F is ever sent to any client. | `FailureTest.failedValueIsNeverSent`; end to end in `FailureEndToEndTest` (step 2.4) |
 | 10 | In read-only mode, write-class commands are rejected without a seq and reads are served from committed state. | `FailureTest.readOnlyReadsSeeCommittedState`; `FailureTest.writesAreRejectedWithoutSeq` |
@@ -486,7 +496,7 @@ restart may still bring `v2` back (section 7).
 ### 11. Planted bugs the tests must catch
 
 Patch files in `scripts/planted/`, listed in `bugs.tsv` with the test that must fail (step 2.2
-for Q1 to Q7, step 2.4 for Q8 to Q10). Each must fail its test, not break compilation.
+for Q1 to Q7, step 2.4 for Q8 to Q10, step 2.3 for Q11). Each must fail its test, not break compilation.
 
 | Bug | What the patch does | Must fail |
 |---|---|---|
@@ -500,6 +510,7 @@ for Q1 to Q7, step 2.4 for Q8 to Q10). Each must fail its test, not break compil
 | Q8 | The executor blocks: outbound queues get a fixed capacity and a blocking `put`. | `BackpressureTest.clientThatNeverReadsDoesNotStopOthers` (time limit) |
 | Q9 | The per-connection limit on unanswered commands is not enforced. | `BackpressureTest.readerStopsAtUnansweredLimit` |
 | Q10 | The protocol-error reply is written at once, ahead of held replies. | `ConnectionEndTest.protocolErrorReplyComesAfterPendingSet` |
+| Q11 | A failure report below the reported progress + 1 is accepted, and the writes in between are treated as committed. | `FailureTest.failureBeyondTheReportedProgressStopsTheServer` |
 
 `OrderingProperties` should also catch Q1 to Q7; `planted.sh` names one test per bug, so each also
 has an example test that fails deterministically.

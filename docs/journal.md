@@ -319,3 +319,26 @@ Purpose: every bug and surprise, planted or real, with its reproduction, root ca
 - Regression test: `scripts/ci.sh` (`check` runs `verifyModuleGraph` on every module).
 - Planted or real: real (build check, and a step skipped locally).
 
+### 2026-12-18 · Step 2.3 · A failure report could acknowledge writes no stage reported committed
+- Symptom: `CommandExecutor` accepted "failed from F" when the highest reported progress was below
+  F - 1, and moved every write up to F - 1 into committed state. With 5 writes,
+  `committedThrough(1)` then `failedFrom(4)`, writes 2 and 3 got `+OK` although no stage ever
+  reported them committed: a false success.
+- How found: review of step 2.2 (not by a test).
+- Minimal reproduction: `FailureTest.failureBeyondTheReportedProgressStopsTheServer` with a
+  `ManualCommitStage`: 5 `SET`s, `committedThrough(1)`, `failedFrom(4)`. Before the fix the
+  executor did not stop (the test timed out waiting for the fatal error) and released the writes
+  through seq 3 as successes.
+- Root cause: ADR-003, section 6 said the executor "first applies 'committed through F - 1' if it
+  has not yet". That was meant for a progress report the executor had not yet read, but the code
+  applied F - 1 whatever had been reported, so it trusted the failure report as a commit report.
+  Because the failure is read before the progress value, every progress report made before the
+  failure is visible to the executor at that point, so the reported progress must already be
+  exactly F - 1.
+- Fix commit: the commit that adds this entry (anything but progress = F - 1 is a contract
+  violation and stops the server). Step 2.2's test
+  `aFailureImpliesTheProgressBeforeItEvenIfThatReportWasNotSeen` expected the old behaviour and is
+  replaced by `failureWithNoProgressReportedBeforeItStopsTheServerUnlessItIsTheFirstSeq`.
+- Regression test: the two tests above; planted bug Q11 restores the old behaviour.
+- Planted or real: real (found in review).
+
