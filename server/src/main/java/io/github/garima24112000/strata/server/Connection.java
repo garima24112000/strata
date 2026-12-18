@@ -41,6 +41,12 @@ final class Connection {
     final AtomicLong executed = new AtomicLong();
     private final SocketChannel channel;
     private final AtomicBoolean closed = new AtomicBoolean();
+    /**
+     * Set before the writer is unparked. The writer parks only while it is clear: blocking socket
+     * writes and lock waits park the thread too and can consume the unpark permit, so the permit
+     * alone would lose wake-ups (journal, step 2.3).
+     */
+    private final AtomicBoolean wakeRequested = new AtomicBoolean();
     private volatile Thread reader;
     private volatile Thread writer;
 
@@ -64,6 +70,7 @@ final class Connection {
     }
 
     void wakeWriter() {
+        wakeRequested.set(true);
         Thread w = writer;
         if (w != null) {
             LockSupport.unpark(w);
@@ -224,16 +231,18 @@ final class Connection {
         List<ConnectionTicket> buffered = new ArrayList<>();
         try {
             while (true) {
-                Reply reply = session.pollReleased();
-                if (reply == null) {
-                    flush(buffer, buffered);
-                    if (finished()) {
-                        return;
-                    }
-                    LockSupport.park(this);
-                    continue;
+                wakeRequested.set(false); // cleared before looking: a later wake-up sets it again
+                Reply reply;
+                while ((reply = session.pollReleased()) != null) {
+                    write(reply, buffer, buffered);
                 }
-                write(reply, buffer, buffered);
+                flush(buffer, buffered);
+                if (finished()) {
+                    return;
+                }
+                while (!wakeRequested.get()) {
+                    LockSupport.park(this);
+                }
             }
         } catch (Throwable bug) {
             server.fatal(bug);

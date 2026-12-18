@@ -408,3 +408,26 @@ Purpose: every bug and surprise, planted or real, with its reproduction, root ca
   `close()` is called after the last `submit`, so once `closing` is seen, every submit is visible.
 - Regression test: the test above.
 - Planted or real: real (found in review; not reproduced).
+
+### 2026-12-18 · Step 2.3 · A connection's writer could sleep with released replies waiting
+- Symptom: in `ParallelClientsTest` (8 clients, random commits, one failure), a client timed out
+  waiting for a reply: 1 failing run in 15 (seed 4716375608492176387; the seed does not make the
+  race repeat). At the time, every command of connection 7 had been released by the gate
+  (count 0), but 1,102 counted output bytes were never written: its writer was parked with
+  replies in its outbound queue.
+- How found: the parallel-client test with the history checker, on its first runs (before the
+  server was committed with it).
+- Minimal reproduction: the executor releases a reply and calls `LockSupport.unpark(writer)` while
+  the writer is between "outbound queue empty" and its own `park()`, doing a blocking socket write
+  or taking a credit lock. A virtual thread's blocking socket write parks internally, and a
+  contended `ReentrantLock` parks too; either can consume the single unpark permit. The writer then
+  reaches `park()` with no permit and sleeps, though the queue is not empty. Nothing wakes it until
+  another reply is released, which never comes when the client is waiting for this one.
+- Root cause: the writer used the thread's park permit as its only wake-up signal, and the permit
+  is shared with every other park on that thread.
+- Fix commit: the commit that adds this entry. Waking the writer sets a flag before unparking; the
+  writer clears the flag before it looks at the queue and parks only while the flag is still clear,
+  so a consumed permit can no longer hide a wake-up.
+- Regression test: `ParallelClientsTest` (seed printed on failure) and
+  `WriterWakeupTest.manyRoundTripsWithRepliesReleasedFromTheCommitThread`.
+- Planted or real: real (found by the randomized test).
