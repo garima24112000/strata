@@ -555,3 +555,22 @@ half-close rule, keeps the connection open for the replies. A plain-close varian
   (below).
 - Regression test: the test above; planted bug Q17 restores the permit-only wake-up.
 - Planted or real: real (found by the full build).
+
+### 2026-12-18 · Step 2.4 · A stall-rule test assumes the client's sending must block
+- Symptom: `BackpressureTest.millionLargeRepliesAreClosedByTheStallRuleWhileOthersAreServed` failed
+  the baseline of the full `scripts/planted.sh` run on d1e9101 ("expected IOException, nothing was
+  thrown"), and 3 of 12 later `:server:test` runs in fresh worktrees (1 of 6 before that).
+  It passed 10 of 10 runs alone and 12 of 12 full server suites with the Gradle daemon.
+- How found: the final planted-bug run of step 2.4.
+- Minimal reproduction: the test, run in a fresh worktree with `--no-daemon`. With the diagnostic
+  added in 2729f5f, every failure shows the same state: all 1,000,000 `GET big` commands (about
+  22 MB) were written by the client in 1.3 to 1.8 s, while the server had executed only 37 or 38 of
+  them and its reader was stopped by the output limit (counted output 17 to 29 MiB). The kernel
+  accepted every request byte without the server reading them, so the client's sending ended
+  before the 2 s stall time, and the stall rule's close came after the test had stopped looking.
+- Root cause: the test, not the server. It detects the stall-rule close only through a failed
+  send, which assumes the kernel cannot buffer the whole pipeline. On this Mac it sometimes can.
+- Fix: none yet; changing a step 2.3 test needs the owner's decision. Proposed: if sending
+  completes, read until the connection ends, and require that it ends within the stall time plus a
+  margin, with the stall reason logged; other clients still answered.
+- Planted or real: neither; a test that depends on kernel buffering.
