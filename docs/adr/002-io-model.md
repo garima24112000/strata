@@ -505,8 +505,16 @@ Planned, by step (section "Work split" below). Test names are proposals.
   before the client reads anything.
 - `BackpressureTest.stallTimerResetsOnProgress` (server, step 2.4): a client that reads 64 KiB at a
   time with pauses shorter than the stall time, its writer blocked in between (small socket
-  buffers), is not closed. One that stops reading is closed and the log names it:
-  `millionLargeRepliesAreClosedByTheStallRuleWhileOthersAreServed` (step 2.3).
+  buffers), is not closed. It first checks that its replies are at least three times the client's
+  socket buffers, so the server's writer must block.
+- `BackpressureTest.millionLargeRepliesAreClosedByTheStallRuleWhileOthersAreServed`,
+  `stallRuleClosesAClientWhoseSendingBlocks` and `stallRuleClosesAClientThatSentEverythingAndReadsNothing`
+  (server, step 2.3, rewritten in step 2.4): a client that pipelines large replies and reads nothing
+  is closed by the stall rule, and the log names it. The client reads nothing until that log line
+  appears, within the stall time plus a margin; meanwhile another client keeps getting answers.
+  Its sending may complete (the kernel buffered every request) or fail; the second and third tests
+  force each path with the client's socket buffer size and the number of commands. Either way, the
+  connection then ends with fewer replies than commands sent.
 - `BackpressureTest.largeValuesReadNormallyAreNotCutOff` (server, step 2.4): a client pipelines
   four `GET`s of a 64 MiB value and reads normally; all four arrive.
 - `CreditsTest.pendingWriteCreditIsFirstComeFirstServed` (server): with the limit nearly used, a
