@@ -7,14 +7,16 @@ client histories.
 
 ## Status
 
-Section 1, protocol parser, in progress. The Gradle build, its eight modules and the local CI
-script exist. The `protocol` module has an incremental RESP2 parser and a canonical encoder
-([ADR-008](docs/adr/008-resp2-parser.md)). Their tests: examples for encoding, errors and limits,
-request framing and allocation; every split of a set of short streams; and seven property tests of
-10,000 generated inputs each, which also compare the parser with a separate reference parser
-written from the ADR. Ten planted bugs are checked with `scripts/planted.sh` (below). Every test
-has a time limit. The other modules are still empty, and there is no server yet. Nothing is
-claimed about performance, durability or compatibility.
+Section 2, first server and the I/O model, in progress. The I/O model and the rules for ordering,
+visibility and commit are decided ([ADR-002](docs/adr/002-io-model.md),
+[ADR-003](docs/adr/003-ordering-visibility-commit.md)). The `protocol` module has an incremental
+RESP2 parser and a canonical encoder ([ADR-008](docs/adr/008-resp2-parser.md)). The `engine`
+module executes `PING`, `ECHO`, `GET`, `SET`, `DEL`, `EXISTS` and `QUIT` on one executor thread,
+holds uncommitted writes in a pending overlay, and releases each reply only after what it depends
+on is committed; its commit stage commits at once and **persists nothing**. Its tests include a
+property test of 10,000 random scripts against a model written from ADR-003. There is no network
+server yet. Planted bugs (17 so far) are checked with `scripts/planted.sh` (below). Every test has
+a time limit. Nothing is claimed about performance, durability or compatibility.
 
 ## Build and test
 
@@ -45,7 +47,8 @@ command that replays it, for example:
 `scripts/planted.sh` checks that the tests catch the bugs planted in `scripts/planted/`: each patch
 is applied alone to a copy of HEAD, and the test named for it in `bugs.tsv` must fail. It prints a
 table and exits non-zero if any bug is missed. It takes one Gradle run per bug, so it is not part
-of `scripts/ci.sh`; it must pass before a section closes.
+of `scripts/ci.sh`; it must pass before a section closes. `scripts/planted.sh --module engine`
+checks one module's bugs, and `scripts/planted.sh Q2 Q5` the bugs named.
 
 ## Troubleshooting
 

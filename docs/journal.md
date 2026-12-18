@@ -244,3 +244,47 @@ Purpose: every bug and surprise, planted or real, with its reproduction, root ca
   affected. A troubleshooting note is in the README.
 - Planted or real: real (environment, not a Strata bug). It also corrects the step 1.2 entry
   above, which said a rerun is enough.
+
+### 2026-12-18 · Step 2.2 · A wrong expected position in a new engine test
+- Symptom: `VisibilityTest.otherSessionsGetWaitsForCommit` failed on its first run: "a read's
+  position is the last assigned seq when it ran ==> expected: <1> but was: <2>".
+- How found: the first run of the engine's example tests.
+- Minimal reproduction: committed `k` at seq 1; session A sends `SET k v2` (seq 2), then session B
+  sends `GET k`; B's reply has position 2.
+- Root cause: the test was wrong, not the engine. B's `GET` executes after A's `SET`, so the last
+  assigned seq when it runs is 2, and ADR-003 (section 1) defines a read's position as exactly
+  that.
+- Fix commit: fixed before the test was first committed, 8061dae (expected position 2).
+- Regression test: the same test.
+- Planted or real: real (a mistake in a test).
+
+### 2026-12-18 · Step 2.2 · PLANTED: Q1 to Q7, the ordering and visibility bugs of ADR-003
+- Symptom: each of the seven bugs listed in ADR-003, section 11 (Q1 to Q7) must make its named
+  engine test fail.
+- How found: planted on purpose. Each is a patch to `CommandExecutor` in `scripts/planted/`, listed
+  in `bugs.tsv` with the test that must fail.
+- Minimal reproduction: for example Q2: `git apply scripts/planted/Q2-overlay-read-without-dependency.patch`;
+  with the commit stage paused, session A sends `SET k v2` and session B sends `GET k`: B receives
+  `v2` before the write is committed.
+- Root cause: planted. Q1 releases a reply without checking its dependency; Q2 records no
+  dependency for a read of a pending value; Q3 moves the commit point to the last assigned seq on a
+  failure; Q4 releases any releasable reply instead of only the head; Q5 keeps the overlay after a
+  failure; Q6 commits a key's latest pending value instead of the write's own; Q7 treats a pending
+  delete as no pending entry.
+- Fix commit: none needed; the patches are never committed to the code. `scripts/planted.sh
+  --module engine` on f8362af: the unpatched baseline passed, then:
+
+  | Bug | Result | Caught by | How | Tests failed |
+  |---|---|---|---|---|
+  | Q1 | caught | `ReplyGateTest.setReplyWaitsForCommit` | fail | 20 |
+  | Q2 | caught | `VisibilityTest.otherSessionsGetWaitsForCommit` | fail | 6 |
+  | Q3 | caught | `FailureTest.writesAtAndAfterFailedSeqGetErrors` | fail | 11 |
+  | Q4 | caught | `ReplyGateTest.pingWaitsBehindPendingSet` | fail | 4 |
+  | Q5 | caught | `FailureTest.readOnlyReadsSeeCommittedState` | fail | 11 |
+  | Q6 | caught | `CommitOrderTest.twoPendingWritesToOneKeyCommitInSeqOrder` | fail | 3 |
+  | Q7 | caught | `VisibilityTest.readOfPendingDeleteWaitsForCommit` | fail | 3 |
+
+  `OrderingProperties.modelAgrees` also failed under every one of the seven.
+- Regression test: the tests in the table, run by `scripts/planted.sh`.
+- Planted or real: planted (not counted as real bugs).
+

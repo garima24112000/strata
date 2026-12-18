@@ -210,3 +210,30 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   ([ADR-002](adr/002-io-model.md), section 4).
 - Why: each question had to be settled before the server and engine code of Section 2.
 - Alternatives considered: listed in the two ADRs.
+
+### 2026-12-18 · Step 2.2 · Test support copied into the engine module, not shared
+- Decision: the engine's tests have their own copies of the jqwik time-limit and seed hook
+  (`PropertyLimitsHook`, `TryTimeLimit`) and of `junit-platform.properties`, the same as the
+  protocol module's except for the package and the replay command (`:engine:test`).
+- Why: test sources of one module are not visible to another, and a shared test-support module
+  would be a new edge in the module graph for two small classes. Copies keep each module's tests
+  self-contained.
+- Alternatives considered: a `test-support` module; Gradle test fixtures of `protocol` used by
+  `engine` (an engine-to-protocol edge, which ADR-002 forbids even for tests in spirit).
+
+### 2026-12-18 · Step 2.2 · The monitor-lock check covers main sources and test fixtures
+- Decision: the build check for `synchronized`, `wait`, `notify` and `notifyAll` (ADR-002,
+  section 5) runs on the main sources and test fixtures of `protocol`, `engine` and `server`, and
+  not on their tests. It ignores comments, string literals and text blocks.
+- Why: test fixtures run inside the server's tests and its manual test server, on the same threads
+  as production code; tests themselves may use any JDK API to drive the code.
+- Alternatives considered: main sources only; every source set; an ArchUnit rule (a new
+  dependency).
+
+### 2026-12-18 · Step 2.2 · Partial planted-bug runs
+- Decision: `scripts/planted.sh --module NAME` checks only the bugs whose test task is in that
+  module, and bug names check only those bugs. Only a full run counts for closing a section.
+- Why: a full run takes one Gradle run per bug (protocol bugs alone took 21 to 39 minutes in
+  Section 1); while working on one module, its own bugs are what need checking.
+- Alternatives considered: a separate script per module.
+

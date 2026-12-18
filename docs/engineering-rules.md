@@ -35,7 +35,8 @@ and the module's tests are run, and the named test must FAIL (on a time limit, f
 loops forever). A compile error is not a catch, and a patch that no longer applies is an error.
 It prints a table of bug, caught or MISSED, and the test that caught it, and exits non-zero if any
 bug is missed. It is slow, so it is not part of `scripts/ci.sh`; it must pass before a section
-closes. Planted bugs are marked "planted" in the [journal](journal.md) and are never counted as
+closes. A part of it can be run with `--module NAME` or with bug names, but only a full run counts
+for closing a section. Planted bugs are marked "planted" in the [journal](journal.md) and are never counted as
 real bugs.
 
 ## Design decisions
