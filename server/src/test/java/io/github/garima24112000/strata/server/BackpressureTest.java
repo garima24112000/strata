@@ -119,4 +119,68 @@ class BackpressureTest {
             assertTrue(!t.log.contains("stall rule"), "not closed by the stall rule: " + t.log);
         }
     }
+
+    /**
+     * A client that sends many GETs of a 64 KiB value and never reads stops only itself: once its
+     * socket is full and its reader is stopped by the output limit, another client's PING and GET
+     * are still answered at once. The executor never waits for a connection (ADR-002, section 4).
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void clientThatNeverReadsDoesNotStopOthers() throws Exception {
+        try (TestServer t = new TestServer()) {
+            RespClient other = t.client();
+            other.sendRaw(RespClient.command("SET".getBytes(), "v".getBytes(), new byte[64 << 10]));
+            assertEquals("+OK\r\n", other.readText());
+
+            RespClient greedy = t.client();
+            byte[] get = RespClient.command("GET", "v");
+            Thread sender = Thread.ofVirtual().start(() -> {
+                try {
+                    sendMany(greedy, get, 5_000); // blocks once the server stops reading it
+                } catch (IOException e) {
+                    // closed at the end of the test
+                }
+            });
+            TestServer.await("both connections registered", () -> t.server.connections().size() == 2);
+            Connection conn = t.server.connections().stream().max(java.util.Comparator.comparingLong(c -> c.id)).orElseThrow();
+            TestServer.await("the greedy client's reader is stopped by the output limit", conn.credits::hasWaiter);
+            TestServer.await("its replies wait to be written", () -> conn.credits.snapshot().output() >= (16L << 20));
+
+            for (int i = 0; i < 100; i++) {
+                other.send("PING");
+                assertEquals("+PONG\r\n", other.readText());
+                other.send("GET", "v");
+                assertEquals(64 << 10, ((io.github.garima24112000.strata.protocol.BulkString) other.read()).length());
+            }
+            greedy.close();
+            sender.join();
+        }
+    }
+
+    /**
+     * The per-connection limit on unanswered commands: with the commit stage paused, the reader
+     * admits exactly the limit and waits; when the replies are released it carries on.
+     */
+    @Test
+    @Timeout(value = 30, unit = TimeUnit.SECONDS)
+    void readerStopsAtUnansweredLimit() throws Exception {
+        ServerConfig config = ServerConfig.defaults().withMaxUnansweredCommands(10);
+        try (TestServer t = new TestServer(config, ControllableCommitStage.paused())) {
+            RespClient c = t.client();
+            String[][] sets = new String[25][];
+            for (int i = 0; i < sets.length; i++) {
+                sets[i] = new String[] {"SET", "k" + i, "v"};
+            }
+            c.send(sets);
+            Connection conn = t.server.connections().get(0);
+            TestServer.await("the reader waits at the limit", conn.credits::hasWaiter);
+            assertEquals(10, conn.credits.snapshot().commands());
+            assertEquals(10L, (long) t.view(v -> v.lastAssigned()), "exactly the limit was admitted");
+            t.stage.resume();
+            List<String> replies = c.readTexts(25);
+            assertEquals(25, replies.stream().filter("+OK\r\n"::equals).count());
+            assertEquals(25L, (long) t.view(v -> v.lastAssigned()));
+        }
+    }
 }
