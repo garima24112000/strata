@@ -11,12 +11,51 @@ Section 2, first server and the I/O model, in progress. The I/O model and the ru
 visibility and commit are decided ([ADR-002](docs/adr/002-io-model.md),
 [ADR-003](docs/adr/003-ordering-visibility-commit.md)). The `protocol` module has an incremental
 RESP2 parser and a canonical encoder ([ADR-008](docs/adr/008-resp2-parser.md)). The `engine`
-module executes `PING`, `ECHO`, `GET`, `SET`, `DEL`, `EXISTS` and `QUIT` on one executor thread,
-holds uncommitted writes in a pending overlay, and releases each reply only after what it depends
-on is committed; its commit stage commits at once and **persists nothing**. Its tests include a
-property test of 10,000 random scripts against a model written from ADR-003. There is no network
-server yet. Planted bugs (17 so far) are checked with `scripts/planted.sh` (below). Every test has
-a time limit. Nothing is claimed about performance, durability or compatibility.
+module executes commands on one executor thread, holds uncommitted writes in a pending overlay, and
+releases each reply only after what it depends on is committed. The `server` module is a
+virtual-thread RESP2 server for `PING`, `ECHO`, `GET`, `SET`, `DEL`, `EXISTS` and `QUIT`
+([compatibility](docs/compatibility.md)), with every bound of ADR-002. Its commit stage commits at
+once and **persists nothing**: every write is lost when the server stops. Planted bugs (21 so far)
+are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
+about performance or durability.
+
+## Run the server
+
+```
+./gradlew :server:run                          # 127.0.0.1:6380
+./gradlew :server:run --args='--port 7000'     # another port
+redis-cli -p 6380                              # in another terminal
+```
+
+It listens on `127.0.0.1:6380` by default, so it does not clash with a local Redis on 6379. It
+warns at start that nothing is persisted. `--bind ADDRESS` listens elsewhere and logs a warning:
+there is no authentication and no TLS. Stop it with Ctrl-C; replies to commands already received
+are sent first.
+
+```
+$ redis-cli -p 6380 set greeting hello
+OK
+$ redis-cli -p 6380 get greeting
+"hello"
+$ redis-cli -p 6380 set a b EX 10
+(error) ERR SET option EX is not supported yet; only SET key value is
+```
+
+## Manual test server
+
+The same server with a commit stage you control from the terminal, to watch replies wait for
+commits and see what a failed commit does. It is test code and is not in the production jar.
+
+```
+./gradlew -q --console=plain :server:manualServer                   # running: commits at once
+./gradlew -q --console=plain :server:manualServer --args='--paused' # holds every write
+```
+
+Type one command per line: `status`, `pause`, `resume`, `release [SEQ]`, `delay MS`,
+`fail [SEQ]`, `help`, `quit`. An unknown command prints a message and changes nothing. For
+example, in the console type `pause`; then `redis-cli -p 6380 set k v` waits; `release` lets
+its `OK` through. After `fail`, held writes get `-UNCERTAIN ...` and later writes `-READONLY ...`
+until the server restarts.
 
 ## Build and test
 

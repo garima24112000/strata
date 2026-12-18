@@ -237,3 +237,49 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   Section 1); while working on one module, its own bugs are what need checking.
 - Alternatives considered: a separate script per module.
 
+
+### 2026-12-18 · Step 2.3 · Server choices made while building it
+- Decision: the server is in `server` with these smaller choices:
+  - A bulk reply larger than 16 KiB is written from the value's own array (header, value, CRLF),
+    not copied into the output buffer through `RespEncoder`; smaller replies are gathered in a
+    64 KiB buffer and written together when the outbound queue is empty. Writes go out in 64 KiB
+    pieces so that the stall timer sees progress during a large reply.
+  - When a client closes its side of the connection, the server closes the connection, as Redis
+    does; replies not yet written are dropped, and its admitted commands still execute. At
+    shutdown, end of input from `shutdownInput()` does not close the connection.
+  - The protocol-error command's request bytes are those consumed since the previous command.
+  - Commands pipelined after `QUIT` are not read; `QUIT`'s arguments are ignored (Redis's arity).
+  - Each closed connection is logged at INFO with its reason.
+  - Log lines go through a queue to one platform thread, because `PrintStream` locks with
+    `synchronized`, which would pin connection threads (ADR-002, section 5).
+- Why: no copy of large values on connection threads; Redis's behaviour where the ADR is silent.
+- Alternatives considered: `RespEncoder` for every reply (a 64 MiB copy per large `GET`); keeping
+  a half-closed connection open to send its replies (not what Redis does).
+
+### 2026-12-18 · Step 2.3 · The pinning check records one load test, not the whole suite
+- Decision: `NoPinningTest` records JFR's `jdk.VirtualThreadPinned` in-process, with no threshold,
+  while 500 connections run commands, after a control case that pins on purpose and must be seen.
+  The other server tests are not recorded.
+- Why: one recording around a known load gives a clear failure and a stack trace; a recording
+  around the whole suite would need a JUnit launcher listener in every run, for little more
+  coverage. ADR-002, section 5 is worded to match.
+- Alternatives considered: a `LauncherSessionListener` recording the whole server suite.
+
+### 2026-12-18 · Step 2.3 · The million-command test uses 4 MiB socket buffers
+- Decision: `BackpressureTest.millionSmallRepliesAllArrive` sets 4 MiB socket buffers on the
+  server's accepted socket and on the client, so 1,000,000 `PING` replies fit in the counted 16 MiB
+  of output plus the kernel buffers. The large-reply test keeps the defaults.
+- Why: with the default buffers on the development Mac the client was closed by the stall rule
+  after 10 s (checked once, in step 2.3): the case ADR-002, section 4 describes, where a client that
+  never reads must be closed. The test then shows both outcomes, each deliberately.
+- Alternatives considered: a larger output limit in the test (would not test the default limit).
+
+### 2026-12-18 · Step 2.3 · The history checker accepts two answers for a read in read-only mode
+- Decision: when what a read touched was last written at or after the failure point F, the
+  checker accepts `-UNCERTAIN` (the read ran before the failure) or the state at F - 1 (it ran in
+  read-only mode). It never accepts a value written at or after F.
+- Why: the engine reports a read's position as the last assigned seq, which does not change in
+  read-only mode, so a read before and a read after the failure can have the same position.
+- Alternatives considered: make the engine report position F - 1 in read-only mode (ADR-003,
+  section 7 already says positions in that period mean "the state at F - 1"); left for Section 7's
+  history checker to decide.

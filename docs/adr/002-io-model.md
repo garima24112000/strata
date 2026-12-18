@@ -154,7 +154,8 @@ Shared by both servers (the names are sketches; the code fixes them in steps 2.2
    outbound queue, and wakes the connection layer.
 7. **Reply** (connection layer): `ReplyCodec` turns each `Result` into a `RespValue`, `RespEncoder`
    writes it into the output buffer, and the bytes go to the socket. When a reply's bytes are
-   written, its credits are returned.
+   written, its output credit is returned (its command and request-byte credit already returned
+   when the gate released it; section 4).
 
 Only steps 1, 3 (waiting) and 7 (writing) differ between the servers:
 
@@ -383,9 +384,10 @@ The rule:
    lock internally (`BufferedOutputStream`, `PrintStream`) are not used on connection threads.
 3. **Virtual threads are never pooled or reused**, and carry no `ThreadLocal` caches.
 4. **Enforced twice:** a build check fails on the word `synchronized` (and `.wait(`/`.notify`)
-   in those modules' main sources; and the server's tests record JFR's `jdk.VirtualThreadPinned`
-   event in-process and fail if any occurs during the suite (this also catches pinning in
-   library code the build check cannot see).
+   in those modules' main sources and test fixtures; and `NoPinningTest` records JFR's
+   `jdk.VirtualThreadPinned` event in-process, with no threshold, while 500 connections run
+   commands, and fails if any occurs (this also catches pinning in library code the build check
+   cannot see). A control case pins on purpose and must be recorded.
 
 ### 6. How a connection ends
 
@@ -469,7 +471,8 @@ Planned, by step (section "Work split" below). Test names are proposals.
   client sends 1,000,000 commands before reading any reply. With the stall rule set to a few
   seconds, the test passes if the client either receives every reply or sees the connection closed
   by the stall rule (and the log says why); it fails if neither happens within its time limit.
-  Other clients are answered throughout.
+  Other clients are answered throughout. Built in step 2.3 as two tests: small replies with 4 MiB
+  socket buffers must all arrive; 1 MiB replies must be closed by the stall rule, logged.
 - `BackpressureTest.heldWritesDoNotStopTheReaderForever` (server): a client pipelines 5,000 `SET`s
   with the commit stage paused, then the stage resumes: reading resumes as replies are released,
   before the client reads anything.

@@ -2,7 +2,8 @@
 
 Purpose: the RESP2 command subset Strata supports, how each command differs from Redis, and the test for each.
 
-**Nothing is claimed yet.** No command is supported until it is listed here with a passing test.
+A command is supported only when it is listed here with a passing test. **Nothing is persisted
+yet** (Section 2): every write is lost when the server stops.
 
 ## Entry template
 
@@ -10,11 +11,36 @@ Purpose: the RESP2 command subset Strata supports, how each command differs from
 |---|---|---|---|
 | `EXAMPLE` | Supported / Partial / Unsupported | | link |
 
-## Protocol parsing (design, not supported commands)
+## Commands (step 2.3)
+
+Names are case-insensitive. Tests run over real sockets.
+
+| Command | Status | Differences from Redis | Test |
+|---|---|---|---|
+| `PING [message]` | Supported | none known | [CommandsTest](../server/src/test/java/io/github/garima24112000/strata/server/CommandsTest.java) `pingEchoAndQuit` |
+| `ECHO message` | Supported | none known | `CommandsTest.pingEchoAndQuit` |
+| `GET key` | Supported | The reply waits until the value it read is committed (ADR-003); a read that depended on a write whose commit failed gets `-UNCERTAIN` | `CommandsTest.setGetDelExistsAnyCase`, `WorkedTimelinesSocketTest` |
+| `SET key value` | Partial | No options yet: `EX`, `PX`, `EXAT`, `PXAT`, `NX`, `XX`, `KEEPTTL` and `GET` reply `-ERR SET option ... is not supported yet` (Day 4); any other option is `-ERR syntax error` as in Redis. The reply waits for the commit; a failed commit gives `-UNCERTAIN`, and writes after it `-READONLY` | `CommandsTest.errorsAreClearAndTheConnectionStaysUsable`, `WorkedTimelinesSocketTest` |
+| `DEL key [key ...]` | Supported | A key named twice is deleted once (as Redis). A `DEL` that deletes nothing is not a write (no seq; ADR-003) | `CommandsTest.setGetDelExistsAnyCase` |
+| `EXISTS key [key ...]` | Supported | A key named twice counts twice (as Redis) | `CommandsTest.setGetDelExistsAnyCase` |
+| `QUIT` | Supported | Arguments are ignored (as Redis). Commands pipelined after it are not executed | `ConnectionEndTest.nothingAfterQuitIsExecuted` |
+
+### Errors
+
+| Case | Reply | Redis |
+|---|---|---|
+| Unknown command | `-ERR unknown command '<name>', with args beginning with: '<arg>' ...` (at most 8 arguments shown; client bytes escaped, at most 32 per argument) | same form; Redis shows arguments up to 128 characters in total |
+| Wrong number of arguments | `-ERR wrong number of arguments for '<command>' command` | same |
+| The commit of a write, or of a write a reply depended on, failed | `-UNCERTAIN persistence failed at seq F; ...` | no equivalent |
+| A write after such a failure | `-READONLY persistence failed at seq F; no writes are accepted until restart` | `-READONLY` exists for replicas, with another text |
+| More than 10,000 connections | `-ERR max number of clients reached`, then close | same |
+
+Tests: `CommandsTest`, `CodecTest`, `ConnectionEndTest.connectionsBeyondTheLimitAreRefused`.
+
+## Protocol parsing
 
 These are the parser's rules from [ADR-008](adr/008-resp2-parser.md), implemented and tested in the
-`protocol` module (step 1.2). No server exists yet, so no command is supported by them; this
-section records the rules a client will meet once one does.
+`protocol` module (step 1.2); the server uses them for every connection (step 2.3).
 
 ### Request framing
 
@@ -50,14 +76,15 @@ Lengths and counts must be `-1`, `0`, or digits without a leading zero or `+`, a
 | Empty or blank line | skipped silently | skipped silently |
 | First word `POST` or `Host:` (any case) | protocol error reply, then close; inline only | connection closed without a reply, inline or array |
 
-## Connection limits (design, not supported commands)
+## Connection limits
 
-From [ADR-002](adr/002-io-model.md), section 4. No server exists yet; these are the rules a client
-will meet once one does.
+From [ADR-002](adr/002-io-model.md), section 4, implemented in step 2.3 (`CreditsTest`,
+`BackpressureTest`, `ListenAddressTest`).
 
 | Rule | Strata | Redis default | Difference |
 |---|---|---|---|
-| Replies not yet read by the client | The server stops reading a connection whose unread and pending replies reach 16 MiB (each reply counted as its payload plus 64 bytes). If the client then reads nothing for 60 s, the connection is closed and the reason logged. | No limit for normal clients (`client-output-buffer-limit normal 0 0 0`): replies are buffered without bound. | **A client whose unread replies exceed about 16 MiB must read while it sends.** A client that writes a whole large pipeline before reading any reply (for example a hand-written script) stalls and is closed after 60 s. Clients that read concurrently, as `redis-cli --pipe` and the usual client libraries do, are unaffected. |
+| Replies not yet read by the client | The server stops reading a connection whose unread and pending replies reach 16 MiB (each reply counted as its payload plus 64 bytes). If the client then reads nothing for 60 s, the connection is closed and the reason logged. | No limit for normal clients (`client-output-buffer-limit normal 0 0 0`): replies are buffered without bound. | **A client whose unread replies exceed about 16 MiB must read while it sends.** A client that writes a whole large pipeline before reading any reply (for example a hand-written script) stalls and is closed after 60 s. On the development Mac, 1,000,000 `PING`s sent before reading needed socket buffers of 4 MiB on both sides to finish; with the default buffers the client was closed by this rule (`BackpressureTest`). Clients that read concurrently, as `redis-cli --pipe` and the usual client libraries do, are unaffected. |
+| A client closes its side of the connection | The connection is closed; replies not yet sent are dropped. Its commands already received still execute. | Same (a read of 0 bytes closes the client). | none |
 | Unanswered commands | The server stops reading a connection with 1,024 commands, or 16 MiB of request bytes, whose replies are not yet released; it resumes as soon as they are, without the client having to read. | No such limit. | Only slows a client down; never closes it. |
 | Listening address | `127.0.0.1` unless `bind` is set; another address logs a warning, because there is no authentication. | `bind 127.0.0.1 -::1` with protected mode. | Similar intent; no protected mode. |
 

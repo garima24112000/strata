@@ -431,3 +431,17 @@ Purpose: every bug and surprise, planted or real, with its reproduction, root ca
 - Regression test: `ParallelClientsTest` (seed printed on failure) and
   `WriterWakeupTest.manyRoundTripsWithRepliesReleasedFromTheCommitThread`.
 - Planted or real: real (found by the randomized test).
+
+### 2026-12-18 · Step 2.3 · PLANTED: Q11 to Q14
+Planted, not real; patches in `scripts/planted/`, listed in `bugs.tsv`.
+
+| Bug | What the patch does | Must fail | Result |
+|---|---|---|---|
+| Q11 | Accepts "failed from F" below reported progress + 1 and treats the writes in between as committed | `FailureTest.failureBeyondTheReportedProgressStopsTheServer` | caught (2 tests failed) |
+| Q12 | A ticket's `released()` returns nothing for a closed connection | `ConnectionEndTest.clientClosingWithRepliesPendingReturnsEveryCredit` | caught (1 test failed) |
+| Q13 | Shutdown in the old order: the executor stops before the commit stage closes | `ShutdownOrderTest.closeReleasesEveryHeldReplyWhenCommitsAreDelayed` | caught (4 tests failed) |
+| Q14 | The next pending-write waiter is not checked when the head leaves | `CreditsTest.whenTheHeadWaiterLeavesTheNextAreAdmittedAtOnce` | caught (1 test failed) |
+
+Q3 to Q6 and Q13 were remade for the executor with tickets (their old hunks no longer applied).
+Only `ConnectionEndTest`'s credit check catches Q12; the credit check run after every other server
+test does not, because in those tests no connection closes while its replies are still pending.
