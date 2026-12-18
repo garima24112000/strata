@@ -327,6 +327,12 @@ not this limit.
 **The stall rule.** If a connection's reading is stopped by the output limit and its socket accepts
 no reply bytes for 60 s, the server closes the connection and logs why (connection, counted output
 bytes, unanswered commands, time stalled). Any reply bytes accepted by the socket reset the timer.
+**The timer runs only while there are released reply bytes that the socket is not accepting**, that
+is, while the writer is in a socket write; it starts at the latest of: reading stopped, that write
+began, the socket last accepted bytes. Replies held by the gate also count as output and can stop
+the reader, but while only they hold it the timer does not run: a slow commit is not the client's
+fault (journal, step 2.4). When the counted output crosses the limit, a waiting reader is woken to
+re-evaluate. After the client ends its input (section 6), the reader keeps applying this rule.
 Its admitted commands still execute and commit (so their outcome is unknown to the client, as for
 any closed connection). The 60 s is configuration; tests use a short value.
 
@@ -393,7 +399,8 @@ The rule:
 
 | Case | What happens |
 |---|---|
-| Client closes with replies pending | The reader sees end of input (or a reset) and stops; a partial command is dropped unexecuted (ADR-008). Commands already admitted still execute, writes still get seqs and commit, so their outcome is unknown to the client (the history checker records them as UNCERTAIN). The writer discards released replies once the socket is closed and returns their credits. The connection's state is freed when its last slot has been released. |
+| Client ends its input (half-close, or a plain close) | End of input means **no more commands**, not "the client is gone": the server cannot tell a half-close from a close. The reader stops admitting; a partial command is dropped unexecuted and was never counted (ADR-008). Every admitted command still executes, writes still get seqs and commit, and **every reply is written**, in order; after the last one the writer closes the connection. Meanwhile the reader stays and applies the stall rule (section 4), so a client that half-closes and never reads is closed like any other stalled client. If the client had in fact closed fully, the writes to its socket either succeed or fail; a write error ends the connection as below. (Until step 2.4 the server closed at once and discarded the replies, which was recorded as what Redis does without being checked; it is not: journal, step 2.4.) |
+| Client resets the connection, or a read fails | The reader stops and the connection is closed at once. Commands already admitted still execute and commit, so their outcome is unknown to the client (the history checker records them as UNCERTAIN). The writer discards released replies and returns their credits. The connection's state is freed when its last slot has been released. |
 | `QUIT` | Goes through the executor like any command; its `+OK` is released after every earlier reply. The reader stops reading after `QUIT`, so nothing after it is executed. After writing `+OK` the writer closes the connection. |
 | Protocol error after valid commands | Every command before the bad byte has already been admitted. The reader turns the error into a final command that carries the `-ERR Protocol error: ...` reply, admits it even if the connection is at its limits (it is the connection's last command; it still takes and returns its credits like any other, section 4) and stops reading. That reply is released after every earlier reply, which may wait for a commit (or arrive as errors if the commit fails); then the connection closes. |
 | Server shutdown | (a) **Stop the acceptor**, then **wake the readers**: a reader blocked in `SocketChannel.read` is woken by `shutdownInput()` on its channel, which makes the read return end of input while the socket stays open for the remaining replies (checked on Java 21 for a virtual thread before this was written); a reader waiting for credit is woken by `Credits.close()`, which wakes every waiter. Each stops admitting and returns the credits of its unfinished admission; a command not yet admitted is never executed. (b) to (d) are one engine method, `CommandExecutor.close()`, so that no caller can order them wrongly: (b) the executor executes everything admitted, **and keeps running**; (c) the commit stage is closed, and commits or fails everything submitted, **while the executor still applies its reports** (releasing held replies and returning pending-write credit); (d) the executor applies the last reports, checks that the pending log and every reply gate are empty, and only then stops. If they are not empty the stage broke its contract and the server stops as for any fatal error. (e) Writers send every released reply, then the sockets close. The overall shutdown timeout (10 s) applies to all of it: any connection still open then is closed and its unsent replies are lost (those clients see a closed connection, so their writes are UNCERTAIN). The executor never stops before the stage has closed: replies to writes the stage reports during its close would otherwise never be released (journal, step 2.3: with a 1 ms commit delay, 4,000 of 4,000 replies were lost). |
@@ -473,6 +480,14 @@ Planned, by step (section "Work split" below). Test names are proposals.
   by the stall rule (and the log says why); it fails if neither happens within its time limit.
   Other clients are answered throughout. Built in step 2.3 as two tests: small replies with 4 MiB
   socket buffers must all arrive; 1 MiB replies must be closed by the stall rule, logged.
+- `BackpressureTest.repliesHeldByASlowCommitDoNotTriggerTheStallRule` (server, step 2.4): output
+  limit 1,000 bytes, stall time 1 s, commit stage paused; `SET k`, 20 `GET k`, the reader stopped
+  by the output limit, 1.5 s, 20 more `GET k`, then the commit: every reply arrives, no stall.
+  `CreditsTest.outputHeldForACommitDoesNotRunTheStallTimer` checks the same rule on the credits.
+- `ConnectionEndTest.halfClose*` (server, step 2.4): `SET` and `GET` then `shutdownOutput()`, 200
+  times: both replies, then end of input; with the `SET` held by a paused stage and part of a
+  further command sent, the held reply still arrives and the partial command never runs; a reset
+  after the half-close ends cleanly with every credit back.
 - `BackpressureTest.heldWritesDoNotStopTheReaderForever` (server): a client pipelines 5,000 `SET`s
   with the commit stage paused, then the stage resumes: reading resumes as replies are released,
   before the client reads anything.

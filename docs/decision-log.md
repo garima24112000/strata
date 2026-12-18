@@ -246,7 +246,8 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
     pieces so that the stall timer sees progress during a large reply.
   - When a client closes its side of the connection, the server closes the connection, as Redis
     does; replies not yet written are dropped, and its admitted commands still execute. At
-    shutdown, end of input from `shutdownInput()` does not close the connection.
+    shutdown, end of input from `shutdownInput()` does not close the connection. **Superseded in
+    step 2.4** (entry below): the "as Redis does" was never checked and is wrong.
   - The protocol-error command's request bytes are those consumed since the previous command.
   - Commands pipelined after `QUIT` are not read; `QUIT`'s arguments are ignored (Redis's arity).
   - Each closed connection is logged at INFO with its reason.
@@ -283,3 +284,18 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Alternatives considered: make the engine report position F - 1 in read-only mode (ADR-003,
   section 7 already says positions in that period mean "the state at F - 1"); left for Section 7's
   history checker to decide.
+
+### 2026-12-18 · Step 2.4 · End of input means no more commands; replies are still written
+- Decision: when the reader sees end of input, it stops admitting commands and nothing else. Every
+  admitted command still executes and its reply is written; then the writer closes the connection.
+  A partial command at end of input is dropped. A reset or a write error still closes at once. While
+  the client is half-closed, the reader stays and applies the stall rule. ADR-002, section 6, now
+  says this.
+- Why: the step 2.3 choice (close at once, drop the replies) was recorded as Redis's behaviour but
+  was never checked. Measured: `SET` then `GET` then a half-close got complete replies 0 times in
+  200 from Strata and 200 of 200 from Redis 8.12.2 (journal, step 2.4). A client that writes its
+  commands and then half-closes, such as `printf ... | nc -N`, must get its answers.
+- Alternatives considered: closing at once (the old behaviour; loses replies); keeping the
+  connection open without the stall rule after end of input (a client that half-closes and never
+  reads would then hold its connection and its output forever).
+- Supersedes: the half-close bullet of "Server choices made while building it" (step 2.3).
