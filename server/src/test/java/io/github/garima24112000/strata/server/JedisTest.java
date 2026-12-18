@@ -78,6 +78,41 @@ class JedisTest {
         }
     }
 
+    /**
+     * Jedis reads a pipeline's replies only at sync(), after sending every command. If the server
+     * stops reading at the output limit while Jedis still has requests to send (more than the
+     * socket buffers hold), both wait and the stall rule closes the connection (compatibility.md,
+     * Connection limits). Here: 200,000 GETs of a 1 KiB value, about 5 MB of requests and 200 MiB
+     * of counted replies. A pipeline whose requests fit in the socket buffers is not affected
+     * ({@link #pipelineOfManyCommands}).
+     */
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 60, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void aPipelineStillSendingWhenItsRepliesExceedTheOutputLimitIsClosedByTheStallRule() throws Exception {
+        ServerConfig config = ServerConfig.defaults().withStallTime(java.time.Duration.ofSeconds(1));
+        try (TestServer t = new TestServer(config, ControllableCommitStage.running())) {
+            Jedis j = jedis(t);
+            try {
+                j.set("v".getBytes(), new byte[1 << 10]);
+                Pipeline p = j.pipelined();
+                Exception e = org.junit.jupiter.api.Assertions.assertThrows(Exception.class, () -> {
+                    for (int i = 0; i < 200_000; i++) {
+                        p.get("v".getBytes());
+                    }
+                    p.sync();
+                });
+                assertTrue(e instanceof redis.clients.jedis.exceptions.JedisConnectionException, e.toString());
+                assertTrue(t.log.contains("stall rule"), "closed by the stall rule");
+            } finally {
+                try {
+                    j.close();
+                } catch (redis.clients.jedis.exceptions.JedisConnectionException expected) {
+                    // the server closed the connection
+                }
+            }
+        }
+    }
+
     private static List<Byte> boxed(byte[] bytes) {
         Byte[] out = new Byte[bytes.length];
         for (int i = 0; i < bytes.length; i++) {
