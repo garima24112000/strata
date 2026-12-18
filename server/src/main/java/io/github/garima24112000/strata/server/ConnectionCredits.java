@@ -39,6 +39,8 @@ public final class ConnectionCredits {
     private volatile boolean closed;
     /** Last time the socket accepted reply bytes (nanos). */
     private volatile long lastOutputProgress;
+    /** While the writer is in a socket write: when that write began (nanos); otherwise -1. */
+    private volatile long writingSince = -1;
     /** While the reader waits on the output limit: when that wait began; otherwise -1. */
     private long stoppedByOutputSince = -1;
 
@@ -88,36 +90,56 @@ public final class ConnectionCredits {
      * large its request (ADR-002, section 4). While the output limit stops it, the stall rule applies.
      */
     public Admission acquire(long bytes) throws InterruptedException {
+        return await(bytes, true);
+    }
+
+    /**
+     * After the client ended its input: waits until the connection closes (the writer closes it
+     * once every reply is written), applying the stall rule meanwhile. Returns CLOSED or STALLED.
+     */
+    public Admission awaitEnd() throws InterruptedException {
+        return await(0, false);
+    }
+
+    private Admission await(long bytes, boolean admit) throws InterruptedException {
         lock.lock();
         try {
             while (true) {
                 if (closed) {
                     return Admission.CLOSED;
                 }
-                boolean countFits = commands < maxCommands;
-                boolean bytesFit = commands == 0 || requestBytes + bytes <= maxRequestBytes;
                 boolean outputFits = output < outputLimit;
-                if (countFits && bytesFit && outputFits) {
-                    stoppedByOutputSince = -1;
-                    commands++;
-                    requestBytes += bytes;
-                    return Admission.ADMITTED;
+                if (admit) {
+                    boolean countFits = commands < maxCommands;
+                    boolean bytesFit = commands == 0 || requestBytes + bytes <= maxRequestBytes;
+                    if (countFits && bytesFit && outputFits) {
+                        stoppedByOutputSince = -1;
+                        commands++;
+                        requestBytes += bytes;
+                        return Admission.ADMITTED;
+                    }
                 }
                 if (!outputFits) {
                     long now = clock.getAsLong();
                     if (stoppedByOutputSince < 0) {
                         stoppedByOutputSince = now;
                     }
-                    long since = Math.max(stoppedByOutputSince, lastOutputProgress);
-                    long left = since + stallNanos - now;
-                    if (left <= 0) {
-                        return Admission.STALLED;
+                    // The timer runs only while released reply bytes wait on the socket. Replies
+                    // held by the gate for a commit are not the client's doing (journal, step 2.4).
+                    long writing = writingSince;
+                    if (writing >= 0) {
+                        long since = Math.max(Math.max(stoppedByOutputSince, writing), lastOutputProgress);
+                        long left = since + stallNanos - now;
+                        if (left <= 0) {
+                            return Admission.STALLED;
+                        }
+                        changed.awaitNanos(left);
+                        continue;
                     }
-                    changed.awaitNanos(left);
                 } else {
                     stoppedByOutputSince = -1;
-                    changed.await();
                 }
+                changed.await();
             }
         } finally {
             lock.unlock();
@@ -161,7 +183,11 @@ public final class ConnectionCredits {
     public void addOutput(long bytes) {
         lock.lock();
         try {
+            boolean crossed = output < outputLimit && output + bytes >= outputLimit;
             output += bytes;
+            if (crossed) {
+                changed.signalAll(); // a waiting reader starts applying the stall rule
+            }
         } finally {
             lock.unlock();
         }
@@ -182,6 +208,22 @@ public final class ConnectionCredits {
         } finally {
             lock.unlock();
         }
+    }
+
+    /** The writer starts a socket write of released reply bytes: the stall timer may run. */
+    public void writeStarted() {
+        lock.lock();
+        try {
+            writingSince = clock.getAsLong();
+            changed.signalAll();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** The write finished (or failed): nothing released waits on the socket. */
+    public void writeEnded() {
+        writingSince = -1;
     }
 
     /** The socket accepted reply bytes: the stall timer restarts. */

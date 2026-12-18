@@ -89,7 +89,34 @@ class CreditsTest {
     void stallRuleEndsAWaitWithNoOutputProgress() throws Exception {
         ConnectionCredits conn = new ConnectionCredits(3, 100, 1_000, Duration.ofMillis(100));
         conn.addOutput(1_000);
+        conn.writeStarted(); // released reply bytes wait on a socket that accepts nothing
         assertEquals(Admission.STALLED, done(run(() -> conn.acquire(1))));
+    }
+
+    @Test
+    void outputHeldForACommitDoesNotRunTheStallTimer() throws Exception {
+        ConnectionCredits conn = new ConnectionCredits(3, 100, 1_000, Duration.ofMillis(100));
+        conn.addOutput(1_000); // counted, but no write is under way: the replies wait for a commit
+        Future<Admission> next = run(() -> conn.acquire(1));
+        TestServer.await("the reader waits", () -> waiting(conn));
+        Thread.sleep(300); // three stall times pass: the rule needs wall time to be shown not to fire
+        assertTrue(!next.isDone(), "still waiting, not stalled");
+        conn.writeStarted();
+        assertEquals(Admission.STALLED, done(next), "a write that the socket never accepts starts the timer");
+    }
+
+    @Test
+    void awaitEndAppliesTheStallRuleAndEndsOnClose() throws Exception {
+        ConnectionCredits stalled = new ConnectionCredits(3, 100, 1_000, Duration.ofMillis(100));
+        stalled.addOutput(1_000);
+        stalled.writeStarted();
+        assertEquals(Admission.STALLED, done(run(stalled::awaitEnd)));
+
+        ConnectionCredits closing = connection();
+        Future<Admission> end = run(closing::awaitEnd);
+        TestServer.await("waits", () -> waiting(closing));
+        closing.close();
+        assertEquals(Admission.CLOSED, done(end));
     }
 
     @Test

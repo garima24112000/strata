@@ -48,6 +48,7 @@ final class Connection {
      */
     private final AtomicBoolean wakeRequested = new AtomicBoolean();
     private volatile Thread reader;
+    private volatile boolean inputEnded;
     private volatile Thread writer;
 
     Connection(long id, SocketChannel channel, StrataServer server) {
@@ -63,6 +64,11 @@ final class Connection {
     void start() {
         writer = Thread.ofVirtual().name("strata-writer-" + id).start(this::writeLoop);
         reader = Thread.ofVirtual().name("strata-reader-" + id).start(this::readLoop);
+    }
+
+    /** Whether the reader saw end of input (tests). */
+    boolean inputEnded() {
+        return inputEnded;
     }
 
     boolean isClosed() {
@@ -137,7 +143,7 @@ final class Connection {
                     in.flip();
                     if (n < 0) {
                         if (!server.isShuttingDown()) {
-                            close("the client closed the connection");
+                            endOfInput();
                         }
                         return;
                     }
@@ -164,6 +170,28 @@ final class Connection {
     }
 
     /**
+     * End of input means no more commands (ADR-002, section 6): what was admitted still executes
+     * and its replies are written; the writer closes the connection after the last one. A partial
+     * command is dropped; it was never admitted. Meanwhile the stall rule still applies.
+     */
+    private void endOfInput() throws InterruptedException {
+        inputEnded = true;
+        wakeWriter();
+        if (credits.awaitEnd() == ConnectionCredits.Admission.STALLED) {
+            stalled();
+        }
+    }
+
+    private void stalled() {
+        ConnectionCredits.Snapshot s = credits.snapshot();
+        String reason = "stall rule: reading stopped by the output limit and no reply bytes accepted for "
+                + server.config.stallTime().toMillis() + " ms (counted output " + s.output() + " bytes, "
+                + s.commands() + " unanswered commands)";
+        server.log.warn("connection " + id + ": " + reason);
+        close(reason);
+    }
+
+    /**
      * Takes the command's credits in ADR-002's order (the connection's, then pending-write for a
      * write-class command, then an inbox slot) and submits it. False if the connection or the server
      * stopped admitting; whatever was taken has then been returned.
@@ -172,12 +200,7 @@ final class Connection {
         ConnectionTicket ticket = new ConnectionTicket(this, command);
         ConnectionCredits.Admission admission = credits.acquire(bytes);
         if (admission == ConnectionCredits.Admission.STALLED) {
-            ConnectionCredits.Snapshot s = credits.snapshot();
-            String reason = "stall rule: reading stopped by the output limit and no reply bytes accepted for "
-                    + server.config.stallTime().toMillis() + " ms (counted output " + s.output() + " bytes, "
-                    + s.commands() + " unanswered commands)";
-            server.log.warn("connection " + id + ": " + reason);
-            close(reason);
+            stalled();
             return false;
         }
         if (admission == ConnectionCredits.Admission.CLOSED) {
@@ -315,25 +338,33 @@ final class Connection {
         buffered.clear();
     }
 
-    /** Blocking write in pieces; each piece the socket accepts restarts the stall timer. */
+    /**
+     * Blocking write in pieces; each piece the socket accepts restarts the stall timer, which runs
+     * only while a write is under way (ADR-002, section 4).
+     */
     private void writeAll(ByteBuffer source) throws IOException {
-        while (source.hasRemaining()) {
-            ByteBuffer piece = source.duplicate();
-            piece.limit(Math.min(source.limit(), source.position() + WRITE_PIECE));
-            int n = channel.write(piece);
-            source.position(source.position() + n);
-            credits.outputProgress();
+        credits.writeStarted();
+        try {
+            while (source.hasRemaining()) {
+                ByteBuffer piece = source.duplicate();
+                piece.limit(Math.min(source.limit(), source.position() + WRITE_PIECE));
+                int n = channel.write(piece);
+                source.position(source.position() + n);
+                credits.outputProgress();
+            }
+        } finally {
+            credits.writeEnded();
         }
     }
 
     /**
-     * The writer's end: the connection is closed (or the executor has stopped at shutdown) and
-     * every admitted command's reply has been released and written or discarded. Then the
-     * connection's credits must all be back, and its state is freed.
+     * The writer's end: the connection is closed, the client ended its input, or the executor has
+     * stopped at shutdown; and every admitted command's reply has been released and written or
+     * discarded. Then the connection's credits must all be back, and its state is freed.
      */
     private boolean finished() {
         boolean shutdown = server.isExecutorStopped();
-        if (!closed.get() && !shutdown) {
+        if (!closed.get() && !shutdown && !inputEnded) {
             return false;
         }
         // The executor delivers a reply before its ticket returns the command, so once the count
@@ -350,7 +381,7 @@ final class Connection {
             return false;
         }
         if (!closed.get()) {
-            close("server shutdown");
+            close(inputEnded ? "the client ended its input and every reply was written" : "server shutdown");
         }
         ConnectionCredits.Snapshot left = credits.snapshot();
         if (left.commands() != 0 || left.requestBytes() != 0 || left.output() != 0) {

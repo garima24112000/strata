@@ -8,6 +8,7 @@ import io.github.garima24112000.strata.engine.ControllableCommitStage;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -79,6 +80,43 @@ class BackpressureTest {
                     "the reason is logged; " + ended);
             setup.send("PING");
             assertEquals("+PONG\r\n", setup.readText(), "other clients are answered");
+        }
+    }
+
+    /**
+     * Replies held by the gate because the commit stage is slow are not the client's fault: with
+     * the counted output over the soft limit and the client reading, the stall rule must not close
+     * the connection (ADR-002, section 4).
+     */
+    @Test
+    @Timeout(value = 30, unit = TimeUnit.SECONDS)
+    void repliesHeldByASlowCommitDoNotTriggerTheStallRule() throws Exception {
+        ServerConfig config = ServerConfig.defaults().withOutputSoftLimit(1_000).withStallTime(Duration.ofSeconds(1));
+        try (TestServer t = new TestServer(config, ControllableCommitStage.paused())) {
+            RespClient c = t.client();
+            String[] get = {"GET", "k"};
+            String[][] first = new String[21][];
+            first[0] = new String[] {"SET", "k", "v"};
+            for (int i = 1; i <= 20; i++) {
+                first[i] = get;
+            }
+            c.send(first);
+            TestServer.await("all executed; their replies are held behind the SET", () -> t.executed() == 21);
+            c.send(get); // counted output is now over the limit: the reader stops before this one
+            Connection conn = t.server.connections().get(0);
+            TestServer.await("the reader is stopped by the output limit", conn.credits::hasWaiter);
+            // The scenario needs wall time: longer than the stall time while the commit is held.
+            Thread.sleep(1_500);
+            String[][] more = new String[19][];
+            java.util.Arrays.fill(more, get);
+            c.send(more);
+            t.stage.releaseAll();
+            List<String> replies = c.readTexts(41);
+            assertEquals("+OK\r\n", replies.get(0));
+            for (int i = 1; i < 41; i++) {
+                assertEquals("$1\r\nv\r\n", replies.get(i), "reply " + i);
+            }
+            assertTrue(!t.log.contains("stall rule"), "not closed by the stall rule: " + t.log);
         }
     }
 }

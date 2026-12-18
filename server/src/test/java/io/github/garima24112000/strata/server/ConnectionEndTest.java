@@ -16,6 +16,9 @@ class ConnectionEndTest {
             RespClient c = t.client();
             c.send(new String[] {"SET", "a", "1"}, new String[] {"SET", "b", "2"}, new String[] {"GET", "a"});
             TestServer.await("three commands executed", () -> t.executed() == 3);
+            // A reset, not a plain close: after a plain close the server sees only end of input and
+            // keeps the connection open for the replies (next test).
+            c.socket.setSoLinger(true, 0);
             c.close();
             TestServer.await("the server saw the close", () -> t.openConnections() == 0);
             assertEquals(1, t.server.connections().size(), "still registered: two writes are pending");
@@ -79,6 +82,73 @@ class ConnectionEndTest {
             assertTrue(second.atEnd());
             first.send("PING");
             assertEquals("+PONG\r\n", first.readText());
+        }
+    }
+
+    @Test
+    void clientClosingPlainlyWithRepliesPendingReturnsEveryCreditOnceTheyAreWritten() throws Exception {
+        try (TestServer t = new TestServer(ServerConfig.defaults(), ControllableCommitStage.paused())) {
+            RespClient c = t.client();
+            c.send(new String[] {"SET", "a", "1"}, new String[] {"SET", "b", "2"}, new String[] {"GET", "a"});
+            TestServer.await("three commands executed", () -> t.executed() == 3);
+            c.close();
+            TestServer.await("the server saw end of input", () -> t.server.connections().get(0).inputEnded());
+            assertEquals(1, t.openConnections(), "open until its replies are written");
+            t.stage.releaseAll();
+            assertTrue(t.server.awaitIdle(TestServer.LIMIT),
+                    "the replies are written (or fail) and every credit returns: " + t.server.creditSnapshot());
+            assertEquals(2, (int) t.view(v -> v.committed().size()), "admitted writes still commit");
+        }
+    }
+
+    @Test
+    void halfCloseStillGetsEveryReplyThenTheConnectionCloses() throws Exception {
+        try (TestServer t = new TestServer()) {
+            for (int i = 0; i < 200; i++) {
+                RespClient c = t.client();
+                c.send(new String[] {"SET", "k" + i, "v" + i}, new String[] {"GET", "k" + i});
+                c.socket.shutdownOutput(); // end of input: no more commands
+                assertEquals(List.of("+OK\r\n", "$" + ("v" + i).length() + "\r\nv" + i + "\r\n"), c.readTexts(2), "round " + i);
+                assertTrue(c.atEnd(), "then the server closes");
+            }
+        }
+    }
+
+    @Test
+    void halfCloseWaitsForHeldRepliesAndDropsAPartialCommand() throws Exception {
+        try (TestServer t = new TestServer(ServerConfig.defaults(), ControllableCommitStage.paused())) {
+            RespClient c = t.client();
+            c.sendRaw(new String(RespClient.command("SET", "k", "v"), java.nio.charset.StandardCharsets.ISO_8859_1) + "*2\r\n$3\r\nGE");
+            assertTrue(t.stage.awaitSubmitted(1, TestServer.LIMIT));
+            c.socket.shutdownOutput();
+            TestServer.await("the server saw end of input", () -> t.server.connections().get(0).inputEnded());
+            t.stage.releaseAll();
+            assertEquals("+OK\r\n", c.readText(), "the held reply is still written after end of input");
+            assertTrue(c.atEnd(), "the partial command is dropped and the connection closes");
+            assertEquals(1L, (long) t.view(v -> v.lastAssigned()));
+        }
+    }
+
+    @Test
+    void halfCloseThenAResetEndsCleanlyWithEveryCreditBack() throws Exception {
+        try (TestServer t = new TestServer()) {
+            RespClient setup = t.client();
+            setup.sendRaw(RespClient.command("SET".getBytes(), "big".getBytes(), new byte[1 << 20]));
+            assertEquals("+OK\r\n", setup.readText());
+            RespClient c = t.client();
+            byte[] get = RespClient.command("GET", "big");
+            // 10 MiB of replies: below the output limit, so the reader still sees end of input.
+            byte[] many = new byte[get.length * 10];
+            for (int i = 0; i < 10; i++) {
+                System.arraycopy(get, 0, many, i * get.length, get.length);
+            }
+            c.sendRaw(many);
+            c.socket.shutdownOutput();
+            TestServer.await("the server saw end of input", () -> t.server.connections().stream().anyMatch(Connection::inputEnded));
+            c.socket.setSoLinger(true, 0);
+            c.socket.close(); // reset: the writer gets a write error with replies still to write
+            TestServer.await("the connection ended", () -> t.server.connections().size() == 1);
+            assertTrue(t.log.contains("write error"), "ended by the write error");
         }
     }
 }

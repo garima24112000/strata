@@ -445,3 +445,45 @@ Planted, not real; patches in `scripts/planted/`, listed in `bugs.tsv`.
 Q3 to Q6 and Q13 were remade for the executor with tickets (their old hunks no longer applied).
 Only `ConnectionEndTest`'s credit check catches Q12; the credit check run after every other server
 test does not, because in those tests no connection closes while its replies are still pending.
+
+### 2026-12-18 · Step 2.4 · A half-closed connection lost every reply
+- Symptom: a client that sends `SET` then `GET` and then closes only its sending side
+  (`shutdownOutput`, as `printf ... | nc -N` or a script that writes and then waits for the answer
+  does) received complete replies 0 times in 200; a real Redis gave 200 of 200. The server saw end
+  of input and closed the socket at once; the commands still executed, but their replies were
+  discarded.
+- How found: review of step 2.3. The code and the decision log said this was "as Redis does";
+  that claim had never been checked.
+- Minimal reproduction: `ConnectionEndTest.halfCloseStillGetsEveryReplyThenTheConnectionCloses`
+  (200 rounds of `SET k v`, `GET k`, `shutdownOutput()`, then read both replies and end of input).
+  Before the fix the first round already failed with "the server closed the connection".
+  `halfCloseWaitsForHeldRepliesAndDropsAPartialCommand` does the same with the `SET` held by a
+  paused commit stage and part of a second command sent before the half-close.
+- Root cause: end of input was treated as "the client is gone", not as "no more commands".
+- Fix commit: the commit that adds this entry. End of input stops admission only. Every admitted
+  command still executes and its reply is written; the writer closes the connection once the last
+  of them is written. A partial command at end of input is dropped without credit (it was never
+  admitted). A write error still closes at once, as before. While the client is half-closed, the
+  reader stays and applies the stall rule, so a client that half-closes and never reads cannot
+  hold the connection forever once its counted output reaches the limit.
+- Regression test: the two tests above and `halfCloseThenAResetEndsCleanlyWithEveryCreditBack`;
+  planted bug Q15 restores the old behaviour.
+- Planted or real: real (found in review).
+
+### 2026-12-18 · Step 2.4 · The stall rule closed a reading client whose replies waited for a commit
+- Symptom: with the output limit at 1,000 bytes and the stall time at 1 s, a client sent `SET k v`
+  and 20 `GET k` while the commit stage was paused, waited 1.5 s, sent 20 more `GET k` and read.
+  The server closed the connection ("stall rule") and the client saw a reset, although it was
+  reading and nothing was waiting for it.
+- How found: review of step 2.3.
+- Minimal reproduction: `BackpressureTest.repliesHeldByASlowCommitDoNotTriggerTheStallRule`.
+- Root cause: a reply counts as output from the moment it executes, so replies held by the reply
+  gate push the counted output over the limit and stop the reader. The stall timer then ran from
+  the moment reading stopped, whatever held the replies: a slow commit was blamed on the client.
+- Fix commit: the commit that adds this entry. The timer runs only while the writer is blocked in a
+  socket write, that is, while there are released reply bytes the socket does not accept. It starts
+  at the latest of: reading stopped by the output limit, the write began, the socket last accepted
+  bytes. When the counted output crosses the limit, a waiting reader is woken so the rule is
+  re-evaluated.
+- Regression test: the test above; planted bug Q16 restores the old timer.
+- Planted or real: real (found in review).
