@@ -144,8 +144,7 @@ class BackpressureTest {
             });
             TestServer.await("both connections registered", () -> t.server.connections().size() == 2);
             Connection conn = t.server.connections().stream().max(java.util.Comparator.comparingLong(c -> c.id)).orElseThrow();
-            TestServer.await("the greedy client's reader is stopped by the output limit", conn.credits::hasWaiter);
-            TestServer.await("its replies wait to be written", () -> conn.credits.snapshot().output() >= (16L << 20));
+            TestServer.await("the greedy client's reader is stopped", conn.credits::hasWaiter);
 
             for (int i = 0; i < 100; i++) {
                 other.send("PING");
@@ -153,6 +152,8 @@ class BackpressureTest {
                 other.send("GET", "v");
                 assertEquals(64 << 10, ((io.github.garima24112000.strata.protocol.BulkString) other.read()).length());
             }
+            assertTrue(conn.credits.snapshot().output() >= (16L << 20), "the greedy client was stopped by the output limit: "
+                    + conn.credits.snapshot());
             greedy.close();
             sender.join();
         }
