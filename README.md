@@ -67,7 +67,9 @@ commits and see what a failed commit does. It is test code and is not in the pro
 ```
 
 Type one command per line: `status`, `pause`, `resume`, `release [SEQ]`, `delay MS`,
-`fail [SEQ]`, `help`, `quit`. An unknown command prints a message and changes nothing. For
+`fail [SEQ]`, `help`, `quit`. `status` shows the stage's mode, the commit point, the last assigned
+seq, the failure point, the pending seqs, the overlay's keys with their seqs, the replies held for
+each connection, and the credits. An unknown command prints a message and changes nothing. For
 example, in the console type `pause`; then `redis-cli -p 6380 set k v` waits; `release` lets
 its `OK` through. After `fail`, held writes get `-UNCERTAIN ...` and later writes `-READONLY ...`
 until the server restarts.
