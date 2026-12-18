@@ -288,3 +288,18 @@ Purpose: every bug and surprise, planted or real, with its reproduction, root ca
 - Regression test: the tests in the table, run by `scripts/planted.sh`.
 - Planted or real: planted (not counted as real bugs).
 
+### 2026-12-18 · Step 2.2 · A partial planted-bug run deleted another run's results
+- Symptom: after `scripts/planted.sh --module engine` finished on f8362af, a following
+  `scripts/planted.sh --module protocol` on the same commit removed the engine run's logs and
+  reports from `build/planted/<commit>/`.
+- How found: reading the engine run's baseline report after the protocol run had started.
+- Minimal reproduction: on one commit, run `scripts/planted.sh --module engine`, then
+  `scripts/planted.sh --module protocol`; the first run's `Q1.log` is gone.
+- Root cause: the output folder was named by commit only and emptied at the start of each run.
+  That was harmless while every run checked every bug; the new partial runs made it lose results.
+- Fix commit: the commit that adds this entry (each selection writes to its own folder:
+  `build/planted/<commit>/all`, `module-NAME` or `bugs-ID-...`).
+- Regression test: none automated; checked by running two selections on one commit and finding
+  both folders.
+- Planted or real: real (test tooling).
+

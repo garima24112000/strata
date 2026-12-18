@@ -17,7 +17,7 @@
 #      ERROR, never "caught": the patch no longer applies, the code does not compile, no test report
 #      was written, or the run took longer than RUN_LIMIT_MINUTES (default 30).
 #   5. Prints a table (bug, result, the expected test, every test that failed) and keeps the logs and
-#      reports in build/planted/<commit>/.
+#      reports in build/planted/<commit>/<selection>/ (all, module-NAME or bugs-ID-...).
 #
 # It is slow (one Gradle run per bug), so it is not part of scripts/ci.sh; --module and bug names run
 # a part of it, but only a full run counts for closing a section. It must pass before a
@@ -84,7 +84,15 @@ elif [ -n "$module" ]; then
   ids=("${selected[@]}")
 fi
 
-out="$root/build/planted/$sha"
+# Each selection has its own folder, so a partial run never deletes another run's results.
+if [ "${#wanted[@]}" -gt 0 ]; then
+  label="bugs-$(printf '%s-' "${ids[@]}" | sed 's/-$//')"
+elif [ -n "$module" ]; then
+  label="module-$module"
+else
+  label="all"
+fi
+out="$root/build/planted/$sha/$label"
 tmp=""
 wt=""
 run_pid=""
