@@ -1,0 +1,525 @@
+package io.github.garima24112000.strata.engine;
+
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.PriorityQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.Consumer;
+import java.util.function.Function;
+
+/**
+ * The executor: one platform thread that owns all store state and executes commands in arrival
+ * order (ADR-002, section 1; ADR-003).
+ *
+ * <p>State, all owned by the executor thread: the committed map, the pending log, the overlay, L
+ * (last assigned seq), C (commit point), F (failure point) and every session's reply gate. Other
+ * threads reach it only through two inboxes:
+ * <ul>
+ *   <li>the command inbox: {@link #submit} and {@link #call}, in arrival order;
+ *   <li>the control inbox: the commit stage's reports. Progress is coalesced into one value; a
+ *       failure has its own field, set once (ADR-003, section 6).
+ * </ul>
+ * The executor reads the control inbox after taking each item from the command inbox and before
+ * running it, so a task submitted with {@code call} sees every report posted before it.
+ *
+ * <p>The executor never waits for anything but its inboxes. A broken commit-stage contract, or any
+ * unexpected exception, stops it for good and is passed to the fatal handler: the server must stop
+ * rather than release a wrong reply.
+ */
+public final class CommandExecutor implements AutoCloseable {
+    private static final long NONE = 0;
+    private static final Duration CLOSE_LIMIT = Duration.ofSeconds(10);
+    private static final Object STOP = new Object();
+
+    // Error texts (ADR-003, section 2). F is filled in.
+    static final String UNCERTAIN_WRITE = "UNCERTAIN persistence failed at seq %d; the outcome of this write is unknown";
+    static final String UNCERTAIN_DEPENDENT = "UNCERTAIN persistence failed at seq %d; this reply depended on a write at or after it";
+    static final String READ_ONLY = "READONLY persistence failed at seq %d; no writes are accepted until restart";
+
+    private final CommitStage stage;
+    private final Consumer<Throwable> onFatal;
+    private final Thread thread = Thread.ofPlatform().name("strata-executor").daemon(true).unstarted(this::run);
+    private final AtomicLong sessionIds = new AtomicLong();
+    private final CompletableFuture<Throwable> fatal = new CompletableFuture<>();
+    private volatile boolean accepting = true;
+
+    // Inboxes.
+    private final ConcurrentLinkedQueue<Object> commandInbox = new ConcurrentLinkedQueue<>();
+    private final AtomicLong reportedProgress = new AtomicLong();
+    private final AtomicReference<FailureReport> reportedFailure = new AtomicReference<>();
+    private final AtomicReference<String> reportedViolation = new AtomicReference<>();
+
+    // Store state: executor thread only.
+    private final Map<Key, byte[]> committed = new HashMap<>();
+    private final ArrayDeque<CommitRecord> pendingLog = new ArrayDeque<>();
+    private final Map<Key, StoreView.PendingEntry> overlay = new HashMap<>();
+    private final PriorityQueue<Waiting> waiting = new PriorityQueue<>(Comparator.comparingLong(Waiting::dependency));
+    private long lastAssigned;
+    private long commitPoint;
+    private long failurePoint = NONE;
+    private final StoreView view = new View();
+
+    private final CommitListener listener = new CommitListener() {
+        @Override
+        public void committedThrough(long seq) {
+            reportedProgress.accumulateAndGet(seq, Math::max);
+            LockSupport.unpark(thread);
+        }
+
+        @Override
+        public void failedFrom(long seq, Throwable cause) {
+            FailureReport report = new FailureReport(seq, cause);
+            if (!reportedFailure.compareAndSet(null, report)) {
+                reportedViolation.compareAndSet(null, "a second failure was reported (from seq " + seq + ")");
+            }
+            LockSupport.unpark(thread);
+        }
+    };
+
+    /**
+     * @param stage where writes are committed; the caller closes it after this executor
+     * @param onFatal called once, on the executor thread, if the executor stops because of a bug or
+     *     a broken commit-stage contract
+     */
+    public CommandExecutor(CommitStage stage, Consumer<Throwable> onFatal) {
+        this.stage = Objects.requireNonNull(stage, "stage");
+        this.onFatal = Objects.requireNonNull(onFatal, "onFatal");
+    }
+
+    /** Starts the commit stage and the executor thread. */
+    public void start() {
+        stage.start(listener);
+        thread.start();
+    }
+
+    /** A new session whose released replies are announced through {@code sink}. Any thread. */
+    public Session openSession(ReplySink sink) {
+        return new Session(sessionIds.incrementAndGet(), sink);
+    }
+
+    /** Adds a command to the command inbox. Never blocks; any thread. */
+    public void submit(Session session, Command command) {
+        Objects.requireNonNull(session, "session");
+        Objects.requireNonNull(command, "command");
+        enqueue(new Submission(session, command));
+    }
+
+    /**
+     * Runs {@code task} on the executor thread, after every command submitted before it, and gives
+     * back its result. The view is valid only during the task. A task that throws completes the
+     * future exceptionally; the executor carries on.
+     */
+    public <T> CompletableFuture<T> call(Function<StoreView, T> task) {
+        Call<T> call = new Call<>(Objects.requireNonNull(task, "task"), new CompletableFuture<>());
+        enqueue(call);
+        return call.result;
+    }
+
+    /** Completes with the cause if the executor stopped because of a bug or a broken contract. */
+    public CompletableFuture<Throwable> fatalError() {
+        return fatal;
+    }
+
+    /**
+     * Executes every command submitted before this call, then stops the executor thread. The
+     * commit stage is not closed here: its owner closes it afterwards (ADR-002, section 6).
+     */
+    @Override
+    public void close() {
+        if (accepting) {
+            accepting = false;
+            commandInbox.add(STOP);
+            LockSupport.unpark(thread);
+        }
+        if (thread.isAlive()) {
+            try {
+                if (!thread.join(CLOSE_LIMIT)) {
+                    throw new IllegalStateException("executor did not stop within " + CLOSE_LIMIT);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrupted while closing the executor", e);
+            }
+        }
+    }
+
+    private void enqueue(Object item) {
+        if (!accepting) {
+            throw new IllegalStateException("the executor is stopped");
+        }
+        commandInbox.add(item);
+        LockSupport.unpark(thread);
+    }
+
+    // ---- executor thread
+
+    private void run() {
+        try {
+            while (true) {
+                Object item = commandInbox.poll();
+                processControl();
+                if (item == null) {
+                    LockSupport.park(this);
+                } else if (item == STOP) {
+                    return;
+                } else if (item instanceof Submission s) {
+                    execute(s.session(), s.command());
+                } else {
+                    ((Call<?>) item).runOn(view);
+                }
+            }
+        } catch (Throwable t) {
+            die(t);
+        }
+    }
+
+    private void die(Throwable cause) {
+        accepting = false;
+        fatal.complete(cause);
+        Object item;
+        while ((item = commandInbox.poll()) != null) {
+            if (item instanceof Call<?> c) {
+                c.result.completeExceptionally(new IllegalStateException("the executor stopped", cause));
+            }
+        }
+        try {
+            onFatal.accept(cause);
+        } catch (RuntimeException ignored) {
+            // The executor is stopping anyway; the handler's own failure changes nothing.
+        }
+    }
+
+    /** Applies the commit stage's reports, in the order ADR-003, section 6 requires. */
+    private void processControl() {
+        String violation = reportedViolation.get();
+        if (violation != null) {
+            throw new ContractViolation(violation);
+        }
+        FailureReport failure = reportedFailure.get();
+        long progress = reportedProgress.get();
+        if (failure != null && failurePoint == NONE) {
+            long f = failure.seq();
+            if (progress >= f) {
+                throw new ContractViolation("committed through " + progress + " reported, but failed from " + f);
+            }
+            if (f <= commitPoint || f > lastAssigned + 1) {
+                throw new ContractViolation("failed from " + f + " with commit point " + commitPoint
+                        + " and last assigned seq " + lastAssigned);
+            }
+            if (f - 1 > commitPoint) {
+                advanceTo(f - 1);
+            }
+            fail(f);
+        } else if (failurePoint != NONE) {
+            if (progress > commitPoint) {
+                throw new ContractViolation("committed through " + progress + " reported after the failure from " + failurePoint);
+            }
+        } else if (progress > commitPoint) {
+            if (progress > lastAssigned) {
+                throw new ContractViolation("committed through " + progress + " reported, but the last seq submitted is " + lastAssigned);
+            }
+            advanceTo(progress);
+        }
+    }
+
+    private void execute(Session session, Command command) {
+        Session.Slot slot = switch (command) {
+            case Command.Ping p -> other(p.message() == null ? Result.PONG : new Result.Bulk(p.message()), false);
+            case Command.Echo e -> other(new Result.Bulk(e.message()), false);
+            case Command.Quit q -> other(Result.OK, true);
+            case Command.Get g -> {
+                Lookup l = lookup(g.key());
+                yield read(l.value() == null ? Result.NIL : new Result.Bulk(l.value()), l.dependency());
+            }
+            case Command.Exists x -> {
+                long count = 0;
+                long dependency = NONE;
+                for (Key key : x.keys()) {
+                    Lookup l = lookup(key);
+                    count += l.value() == null ? 0 : 1;
+                    dependency = Math.max(dependency, l.dependency());
+                }
+                yield read(new Result.Int(count), dependency);
+            }
+            case Command.Set s -> failurePoint != NONE ? rejected()
+                    : write(List.of(new Effect(s.key(), s.value())), Result.OK);
+            case Command.Del d -> failurePoint != NONE ? rejected() : delete(d.keys());
+        };
+        session.gate.addLast(slot);
+        releaseHead(session);
+    }
+
+    private Session.Slot delete(List<Key> keys) {
+        List<Effect> effects = new ArrayList<>();
+        HashSet<Key> seen = new HashSet<>();
+        long dependency = NONE;
+        for (Key key : keys) {
+            if (!seen.add(key)) {
+                continue; // a key named twice is deleted once, as in Redis
+            }
+            Lookup l = lookup(key);
+            dependency = Math.max(dependency, l.dependency());
+            if (l.value() != null) {
+                effects.add(new Effect(key, null));
+            }
+        }
+        if (effects.isEmpty()) {
+            // Changes nothing: no seq; a read of what it observed (ADR-003, section 2).
+            return read(new Result.Int(0), dependency);
+        }
+        return write(effects, new Result.Int(effects.size()));
+    }
+
+    private Session.Slot write(List<Effect> effects, Result result) {
+        long seq = ++lastAssigned;
+        long bytes = 0;
+        for (Effect e : effects) {
+            bytes += e.key().length() + (e.value() == null ? 0 : e.value().length);
+        }
+        CommitRecord record = new CommitRecord(seq, effects, bytes);
+        pendingLog.addLast(record);
+        for (Effect e : effects) {
+            overlay.put(e.key(), new StoreView.PendingEntry(seq, e.value()));
+        }
+        stage.submit(record);
+        return new Session.Slot(result, seq, seq, seq, false);
+    }
+
+    private Session.Slot read(Result result, long dependency) {
+        return new Session.Slot(result, dependency, NONE, lastAssigned, false);
+    }
+
+    private Session.Slot other(Result result, boolean closeConnection) {
+        return new Session.Slot(result, NONE, NONE, lastAssigned, closeConnection);
+    }
+
+    private Session.Slot rejected() {
+        return other(new Result.Err(String.format(READ_ONLY, failurePoint)), false);
+    }
+
+    /** What a command sees for a key: the overlay's latest pending entry, else committed state. */
+    private Lookup lookup(Key key) {
+        StoreView.PendingEntry pending = overlay.get(key);
+        if (pending != null) {
+            return new Lookup(pending.value(), pending.seq());
+        }
+        return new Lookup(committed.get(key), NONE);
+    }
+
+    /** Moves every pending write with seq at most {@code seq} into committed state, in seq order. */
+    private void advanceTo(long seq) {
+        CommitRecord head;
+        while ((head = pendingLog.peekFirst()) != null && head.seq() <= seq) {
+            pendingLog.removeFirst();
+            for (Effect e : head.effects()) {
+                if (e.isDelete()) {
+                    committed.remove(e.key());
+                } else {
+                    committed.put(e.key(), e.value());
+                }
+                StoreView.PendingEntry latest = overlay.get(e.key());
+                if (latest != null && latest.seq() == head.seq()) {
+                    overlay.remove(e.key()); // a later pending write to the key keeps it in the overlay
+                }
+            }
+        }
+        commitPoint = seq;
+        releaseWaiting();
+    }
+
+    /** Failure from seq {@code f}: everything pending is discarded and the engine is read-only. */
+    private void fail(long f) {
+        failurePoint = f;
+        pendingLog.clear();
+        overlay.clear();
+        releaseWaiting();
+    }
+
+    /** The result a slot leaves with now, or null if it must keep waiting. */
+    private Result releasable(Session.Slot slot) {
+        if (slot.dependency() <= commitPoint) {
+            return slot.result();
+        }
+        if (failurePoint != NONE && slot.dependency() >= failurePoint) {
+            String text = slot.seq() != NONE ? UNCERTAIN_WRITE : UNCERTAIN_DEPENDENT;
+            return new Result.Err(String.format(text, failurePoint));
+        }
+        return null;
+    }
+
+    /** Releases the session's gate from the head, in order, up to the first slot that must wait. */
+    private void releaseHead(Session session) {
+        boolean released = false;
+        Session.Slot head;
+        while ((head = session.gate.peekFirst()) != null) {
+            Result result = releasable(head);
+            if (result == null) {
+                break;
+            }
+            session.gate.removeFirst();
+            session.deliver(new Reply(result, head.seq(), head.position(), head.closeConnection()));
+            released = true;
+        }
+        if (head == null) {
+            session.queuedDependency = Session.NOT_QUEUED;
+        } else if (session.queuedDependency != head.dependency()) {
+            session.queuedDependency = head.dependency();
+            waiting.add(new Waiting(head.dependency(), session));
+        }
+        if (released) {
+            session.sink.released();
+        }
+    }
+
+    /** Releases every session whose head slot can now leave. */
+    private void releaseWaiting() {
+        if (failurePoint != NONE) {
+            // Every slot can leave now; take the whole queue at once so nothing is visited twice.
+            List<Waiting> all = new ArrayList<>(waiting);
+            waiting.clear();
+            for (Waiting w : all) {
+                if (w.session().queuedDependency == w.dependency()) {
+                    w.session().queuedDependency = Session.NOT_QUEUED;
+                    releaseHead(w.session());
+                }
+            }
+            return;
+        }
+        Waiting w;
+        while ((w = waiting.peek()) != null && w.dependency() <= commitPoint) {
+            waiting.poll();
+            if (w.session().queuedDependency != w.dependency()) {
+                continue; // stale: the session's head changed since this entry was added
+            }
+            w.session().queuedDependency = Session.NOT_QUEUED;
+            releaseHead(w.session());
+        }
+    }
+
+    private List<String> invariantViolations() {
+        List<String> problems = new ArrayList<>();
+        if (commitPoint > lastAssigned) {
+            problems.add("commit point " + commitPoint + " is past the last assigned seq " + lastAssigned);
+        }
+        if (failurePoint != NONE) {
+            if (commitPoint != failurePoint - 1) {
+                problems.add("after the failure from " + failurePoint + " the commit point is " + commitPoint);
+            }
+            if (!pendingLog.isEmpty() || !overlay.isEmpty()) {
+                problems.add("the pending log or overlay is not empty after the failure");
+            }
+            return problems;
+        }
+        long expected = commitPoint + 1;
+        Map<Key, StoreView.PendingEntry> latest = new HashMap<>();
+        for (CommitRecord r : pendingLog) {
+            if (r.seq() != expected) {
+                problems.add("pending log has seq " + r.seq() + " where " + expected + " was expected");
+            }
+            expected = r.seq() + 1;
+            for (Effect e : r.effects()) {
+                latest.put(e.key(), new StoreView.PendingEntry(r.seq(), e.value()));
+            }
+        }
+        if (expected != lastAssigned + 1) {
+            problems.add("pending log ends at " + (expected - 1) + " but the last assigned seq is " + lastAssigned);
+        }
+        if (!latest.keySet().equals(overlay.keySet())) {
+            problems.add("overlay keys " + overlay.keySet() + " differ from the pending log's " + latest.keySet());
+        } else {
+            for (Map.Entry<Key, StoreView.PendingEntry> e : latest.entrySet()) {
+                StoreView.PendingEntry o = overlay.get(e.getKey());
+                if (o.seq() != e.getValue().seq() || !Arrays.equals(o.value(), e.getValue().value())) {
+                    problems.add("overlay entry for " + e.getKey() + " is not the latest pending write");
+                }
+            }
+        }
+        return problems;
+    }
+
+    private final class View implements StoreView {
+        @Override
+        public long commitPoint() {
+            return commitPoint;
+        }
+
+        @Override
+        public long lastAssigned() {
+            return lastAssigned;
+        }
+
+        @Override
+        public long failurePoint() {
+            return failurePoint;
+        }
+
+        @Override
+        public List<Long> pendingSeqs() {
+            return pendingLog.stream().map(CommitRecord::seq).toList();
+        }
+
+        @Override
+        public Map<Key, PendingEntry> overlay() {
+            return new LinkedHashMap<>(overlay);
+        }
+
+        @Override
+        public Map<Key, byte[]> committed() {
+            return new LinkedHashMap<>(committed);
+        }
+
+        @Override
+        public int heldReplies(Session session) {
+            return session.gate.size();
+        }
+
+        @Override
+        public List<String> invariantViolations() {
+            return CommandExecutor.this.invariantViolations();
+        }
+    }
+
+    private record Submission(Session session, Command command) {
+    }
+
+    private record Call<T>(Function<StoreView, T> task, CompletableFuture<T> result) {
+        void runOn(StoreView view) {
+            try {
+                result.complete(task.apply(view));
+            } catch (RuntimeException | AssertionError e) {
+                result.completeExceptionally(e);
+            }
+        }
+    }
+
+    private record Lookup(byte[] value, long dependency) {
+    }
+
+    private record Waiting(long dependency, Session session) {
+    }
+
+    private record FailureReport(long seq, Throwable cause) {
+    }
+
+    /** The commit stage broke its contract (ADR-003, section 8). */
+    static final class ContractViolation extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+
+        ContractViolation(String message) {
+            super("commit stage contract broken: " + message);
+        }
+    }
+}
