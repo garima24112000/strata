@@ -77,4 +77,19 @@ public sealed interface Command {
     /** {@code QUIT}: replies {@code +OK}, after which the connection closes. */
     record Quit() implements Command {
     }
+
+    /**
+     * A request the codec could not turn into a command (unknown command, wrong number of
+     * arguments, unsupported option, protocol error). It still goes through the executor, so its
+     * error reply keeps its place among the connection's replies (ADR-002, section 2).
+     *
+     * @param error the error text, starting with its code; client bytes in it went through
+     *     {@code ErrorText.show}
+     * @param closeConnection whether the connection closes after this reply (a protocol error)
+     */
+    record Reject(String error, boolean closeConnection) implements Command {
+        public Reject {
+            Objects.requireNonNull(error, "error");
+        }
+    }
 }

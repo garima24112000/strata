@@ -173,9 +173,16 @@ When credit returns, the parked command is admitted first, then parsing resumes 
 buffer, and only then is the socket read again. So a connection holds at most one decoded command
 that is not yet admitted, and its order is never changed.
 
-The interface the engine sees is one method per connection, `ReplySink.released()`, called on the
-executor thread after it adds results to the outbound queue. It must return at once; each server
-implements it with the wake-up in the table.
+The interface the engine sees has two parts, both called on the executor thread and both required
+to return at once:
+
+- per connection, `ReplySink.released()`, called after the executor adds results to the outbound
+  queue; each server implements it with the wake-up in the table;
+- per command, a `Ticket` given with `submit`, which tells the connection layer where the command
+  is, so that each credit is returned exactly once (section 4, "How credit returns").
+
+Errors found by the codec travel as an engine command too (`Command.Reject`), so their replies keep
+their place.
 
 Encoding happens on connection threads (or the event loop), never on the executor: the executor
 produces engine `Result`s that hold references to immutable values, and copying 64 MiB of
@@ -218,6 +225,74 @@ configuration; they are revisited with Day 3's measurements.
 
 There is no limit that disconnects a connection on output size alone: a connection that asks for
 several large values and reads them normally is never cut off.
+
+**How credit returns.** The engine reports each step of a command's life to its `Ticket` (on the
+executor thread), and the connection layer returns the matching credit:
+
+| Ticket call | When | Credit returned |
+|---|---|---|
+| `taken()` | the executor takes the command from its inbox | 1 inbox slot (global) |
+| `executed(result, stagedBytes)` | the command executed and its reply's slot was filled, held or not | none; output bytes are **counted** now (payload + 64, per connection). Pending-write credit is returned except `stagedBytes` (all of it for a read, `PING`, a write that changed nothing, a rejection in read-only mode, an error) |
+| `settled()` | a write with a seq committed, or a failure discarded it | the remaining `stagedBytes` of pending-write credit (global) |
+| `released()` | the reply gate released the reply (not when it is written) | 1 command and its request bytes (per connection) |
+| (writer) | the reply's bytes were accepted by the socket, or discarded because the connection is closed | the output bytes counted at `executed` (per connection); the writer returns exactly the amount counted |
+| `abandoned()` | the executor died before finishing the command | everything the ticket still holds |
+
+For one ticket the calls come in the order of the table; `settled` comes before `released` for a
+write. Each ticket keeps the amount it holds of each credit, and every return takes that amount
+and sets it to zero in one step, so a second path that returns the same credit returns nothing.
+
+Paths where credit could leak, and what returns it:
+
+- **Connection closed early** (client gone, `QUIT`, protocol error, write error, stall rule): the
+  connection's place among the 10,000 returns at socket close. Its admitted commands still execute
+  and commit, so `taken`, `executed`, `settled` and `released` still come and return the global
+  credits and its count. The writer discards released replies and returns their output bytes. The
+  connection leaves the registry only when its socket is closed and every one of its tickets has
+  been released.
+- **A reader stopped in the middle of admission** (its connection closed, or shutdown, while it
+  waits for pending-write credit or an inbox slot): it leaves the queue it waits in and returns
+  what its ticket already holds. If `submit` throws because the executor has stopped, the reader
+  returns the whole ticket itself.
+- **Failure:** `settled()` for every discarded write at once (ADR-003, section 6), then `released()`
+  for the errors. Commands still in the inbox execute in read-only mode with `stagedBytes = 0`.
+- **Read-only rejections and writes that change nothing:** no seq, so `stagedBytes = 0` and all
+  their pending-write credit returns at `executed`.
+- **Executor death:** `abandoned()` for every ticket in its inbox, in its hand, in a reply gate or in
+  the pending log, once each.
+- **Shutdown:** section 6. Everything admitted is executed, settled and released before the
+  executor stops.
+
+**The protocol-error command counts like any other.** It is admitted even when the connection is
+at its count, request-byte or output limit (it is the connection's last command), but it still takes
+a count, its request bytes (those consumed since the previous command) and an inbox slot, and its
+ticket returns them like any other.
+
+**Returns never exceed what was taken.** `Credits` checks every return against what is in use (per
+connection and global). A return that would make more credit available than the limit is a bug:
+the server stops (section 1), as for any other bug, rather than run on with wrong limits. If a
+ticket callback throws, for this or any other reason, the executor completes the step it is in (one
+command, or one batch of commit reports), so its own state is never left half-updated, then stops
+as for any fatal error; the callback's exception is the cause.
+
+**Note for Section 4** (multi-key writes): a write returns the surplus of its request bytes over its
+staged size at `executed`. That only works while the staged size is at most the request size, which
+holds for `SET` and `DEL` (the staged size counts key and value bytes, which are part of the
+request). A command whose staged size can exceed its request bytes (one that expands its input, such
+as an increment that stores a longer number) must take its staged size as credit at execution
+instead; until then the ticket keeps the smaller of the two and never returns more than it took.
+
+**Locks.** Per-connection credits and global credits have separate locks, so one connection's
+traffic does not contend with every other connection's. No thread ever holds two credit locks at
+once: a reader takes its connection's credit and releases that lock before it asks for global
+credit, and every return touches one credit object at a time. Were two ever needed together, the
+order would be the connection's lock, then the global lock. The executor takes these locks only to
+add or subtract a number and signal a waiter, never to wait for credit, so it waits at most for
+another thread's few instructions under the same lock (section 1).
+
+**First come, first served, also when a waiter leaves.** If the writer at the head of the
+pending-write queue gives up (its connection closed, or shutdown), the next waiters are checked at
+once: otherwise credit could be free while every waiter sleeps.
 
 **The fixed overhead per reply** (64 bytes, roughly what a queued reply object costs) makes
 millions of tiny replies count: 1,000,000 `+PONG` replies count as 1,000,000 × (5 + 64) bytes,
@@ -318,7 +393,7 @@ The rule:
 |---|---|
 | Client closes with replies pending | The reader sees end of input (or a reset) and stops; a partial command is dropped unexecuted (ADR-008). Commands already admitted still execute, writes still get seqs and commit, so their outcome is unknown to the client (the history checker records them as UNCERTAIN). The writer discards released replies once the socket is closed and returns their credits. The connection's state is freed when its last slot has been released. |
 | `QUIT` | Goes through the executor like any command; its `+OK` is released after every earlier reply. The reader stops reading after `QUIT`, so nothing after it is executed. After writing `+OK` the writer closes the connection. |
-| Protocol error after valid commands | Every command before the bad byte has already been admitted. The reader turns the error into a final command that carries the `-ERR Protocol error: ...` reply, admits it even if the connection is at its limits (it is the connection's last command) and stops reading. That reply is released after every earlier reply, which may wait for a commit (or arrive as errors if the commit fails); then the connection closes. |
+| Protocol error after valid commands | Every command before the bad byte has already been admitted. The reader turns the error into a final command that carries the `-ERR Protocol error: ...` reply, admits it even if the connection is at its limits (it is the connection's last command; it still takes and returns its credits like any other, section 4) and stops reading. That reply is released after every earlier reply, which may wait for a commit (or arrive as errors if the commit fails); then the connection closes. |
 | Server shutdown | (a) **Stop the acceptor**, then **wake the readers**: a reader blocked in `SocketChannel.read` is woken by `shutdownInput()` on its channel, which makes the read return end of input while the socket stays open for the remaining replies (checked on Java 21 for a virtual thread before this was written); a reader waiting for credit is woken by `Credits.close()`, which wakes every waiter. Each stops admitting and returns the credits of its unfinished admission; a command not yet admitted is never executed. (b) to (d) are one engine method, `CommandExecutor.close()`, so that no caller can order them wrongly: (b) the executor executes everything admitted, **and keeps running**; (c) the commit stage is closed, and commits or fails everything submitted, **while the executor still applies its reports** (releasing held replies and returning pending-write credit); (d) the executor applies the last reports, checks that the pending log and every reply gate are empty, and only then stops. If they are not empty the stage broke its contract and the server stops as for any fatal error. (e) Writers send every released reply, then the sockets close. The overall shutdown timeout (10 s) applies to all of it: any connection still open then is closed and its unsent replies are lost (those clients see a closed connection, so their writes are UNCERTAIN). The executor never stops before the stage has closed: replies to writes the stage reports during its close would otherwise never be released (journal, step 2.3: with a 1 ms commit delay, 4,000 of 4,000 replies were lost). |
 | Write error on the socket | The writer marks the connection closed and closes the socket, which ends the reader's read. As for a client close. |
 | Stall rule | The connection layer closes the connection and logs why (section 4). As for a write error from then on. |
@@ -406,6 +481,15 @@ Planned, by step (section "Work split" below). Test names are proposals.
 - `CreditsTest.pendingWriteCreditIsFirstComeFirstServed` (server): with the limit nearly used, a
   waiting 100 MiB write is admitted before small writes that arrived after it, as soon as enough
   credit returns.
+- `CreditsTest.whenTheHeadWaiterLeavesTheNextAreAdmittedAtOnce` (server): a large write at the head
+  of the queue gives up (its connection closes); the small writes behind it, which fit, are admitted
+  without any other credit returning.
+- `CreditsTest`: a return beyond what was taken is rejected as a bug.
+- `TicketTest` (engine): each path of "How credit returns" calls the ticket in order, once.
+- `ShutdownOrderTest` (engine): with a 1 ms commit delay, every reply is released before `close()`
+  returns; a stage that closes with a write unreported stops the executor as fatal.
+- A credit check after every server test: all credits are back at their limits and no connection
+  is registered.
 - `ListenAddressTest` (server): the default listener is bound to `127.0.0.1`; an explicit other
   address is used and logs the warning.
 - `AcceptorTest` (server): with an accept source that fails with "Too many open files" a number of
@@ -419,7 +503,8 @@ Planned, by step (section "Work split" below). Test names are proposals.
 - `NoPinningTest` (server): JFR `jdk.VirtualThreadPinned` events during a load of 500 connections
   must be zero; and the build check for `synchronized`.
 - `ProductionClasspathTest` (server): no test-fixture class on the production runtime classpath.
-- Planted bugs for this ADR are listed with ADR-003's (Q8 to Q10), because they need its gate.
+- Planted bugs for this ADR are listed with ADR-003's (Q8 to Q10, Q12 to Q14), because they need
+  its gate.
 
 ## Decisions on the open questions (owner, 2026-12-18)
 

@@ -4,14 +4,17 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.PriorityQueue;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
@@ -80,6 +83,8 @@ public final class CommandExecutor implements AutoCloseable {
     // Store state: executor thread only.
     private final Map<Key, byte[]> committed = new HashMap<>();
     private final ArrayDeque<CommitRecord> pendingLog = new ArrayDeque<>();
+    /** The ticket of each write in the pending log, in the same order. */
+    private final ArrayDeque<Ticket> pendingTickets = new ArrayDeque<>();
     private final Map<Key, StoreView.PendingEntry> overlay = new HashMap<>();
     private final PriorityQueue<Waiting> waiting = new PriorityQueue<>(Comparator.comparingLong(Waiting::dependency));
     private long lastAssigned;
@@ -136,9 +141,18 @@ public final class CommandExecutor implements AutoCloseable {
      * @throws IllegalStateException if the executor is closed or has died
      */
     public void submit(Session session, Command command) {
+        submit(session, command, Ticket.NONE);
+    }
+
+    /**
+     * As {@link #submit(Session, Command)}, reporting the command's progress to {@code ticket}
+     * (ADR-002, section 4). If this throws, the ticket was not accepted and gets no call.
+     */
+    public void submit(Session session, Command command, Ticket ticket) {
         Objects.requireNonNull(session, "session");
         Objects.requireNonNull(command, "command");
-        enqueue(new Submission(session, command));
+        Objects.requireNonNull(ticket, "ticket");
+        enqueue(new Submission(session, command, ticket));
     }
 
     /**
@@ -288,8 +302,9 @@ public final class CommandExecutor implements AutoCloseable {
         while ((item = commandInbox.poll()) != null) {
             if (item instanceof Call<?> c) {
                 c.result.completeExceptionally(new IllegalStateException("the executor stopped", cause));
-            } else if (item instanceof Submission) {
+            } else if (item instanceof Submission s) {
                 lost++;
+                abandon(s.ticket());
             }
         }
         abandonedSubmissions.addAndGet(lost);
@@ -306,6 +321,7 @@ public final class CommandExecutor implements AutoCloseable {
                 // Read before the control inbox: once the stage is closed, all its reports are there.
                 boolean stageDone = stageClosed;
                 processControl();
+                stopIfACallbackFailed();
                 if (item == null) {
                     if (stageDone) {
                         checkStoppedCleanly();
@@ -315,11 +331,13 @@ public final class CommandExecutor implements AutoCloseable {
                 } else if (item == DRAIN) {
                     drained.complete(null); // keep running: the stage's last reports are still to come
                 } else if (item instanceof Submission s) {
-                    execute(s.session(), s.command());
+                    ticketTaken(s.ticket());
+                    execute(s.session(), s.command(), s.ticket());
                 } else {
                     ((Call<?>) item).runOn(view);
                 }
                 item = null;
+                stopIfACallbackFailed();
             }
         } catch (Throwable t) {
             // The item in hand (taken from the inbox, not finished) is settled with the rest.
@@ -333,6 +351,7 @@ public final class CommandExecutor implements AutoCloseable {
             commandInbox.add(inHand); // admission is stopped: only settle() takes it from here
         }
         long lost = settle(cause);
+        abandonUnfinished();
         if (lost > 0) {
             cause.addSuppressed(new IllegalStateException(lost + " submitted commands were not executed"));
         }
@@ -341,6 +360,97 @@ public final class CommandExecutor implements AutoCloseable {
             onFatal.accept(cause);
         } catch (RuntimeException ignored) {
             // The executor is stopping anyway; the handler's own failure changes nothing.
+        }
+    }
+
+    /** Executor death: every ticket still in a reply gate or the pending log is abandoned. */
+    private void abandonUnfinished() {
+        // A pending write is both in a gate and in the pending log: each ticket is abandoned once.
+        Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Waiting w : waiting) {
+            if (seen.add(w.session())) {
+                for (Session.Slot slot : w.session().gate) {
+                    if (seen.add(slot.ticket())) {
+                        abandon(slot.ticket());
+                    }
+                }
+            }
+        }
+        for (Ticket t : pendingTickets) {
+            if (seen.add(t)) {
+                abandon(t);
+            }
+        }
+    }
+
+    // ---- connection-layer callbacks (Ticket, ReplySink)
+    //
+    // A callback that throws must not leave the executor half-updated, so its exception is kept
+    // and the current step (one command, or one batch of control reports) completes first; then
+    // stopIfACallbackFailed() stops the executor as for any bug (Ticket, ADR-002 section 4).
+
+    private Throwable callbackFailure;
+
+    private void callbackFailed(Throwable t) {
+        if (callbackFailure == null) {
+            callbackFailure = t;
+        } else {
+            callbackFailure.addSuppressed(t);
+        }
+    }
+
+    private void stopIfACallbackFailed() {
+        if (callbackFailure != null) {
+            throw new IllegalStateException("a connection-layer callback failed", callbackFailure);
+        }
+    }
+
+    private void ticketTaken(Ticket t) {
+        try {
+            t.taken();
+        } catch (Throwable e) {
+            callbackFailed(e);
+        }
+    }
+
+    private void ticketExecuted(Ticket t, Result result, long stagedBytes) {
+        try {
+            t.executed(result, stagedBytes);
+        } catch (Throwable e) {
+            callbackFailed(e);
+        }
+    }
+
+    private void ticketSettled(Ticket t) {
+        try {
+            t.settled();
+        } catch (Throwable e) {
+            callbackFailed(e);
+        }
+    }
+
+    private void ticketReleased(Ticket t) {
+        try {
+            t.released();
+        } catch (Throwable e) {
+            callbackFailed(e);
+        }
+    }
+
+    private void sinkReleased(Session session) {
+        try {
+            session.sink.released();
+        } catch (Throwable e) {
+            callbackFailed(e);
+        }
+    }
+
+    /** During death: the executor is stopping anyway, so a failing callback changes nothing. */
+    private static void abandon(Ticket t) {
+        try {
+            t.abandoned();
+        } catch (Throwable ignored) {
+            // nothing more can be done for this ticket
         }
     }
 
@@ -391,11 +501,12 @@ public final class CommandExecutor implements AutoCloseable {
         }
     }
 
-    private void execute(Session session, Command command) {
+    private void execute(Session session, Command command, Ticket ticket) {
         Session.Slot slot = switch (command) {
             case Command.Ping p -> other(p.message() == null ? Result.PONG : new Result.Bulk(p.message()), false);
             case Command.Echo e -> other(new Result.Bulk(e.message()), false);
             case Command.Quit q -> other(Result.OK, true);
+            case Command.Reject r -> other(new Result.Err(r.error()), r.closeConnection());
             case Command.Get g -> {
                 Lookup l = lookup(g.key());
                 yield read(l.value() == null ? Result.NIL : new Result.Bulk(l.value()), l.dependency());
@@ -414,7 +525,11 @@ public final class CommandExecutor implements AutoCloseable {
                     : write(List.of(new Effect(s.key(), s.value())), Result.OK);
             case Command.Del d -> failurePoint != NONE ? rejected() : delete(d.keys());
         };
-        session.gate.addLast(slot);
+        if (slot.seq() != NONE) {
+            pendingTickets.addLast(ticket); // write() added the record; the two deques stay in step
+        }
+        ticketExecuted(ticket, slot.result(), slot.seq() != NONE ? pendingLog.peekLast().bytes() : 0);
+        session.gate.addLast(slot.with(ticket));
         heldSlots++;
         releaseHead(session);
     }
@@ -481,6 +596,7 @@ public final class CommandExecutor implements AutoCloseable {
         CommitRecord head;
         while ((head = pendingLog.peekFirst()) != null && head.seq() <= seq) {
             pendingLog.removeFirst();
+            ticketSettled(pendingTickets.removeFirst());
             for (Effect e : head.effects()) {
                 if (e.isDelete()) {
                     committed.remove(e.key());
@@ -501,6 +617,10 @@ public final class CommandExecutor implements AutoCloseable {
     private void fail(long f) {
         failurePoint = f;
         pendingLog.clear();
+        Ticket t;
+        while ((t = pendingTickets.pollFirst()) != null) {
+            ticketSettled(t); // discarded: its pending-write credit returns at once (ADR-003, section 6)
+        }
         overlay.clear();
         releaseWaiting();
     }
@@ -528,7 +648,8 @@ public final class CommandExecutor implements AutoCloseable {
             }
             session.gate.removeFirst();
             heldSlots--;
-            session.deliver(new Reply(result, head.seq(), head.position(), head.closeConnection()));
+            session.deliver(new Reply(result, head.seq(), head.position(), head.closeConnection(), head.ticket()));
+            ticketReleased(head.ticket());
             released = true;
         }
         if (head == null) {
@@ -538,7 +659,7 @@ public final class CommandExecutor implements AutoCloseable {
             waiting.add(new Waiting(head.dependency(), session));
         }
         if (released) {
-            session.sink.released();
+            sinkReleased(session);
         }
     }
 
@@ -571,6 +692,9 @@ public final class CommandExecutor implements AutoCloseable {
         List<String> problems = new ArrayList<>();
         if (commitPoint > lastAssigned) {
             problems.add("commit point " + commitPoint + " is past the last assigned seq " + lastAssigned);
+        }
+        if (pendingTickets.size() != pendingLog.size()) {
+            problems.add(pendingTickets.size() + " pending tickets for " + pendingLog.size() + " pending writes");
         }
         if (failurePoint != NONE) {
             if (commitPoint != failurePoint - 1) {
@@ -650,7 +774,7 @@ public final class CommandExecutor implements AutoCloseable {
         }
     }
 
-    private record Submission(Session session, Command command) {
+    private record Submission(Session session, Command command, Ticket ticket) {
     }
 
     private record Call<T>(Function<StoreView, T> task, CompletableFuture<T> result) {
