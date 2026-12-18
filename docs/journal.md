@@ -85,6 +85,10 @@ Purpose: every bug and surprise, planted or real, with its reproduction, root ca
   that the editor dirtied. The race itself needs no fix in the repository: `scripts/ci.sh` builds
   in its own temporary worktree, so CI cannot hit it. Local runs that fail this way can simply be
   rerun once the extension is idle.
+- Correction (step 2.1): a rerun is not enough. The extension can keep its own Gradle daemon of a
+  different Gradle version running in `build-logic`, and local builds then keep failing; see the
+  step 2.1 entry "The editor's own Gradle daemon broke local builds". The fix is to disable the
+  extension for this workspace.
 - Regression test: none (environment).
 - Planted or real: real (a surprise in the environment, not a Strata bug).
 
@@ -215,3 +219,28 @@ Purpose: every bug and surprise, planted or real, with its reproduction, root ca
   try limit; the build finished instead of hanging.
 - Regression test: the tests in the table, run by `scripts/planted.sh`.
 - Planted or real: planted (not counted as real bugs).
+
+### 2026-12-17 · Step 2.1 · The editor's own Gradle daemon broke local builds
+- Symptom: after step 1.3, local builds (`./gradlew build` in the working tree) failed in
+  `build-logic` with "Unresolved reference 'java'", and after cleanups with a missing
+  `build-logic.kotlin_module`. `scripts/ci.sh` passed on the same commits.
+- How found: `lsof +D build-logic` showed lock files held open by a Gradle daemon that the
+  project's own build had not started. That daemon ran Gradle 9.7.1; the project's wrapper uses
+  9.9.4.
+- Minimal reproduction: open the repository in VS Code with the Red Hat Java extension
+  (`redhat.java`) enabled and let it import the project; then `./gradlew build` from a terminal
+  while its daemon is alive. Not reduced further.
+- Root cause: VS Code's Java extension imported the build with its own Gradle 9.7.1 daemon, which
+  compiled `build-logic` into the same `build-logic/build` directory as the 9.9.4 build. The two
+  versions overwrote each other's Kotlin DSL output. `./gradlew --stop` stops only daemons of the
+  wrapper's own version, so the 9.7.1 daemon survived every cleanup. Killing it by hand was not
+  enough either: the extension started a new one. CI was unaffected because `scripts/ci.sh` builds
+  in a fresh temporary worktree that the editor does not watch. Why the extension imported
+  `build-logic` with 9.7.1 rather than the wrapper's 9.9.4 is **not confirmed**; a 9.7.1
+  distribution in the Gradle user home, which the wrapper never downloads, shows only that
+  something other than the wrapper fetched it.
+- Fix commit: none in the repository. The Java extension is disabled for this workspace.
+- Regression test: none (environment). `scripts/ci.sh` is the build of record and was not
+  affected. A troubleshooting note is in the README.
+- Planted or real: real (environment, not a Strata bug). It also corrects the step 1.2 entry
+  above, which said a rerun is enough.

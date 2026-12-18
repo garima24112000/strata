@@ -47,6 +47,16 @@ is applied alone to a copy of HEAD, and the test named for it in `bugs.tsv` must
 table and exits non-zero if any bug is missed. It takes one Gradle run per bug, so it is not part
 of `scripts/ci.sh`; it must pass before a section closes.
 
+## Troubleshooting
+
+If a local build fails in `build-logic` (for example "Unresolved reference 'java'" or a missing
+`build-logic.kotlin_module`) while `scripts/ci.sh` passes, another Gradle daemon may be building
+the same directory. Editors can start their own, of a different Gradle version, which
+`./gradlew --stop` does not stop. Check with `lsof +D build-logic`. If the editor started it,
+disable the editor's Java or Gradle integration for this workspace (stopping the daemon is not
+enough, because the editor starts a new one), then run `./gradlew --stop` and rebuild. See the
+[journal](docs/journal.md) entry of step 2.1.
+
 ## Parser playground
 
 For trying the parser by hand. It is test code and is not in the production jar.
