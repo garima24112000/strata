@@ -72,6 +72,12 @@ final class TestServer implements AutoCloseable {
         }
     }
 
+    /** The one registered connection, waiting until the server has registered it. */
+    Connection onlyConnection() {
+        await("one connection registered", () -> server.connections().size() == 1);
+        return server.connections().get(0);
+    }
+
     /** Commands executed on all connections so far. */
     long executed() {
         return server.connections().stream().mapToLong(c -> c.executed.get()).sum();

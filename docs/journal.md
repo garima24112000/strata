@@ -528,3 +528,30 @@ caught by the assertion it is planted for.
 `ConnectionEndTest.clientClosingWithRepliesPendingReturnsEveryCredit` (Q12's test) now closes the
 client with a reset: after a plain close the server sees only end of input and, under the
 half-close rule, keeps the connection open for the replies. A plain-close variant was added.
+
+### 2026-12-18 · Step 2.4 · The executor could sleep with a commit report unapplied
+- Symptom: the full `./gradlew build` at 0180fe5 failed `BackpressureTest.readerStopsAtUnansweredLimit`
+  with a read timeout: after `resume()`, 23 of 25 replies arrived. A loop of the same scenario
+  failed once in 3,000 rounds (round 564, while the protocol tests loaded the machine). State at
+  that moment: the stage had reported "committed through 25", the executor's commit point was 23,
+  seqs 24 and 25 pending, 2 replies held. The diagnostic's own call into the executor woke it, and
+  the report was applied at once.
+- How found: the full build at the end of step 2.4 (the test had passed in every earlier run).
+- Minimal reproduction: `ExecutorWakeupTest.aReportMadeWhileACallbackWaitsForALockIsApplied`, which
+  fails every time before the fix: a ticket's `released()` waits for a lock the test holds; the
+  stage reports "committed through 2" while the executor waits there; the test then frees the lock.
+  The second reply is never released.
+- Root cause: the same mistake as the writer's lost wake-up (step 2.3), in the executor. The
+  executor's only wake-up signal was the thread's park permit. While it applies a report it runs
+  ticket callbacks, which take the connection's credit lock; waiting for a contended lock parks the
+  thread and consumes the permit that the next report's `unpark` left. The executor had already
+  read the progress value, so it went back to `park()` with the newer report unapplied, until some
+  other command or call arrived. Under real load other commands usually arrive; a client waiting
+  for its last replies does not send any.
+- Fix commit: the commit that adds this entry. Every wake-up (a submit, a report, a call, close)
+  sets a flag before unparking; the executor clears the flag before it looks at its inboxes and
+  parks only while the flag is still clear. The writer fix should have prompted a search for the
+  same pattern in every thread that parks; the server's other parking threads were checked now
+  (below).
+- Regression test: the test above; planted bug Q17 restores the permit-only wake-up.
+- Planted or real: real (found by the full build).

@@ -77,6 +77,12 @@ public final class CommandExecutor implements AutoCloseable {
     // Inboxes.
     private final ConcurrentLinkedQueue<Object> commandInbox = new ConcurrentLinkedQueue<>();
     private final AtomicLong reportedProgress = new AtomicLong();
+    /**
+     * Set before the executor thread is unparked. The thread parks only while it is clear: a ticket
+     * callback that waits for a lock parks the thread too and can consume the unpark permit, so the
+     * permit alone would lose a report or a submit (journal, step 2.4).
+     */
+    private final java.util.concurrent.atomic.AtomicBoolean wakeRequested = new java.util.concurrent.atomic.AtomicBoolean();
     private final AtomicReference<FailureReport> reportedFailure = new AtomicReference<>();
     private final AtomicReference<String> reportedViolation = new AtomicReference<>();
 
@@ -98,7 +104,7 @@ public final class CommandExecutor implements AutoCloseable {
         @Override
         public void committedThrough(long seq) {
             reportedProgress.accumulateAndGet(seq, Math::max);
-            LockSupport.unpark(thread);
+            wake();
         }
 
         @Override
@@ -107,7 +113,7 @@ public final class CommandExecutor implements AutoCloseable {
             if (!reportedFailure.compareAndSet(null, report)) {
                 reportedViolation.compareAndSet(null, "a second failure was reported (from seq " + seq + ")");
             }
-            LockSupport.unpark(thread);
+            wake();
         }
     };
 
@@ -215,7 +221,7 @@ public final class CommandExecutor implements AutoCloseable {
             settle(new IllegalStateException("the executor was closed before it started"));
             return;
         }
-        LockSupport.unpark(thread);
+        wake();
         // Step 2: everything admitted has executed (or the executor died).
         awaitEither(drained, fatal, deadline, limit);
         // Step 3: the executor is still running and applies whatever the stage reports now.
@@ -223,7 +229,7 @@ public final class CommandExecutor implements AutoCloseable {
             stage.close();
         } finally {
             stageClosed = true;
-            LockSupport.unpark(thread);
+            wake();
         }
         // Step 4: the executor applies the last reports, checks, and stops.
         join(deadline, limit);
@@ -268,7 +274,7 @@ public final class CommandExecutor implements AutoCloseable {
         } finally {
             shared.unlock();
         }
-        LockSupport.unpark(thread);
+        wake();
     }
 
     /**
@@ -311,12 +317,18 @@ public final class CommandExecutor implements AutoCloseable {
         return lost;
     }
 
+    private void wake() {
+        wakeRequested.set(true);
+        LockSupport.unpark(thread);
+    }
+
     // ---- executor thread
 
     private void run() {
         Object item = null;
         try {
             while (true) {
+                wakeRequested.set(false); // cleared before looking: a later wake-up sets it again
                 item = commandInbox.poll();
                 // Read before the control inbox: once the stage is closed, all its reports are there.
                 boolean stageDone = stageClosed;
@@ -327,7 +339,9 @@ public final class CommandExecutor implements AutoCloseable {
                         checkStoppedCleanly();
                         return;
                     }
-                    LockSupport.park(this);
+                    while (!wakeRequested.get()) {
+                        LockSupport.park(this);
+                    }
                 } else if (item == DRAIN) {
                     drained.complete(null); // keep running: the stage's last reports are still to come
                 } else if (item instanceof Submission s) {

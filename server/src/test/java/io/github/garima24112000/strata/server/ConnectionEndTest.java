@@ -92,7 +92,8 @@ class ConnectionEndTest {
             c.send(new String[] {"SET", "a", "1"}, new String[] {"SET", "b", "2"}, new String[] {"GET", "a"});
             TestServer.await("three commands executed", () -> t.executed() == 3);
             c.close();
-            TestServer.await("the server saw end of input", () -> t.server.connections().get(0).inputEnded());
+            Connection conn = t.onlyConnection();
+            TestServer.await("the server saw end of input", conn::inputEnded);
             assertEquals(1, t.openConnections(), "open until its replies are written");
             t.stage.releaseAll();
             assertTrue(t.server.awaitIdle(TestServer.LIMIT),
@@ -121,7 +122,8 @@ class ConnectionEndTest {
             c.sendRaw(new String(RespClient.command("SET", "k", "v"), java.nio.charset.StandardCharsets.ISO_8859_1) + "*2\r\n$3\r\nGE");
             assertTrue(t.stage.awaitSubmitted(1, TestServer.LIMIT));
             c.socket.shutdownOutput();
-            TestServer.await("the server saw end of input", () -> t.server.connections().get(0).inputEnded());
+            Connection conn = t.onlyConnection();
+            TestServer.await("the server saw end of input", conn::inputEnded);
             t.stage.releaseAll();
             assertEquals("+OK\r\n", c.readText(), "the held reply is still written after end of input");
             assertTrue(c.atEnd(), "the partial command is dropped and the connection closes");

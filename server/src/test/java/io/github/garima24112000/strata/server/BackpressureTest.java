@@ -174,7 +174,7 @@ class BackpressureTest {
                 sets[i] = new String[] {"SET", "k" + i, "v"};
             }
             c.send(sets);
-            Connection conn = t.server.connections().get(0);
+            Connection conn = t.onlyConnection();
             TestServer.await("the reader waits at the limit", conn.credits::hasWaiter);
             assertEquals(10, conn.credits.snapshot().commands());
             assertEquals(10L, (long) t.view(v -> v.lastAssigned()), "exactly the limit was admitted");
@@ -200,7 +200,7 @@ class BackpressureTest {
                 sets[i] = new String[] {"SET", "k" + i, "v"};
             }
             c.send(sets);
-            Connection conn = t.server.connections().get(0);
+            Connection conn = t.onlyConnection();
             TestServer.await("the reader stops at the unanswered-command limit", conn.credits::hasWaiter);
             assertEquals(1_024L, (long) t.view(v -> v.lastAssigned()));
             t.stage.resume();
