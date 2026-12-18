@@ -24,3 +24,5 @@ Q11	Q11-failure-implies-unreported-commits.patch	:engine:test	FailureTest.failur
 Q13	Q13-executor-stops-before-the-stage-closes.patch	:engine:test	ShutdownOrderTest.closeReleasesEveryHeldReplyWhenCommitsAreDelayed	fail	Shutdown in the old order: the executor stops once everything admitted has executed, before the commit stage closes
 Q12	Q12-released-skipped-for-closed-connection.patch	:server:test	ConnectionEndTest.clientClosingWithRepliesPendingReturnsEveryCredit	fail	released() returns nothing for a closed connection, so its command credit leaks
 Q14	Q14-next-waiter-not-woken.patch	:server:test	CreditsTest.whenTheHeadWaiterLeavesTheNextAreAdmittedAtOnce	fail	When the head of the pending-write queue leaves, the next waiter is not checked
+Q15	Q15-half-close-drops-replies.patch	:server:test	ConnectionEndTest.halfCloseStillGetsEveryReplyThenTheConnectionCloses	fail	End of input closes the connection at once and drops the replies of admitted commands
+Q16	Q16-stall-timer-runs-for-held-replies.patch	:server:test	BackpressureTest.repliesHeldByASlowCommitDoNotTriggerTheStallRule	fail	The stall timer runs while replies are only held by the gate for a commit

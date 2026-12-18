@@ -1,0 +1,13 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/Connection.java b/server/src/main/java/io/github/garima24112000/strata/server/Connection.java
+index c2f3017..bf7bc10 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/Connection.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/Connection.java
+@@ -143,7 +143,7 @@ final class Connection {
+                     in.flip();
+                     if (n < 0) {
+                         if (!server.isShuttingDown()) {
+-                            endOfInput();
++                            close("the client closed the connection");
+                         }
+                         return;
+                     }
