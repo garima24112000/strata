@@ -72,9 +72,24 @@ class BackpressureTest {
             assertEquals("+OK\r\n", setup.readText());
 
             RespClient greedy = t.client();
-            IOException ended = assertThrows(IOException.class,
-                    () -> sendMany(greedy, RespClient.command("GET", "big"), COMMANDS),
-                    "the server closes the connection; the client's sending fails instead of hanging");
+            long start = System.nanoTime();
+            IOException ended = null;
+            try {
+                sendMany(greedy, RespClient.command("GET", "big"), COMMANDS);
+            } catch (IOException e) {
+                ended = e;
+            }
+            if (ended == null) { // say what the server did, to explain how every command was sent
+                long ms = (System.nanoTime() - start) / 1_000_000;
+                StringBuilder state = new StringBuilder();
+                for (Connection c : t.server.connections()) {
+                    state.append(" connection ").append(c.id).append(": executed ").append(c.executed.get()).append(", ")
+                            .append(c.credits.snapshot()).append(';');
+                }
+                throw new AssertionError("the server closes the connection; the client's sending fails instead of hanging."
+                        + " All " + COMMANDS + " commands were sent in " + ms + " ms;" + state + " server " + t.server.creditSnapshot()
+                        + "; log " + t.log.lines());
+            }
 
             assertTrue(t.log.contains("stall rule: reading stopped by the output limit and no reply bytes accepted for 2000 ms"),
                     "the reason is logged; " + ended);
