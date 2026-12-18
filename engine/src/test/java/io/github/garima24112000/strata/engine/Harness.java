@@ -18,7 +18,9 @@ import java.util.function.Function;
 final class Harness implements AutoCloseable {
     static final Duration LIMIT = Duration.ofSeconds(10);
 
+    /** The controllable stage, or null when the harness was built with another stage. */
     final ControllableCommitStage stage;
+    private final CommitStage commitStage;
     final CommandExecutor executor;
     final List<Throwable> fatals = new CopyOnWriteArrayList<>();
 
@@ -26,9 +28,10 @@ final class Harness implements AutoCloseable {
         this(ControllableCommitStage.paused());
     }
 
-    Harness(ControllableCommitStage stage) {
-        this.stage = stage;
-        this.executor = new CommandExecutor(stage, fatals::add);
+    Harness(CommitStage commitStage) {
+        this.commitStage = commitStage;
+        this.stage = commitStage instanceof ControllableCommitStage c ? c : null;
+        this.executor = new CommandExecutor(commitStage, fatals::add);
         executor.start();
     }
 
@@ -103,7 +106,7 @@ final class Harness implements AutoCloseable {
         try {
             executor.close();
         } finally {
-            stage.close();
+            commitStage.close();
         }
     }
 }
