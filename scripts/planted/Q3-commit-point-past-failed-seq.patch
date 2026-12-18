@@ -1,0 +1,12 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 78b4816..0094816 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -343,6 +343,7 @@ public final class CommandExecutor implements AutoCloseable {
+     /** Failure from seq {@code f}: everything pending is discarded and the engine is read-only. */
+     private void fail(long f) {
+         failurePoint = f;
++        commitPoint = lastAssigned;
+         pendingLog.clear();
+         overlay.clear();
+         releaseWaiting();

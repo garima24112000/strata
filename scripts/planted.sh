@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Planted-bug check: proves that the tests catch the bugs they claim to catch.
 #
-#   scripts/planted.sh            check every bug in scripts/planted/bugs.tsv, on the HEAD commit
-#   scripts/planted.sh P3 P10     check only the bugs named
+#   scripts/planted.sh                  check every bug in scripts/planted/bugs.tsv, on the HEAD commit
+#   scripts/planted.sh P3 P10           check only the bugs named
+#   scripts/planted.sh --module engine  check only the bugs whose test task is in that module
+#                                       (combined with names: those bugs, which must be in it)
 #
 # What it does:
 #   1. Refuses to run if the working tree has any uncommitted or untracked change.
@@ -17,7 +19,8 @@
 #   5. Prints a table (bug, result, the expected test, every test that failed) and keeps the logs and
 #      reports in build/planted/<commit>/.
 #
-# It is slow (one Gradle run per bug), so it is not part of scripts/ci.sh. It must pass before a
+# It is slow (one Gradle run per bug), so it is not part of scripts/ci.sh; --module and bug names run
+# a part of it, but only a full run counts for closing a section. It must pass before a
 # section closes. Exit codes: 0 every bug caught; 1 a bug missed, an error, or a failing baseline;
 # 2 refused or usage error; 130/143 interrupted. Works with the bash 3.2 that ships with macOS.
 
@@ -28,9 +31,18 @@ RUN_LIMIT_MINUTES=${RUN_LIMIT_MINUTES:-30}
 say() { printf 'planted: %s\n' "$*"; }
 die() { printf 'planted: %s\n' "$*" >&2; exit 2; }
 
-case "${1:-}" in
-  -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
-esac
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
+module=""
+wanted=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --module) [ "$#" -ge 2 ] || die "--module needs a module name, for example --module engine"; module=$2; shift 2 ;;
+    --module=*) module=${1#--module=}; shift ;;
+    -*) die "unknown option: $1 (see --help)" ;;
+    *) wanted+=("$1"); shift ;;
+  esac
+done
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
 cd "$root"
@@ -49,18 +61,28 @@ while IFS=$'\t' read -r id _rest; do
   case "$id" in ''|'#'*) continue ;; esac
   ids+=("$id")
 done < "$manifest"
-if [ "$#" -gt 0 ]; then
-  for want in "$@"; do
-    found=0
-    for id in "${ids[@]}"; do [ "$id" = "$want" ] && found=1; done
-    [ "$found" -eq 1 ] || die "unknown bug: $want (see $manifest)"
-  done
-  ids=("$@")
-fi
-
 field() { # id column -> that bug's field from the manifest
   awk -F'\t' -v id="$1" -v col="$2" '$1 == id { print $col; exit }' "$manifest"
 }
+in_module() { # id -> true if its test task is in $module
+  case "$(field "$1" 3)" in ":$module:"*) return 0 ;; *) return 1 ;; esac
+}
+
+# bash 3.2 treats an empty array as unset under set -u, hence the ${a[@]+...} forms below.
+if [ "${#wanted[@]}" -gt 0 ]; then
+  for want in "${wanted[@]}"; do
+    found=0
+    for id in "${ids[@]}"; do [ "$id" = "$want" ] && found=1; done
+    [ "$found" -eq 1 ] || die "unknown bug: $want (see $manifest)"
+    if [ -n "$module" ] && ! in_module "$want"; then die "$want is not in module $module"; fi
+  done
+  ids=("${wanted[@]}")
+elif [ -n "$module" ]; then
+  selected=()
+  for id in "${ids[@]}"; do if in_module "$id"; then selected+=("$id"); fi; done
+  [ "${#selected[@]}" -gt 0 ] || die "no planted bug has its test task in module $module"
+  ids=("${selected[@]}")
+fi
 
 out="$root/build/planted/$sha"
 tmp=""

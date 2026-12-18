@@ -1,0 +1,12 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 78b4816..f63fc60 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -344,7 +344,6 @@ public final class CommandExecutor implements AutoCloseable {
+     private void fail(long f) {
+         failurePoint = f;
+         pendingLog.clear();
+-        overlay.clear();
+         releaseWaiting();
+     }
+ 
