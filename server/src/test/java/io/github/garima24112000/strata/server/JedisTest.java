@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.garima24112000.strata.engine.ControllableCommitStage;
+import java.io.IOException;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import redis.clients.jedis.Jedis;
@@ -83,7 +84,8 @@ class JedisTest {
      * stops reading at the output limit while Jedis still has requests to send (more than the
      * socket buffers hold), both wait and the stall rule closes the connection (compatibility.md,
      * Connection limits). Here: 200,000 GETs of a 1 KiB value, about 5 MB of requests and 200 MiB
-     * of counted replies. A pipeline whose requests fit in the socket buffers is not affected
+     * of counted replies, with a 16 KiB client send buffer so that the kernel cannot take every
+     * request before the server stops reading. A pipeline whose requests fit in the socket buffers is not affected
      * ({@link #pipelineOfManyCommands}).
      */
     @Test
@@ -91,7 +93,21 @@ class JedisTest {
     void aPipelineStillSendingWhenItsRepliesExceedTheOutputLimitIsClosedByTheStallRule() throws Exception {
         ServerConfig config = ServerConfig.defaults().withStallTime(java.time.Duration.ofSeconds(1));
         try (TestServer t = new TestServer(config, ControllableCommitStage.running())) {
-            Jedis j = jedis(t);
+            // A 16 KiB send buffer: the 5 MB of requests cannot all be absorbed by the kernel, so
+            // Jedis is still sending when the server stops reading (journal, step 2.4).
+            java.net.InetSocketAddress address = t.server.address();
+            redis.clients.jedis.JedisSocketFactory smallSendBuffer = () -> {
+                try {
+                    java.net.Socket socket = new java.net.Socket();
+                    socket.setSendBufferSize(16 << 10);
+                    socket.connect(address, 10_000);
+                    socket.setSoTimeout(10_000);
+                    return socket;
+                } catch (IOException e) {
+                    throw new redis.clients.jedis.exceptions.JedisConnectionException(e);
+                }
+            };
+            Jedis j = new Jedis(smallSendBuffer, redis.clients.jedis.DefaultJedisClientConfig.builder().socketTimeoutMillis(10_000).build());
             try {
                 j.set("v".getBytes(), new byte[1 << 10]);
                 Pipeline p = j.pipelined();
