@@ -508,3 +508,23 @@ test does not, because in those tests no connection closes while its replies are
   non-blocking writes; not worth it for a client this slow.
 - Regression test: `BackpressureTest.stallTimerResetsOnProgress`.
 - Planted or real: real (a documentation error; found while writing a test).
+
+### 2026-12-18 · Step 2.4 · PLANTED: Q8, Q9, Q10, Q15 and Q16
+Planted, not real; patches in `scripts/planted/`, listed in `bugs.tsv`. Full `scripts/planted.sh`
+run on 224e558: all 26 planted bugs caught.
+
+| Bug | What the patch does | Must fail | Result |
+|---|---|---|---|
+| Q8 | The outbound queue gets a capacity of 16 and a blocking `put`, so the executor waits for a slow connection | `BackpressureTest.clientThatNeverReadsDoesNotStopOthers` | caught (7 tests failed; the other client's read timed out) |
+| Q9 | The per-connection limit on unanswered commands is not enforced | `BackpressureTest.readerStopsAtUnansweredLimit` | caught (3 tests failed) |
+| Q10 | The protocol-error reply is written to the socket at once, ahead of held replies | `ConnectionEndTest.protocolErrorReplyComesAfterPendingSet` | caught (3 tests failed; "the error waits behind the held +OK") |
+| Q15 | End of input closes the connection at once and drops the replies | `ConnectionEndTest.halfCloseStillGetsEveryReplyThenTheConnectionCloses` | caught (4 tests failed) |
+| Q16 | The stall timer runs while replies are only held for a commit | `BackpressureTest.repliesHeldByASlowCommitDoNotTriggerTheStallRule` | caught (2 tests failed) |
+
+The first versions of Q8 and Q10 were caught, but by the wrong assertion: Q8 failed a
+precondition of its test, and Q10's patch also skipped the executor, so its test failed waiting for
+the error command to execute. The test (Q8) and the patch (Q10) were changed so that each is
+caught by the assertion it is planted for.
+`ConnectionEndTest.clientClosingWithRepliesPendingReturnsEveryCredit` (Q12's test) now closes the
+client with a reset: after a plain close the server sees only end of input and, under the
+half-close rule, keeps the connection open for the replies. A plain-close variant was added.
