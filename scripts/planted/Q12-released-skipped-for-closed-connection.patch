@@ -1,0 +1,14 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/ConnectionTicket.java b/server/src/main/java/io/github/garima24112000/strata/server/ConnectionTicket.java
+index 91fd2e1..c577309 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/ConnectionTicket.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/ConnectionTicket.java
+@@ -70,6 +70,9 @@ final class ConnectionTicket implements Ticket {
+ 
+     @Override
+     public void released() {
++        if (connection.isClosed()) {
++            return;
++        }
+         connection.credits.releaseCommand(commandCount.getAndSet(0), requestBytes.getAndSet(0));
+     }
+ 
