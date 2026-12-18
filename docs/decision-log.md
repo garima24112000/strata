@@ -299,3 +299,21 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   connection open without the stall rule after end of input (a client that half-closes and never
   reads would then hold its connection and its output forever).
 - Supersedes: the half-close bullet of "Server choices made while building it" (step 2.3).
+
+### 2026-12-18 · Step 2.4 · Redis behaviour is checked by comparing bytes with a real redis-server
+- Decision: `scripts/compat.sh` compares Strata's replies with a real `redis-server`'s, byte for
+  byte, over raw-socket cases; every difference is either fixed or listed in
+  `scripts/compat/known-differences.tsv` with its reason and explained in compatibility.md. It is
+  not part of `scripts/ci.sh`, because it needs `redis-server`; it must pass before a section
+  closes. The comparison tool is Java test code started through Gradle (`:server:compat`), and
+  starts Strata's production `Main` as a separate process. Claims of the form "as Redis does" in
+  code and docs now name the compat.sh case that checks them, or say "unverified".
+- Fixed from its first run: the unknown-command error omits `, with args beginning with:` when there
+  are no arguments, and lists arguments while the list is under 128 characters (Redis's loop)
+  instead of at most 8. Kept as differences: everything that ADR-008 decided (escaping and the
+  32-byte cut in error text, the stricter parsing rules and limits, no quoted inline arguments),
+  SET options (Day 4), and the cross-protocol guard's reply.
+- Why: "as Redis does" was written twice in step 2.3 without being checked, and one of them (the
+  half-close) was wrong (journal, step 2.4).
+- Alternatives considered: a Python or shell client for the comparison (another toolchain to keep
+  working); running it in ci.sh (CI would then need redis-server installed).

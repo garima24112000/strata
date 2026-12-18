@@ -15,7 +15,9 @@ module executes commands on one executor thread, holds uncommitted writes in a p
 releases each reply only after what it depends on is committed. The `server` module is a
 virtual-thread RESP2 server for `PING`, `ECHO`, `GET`, `SET`, `DEL`, `EXISTS` and `QUIT`
 ([compatibility](docs/compatibility.md)), with every bound of ADR-002. Its commit stage commits at
-once and **persists nothing**: every write is lost when the server stops. Planted bugs (21 so far)
+once and **persists nothing**: every write is lost when the server stops. It is tested with
+`redis-cli` and Jedis, and compared byte for byte with a real `redis-server` by `scripts/compat.sh`
+(below); every difference found is fixed or listed in compatibility.md. Planted bugs (26 so far)
 are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
 about performance or durability.
 
@@ -88,6 +90,13 @@ is applied alone to a copy of HEAD, and the test named for it in `bugs.tsv` must
 table and exits non-zero if any bug is missed. It takes one Gradle run per bug, so it is not part
 of `scripts/ci.sh`; it must pass before a section closes. `scripts/planted.sh --module engine`
 checks one module's bugs, and `scripts/planted.sh Q2 Q5` the bugs named.
+
+The `server` tests run the real `redis-cli` and fail if it is missing (install Redis's command-line
+tools, or set `STRATA_REDIS_CLI`). `scripts/compat.sh` starts a real `redis-server` and Strata on
+free ports, sends both the same raw bytes, and compares the replies byte for byte; it fails on a
+difference not listed in `scripts/compat/known-differences.tsv`. It needs `redis-server`
+(`STRATA_REDIS_SERVER` or `PATH`), so it is not part of `scripts/ci.sh`; it must pass before a
+section closes.
 
 ## Troubleshooting
 

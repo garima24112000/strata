@@ -10,6 +10,8 @@ A change is done when it has:
 - crash points and error injection for any new persistence step;
 - the history checker still passing;
 - the planted-bug check (`scripts/planted.sh`) passing, before a section closes;
+- the comparison with a real Redis (`scripts/compat.sh`) passing, before a section closes: every
+  difference fixed, or listed with its reason and explained in [compatibility.md](compatibility.md);
 - an ADR if a design decision changed;
 - a row in the [results log](../results/results-log.md) if it produced a number;
 - [guarantees.md](guarantees.md) and the [journal](journal.md) updated where relevant.
