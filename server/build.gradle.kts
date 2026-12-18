@@ -43,3 +43,27 @@ tasks.register<JavaExec>("manualServer") {
     mainClass = "io.github.garima24112000.strata.server.ManualServer"
     standardInput = System.`in`
 }
+
+// scripts/compat.sh: the same raw bytes to a real redis-server and to the production server, replies
+// compared byte for byte. Needs redis-server, so it is not part of the build or ci.sh. Run:
+//   scripts/compat.sh
+tasks.register<JavaExec>("compat") {
+    group = "verification"
+    description = "Compare replies with a real redis-server (needs -PredisServer=PATH; see scripts/compat.sh)."
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass = "io.github.garima24112000.strata.server.CompatCompare"
+    val production = configurations.runtimeClasspath
+    val mainClasses = sourceSets["main"].output.classesDirs
+    val redisServer = providers.gradleProperty("redisServer")
+    val known = rootProject.file("scripts/compat/known-differences.tsv")
+    val out = layout.buildDirectory.dir("compat")
+    inputs.files(production)
+    argumentProviders += CommandLineArgumentProvider {
+        listOf(
+            "--redis-server", redisServer.orNull ?: throw GradleException("compat needs -PredisServer=PATH"),
+            "--strata-classpath", (production.get().files + mainClasses.files).joinToString(File.pathSeparator) { it.absolutePath },
+            "--known", known.absolutePath,
+            "--out", out.get().asFile.absolutePath,
+        )
+    }
+}
