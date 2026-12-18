@@ -487,3 +487,24 @@ test does not, because in those tests no connection closes while its replies are
   re-evaluated.
 - Regression test: the test above; planted bug Q16 restores the old timer.
 - Planted or real: real (found in review).
+
+### 2026-12-18 · Step 2.4 · The stall timer sees progress per 64 KiB piece, not per byte
+- Symptom: a new test, `BackpressureTest.stallTimerResetsOnProgress`, was first written with a
+  client that read 16 KiB every 300 ms with a stall time of 800 ms and small socket buffers. In one
+  run of the whole class the connection was closed by the stall rule after 333,227 of 413,200 reply
+  bytes; run alone, the same test passed 6 times in 6.
+- How found: writing the step 2.4 tests that ADR-002's test plan listed but step 2.3 had not built.
+- Minimal reproduction: by reading. The writer calls `outputProgress()` after each
+  `SocketChannel.write` of a piece of up to 64 KiB, and a write on a blocking channel returns only
+  when the whole piece is written. So a client that drains less than 64 KiB within one stall time
+  is closed, though the socket accepts some of its reply bytes. Whether a test hits it depends on
+  the kernel's real buffer sizes, which is why it failed only once.
+- Root cause: ADR-002 said "any reply bytes accepted by the socket reset the timer"; the code resets
+  it per completed piece. The documentation, not the client, was wrong about the granularity.
+- Fix commit: the commit that adds this entry. The rule is now stated as implemented: each piece of
+  up to 64 KiB that the socket accepts resets the timer, so a client must take at least 64 KiB of
+  its replies per stall time (60 s by default) once its writer is blocked. The test now reads
+  64 KiB at a time with pauses shorter than the stall time. Seeing every byte would need
+  non-blocking writes; not worth it for a client this slow.
+- Regression test: `BackpressureTest.stallTimerResetsOnProgress`.
+- Planted or real: real (a documentation error; found while writing a test).

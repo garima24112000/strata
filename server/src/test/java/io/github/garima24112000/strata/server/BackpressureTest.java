@@ -184,4 +184,147 @@ class BackpressureTest {
             assertEquals(25L, (long) t.view(v -> v.lastAssigned()));
         }
     }
+
+    /**
+     * Writes held for their commit stop the reader only until they are released: with the stage
+     * paused, the reader stops at the unanswered-command limit; when the stage resumes, reading
+     * resumes and every command is admitted before the client reads any reply.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void heldWritesDoNotStopTheReaderForever() throws Exception {
+        try (TestServer t = new TestServer(ServerConfig.defaults(), ControllableCommitStage.paused())) {
+            RespClient c = t.client();
+            String[][] sets = new String[5_000][];
+            for (int i = 0; i < sets.length; i++) {
+                sets[i] = new String[] {"SET", "k" + i, "v"};
+            }
+            c.send(sets);
+            Connection conn = t.server.connections().get(0);
+            TestServer.await("the reader stops at the unanswered-command limit", conn.credits::hasWaiter);
+            assertEquals(1_024L, (long) t.view(v -> v.lastAssigned()));
+            t.stage.resume();
+            TestServer.await("every SET admitted and executed without the client reading", () -> conn.executed.get() == 5_000);
+            List<String> replies = c.readTexts(5_000);
+            assertEquals(5_000, replies.stream().filter("+OK\r\n"::equals).count());
+        }
+    }
+
+    /**
+     * The pending-write credit stops write commands while the commit stage is stalled, but reads of
+     * committed keys and PING from another client are still answered; when the stage resumes,
+     * the waiting writes are admitted (ADR-002, section 4). The limit is lowered to 64 KiB here.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aStalledCommitStageStopsWritesButNotReadsOfCommittedKeys() throws Exception {
+        ServerConfig config = ServerConfig.defaults().withPendingWriteBytes(64 << 10);
+        try (TestServer t = new TestServer(config, ControllableCommitStage.paused())) {
+            RespClient reader = t.client();
+            reader.send("SET", "committed", "yes");
+            assertTrue(t.stage.awaitSubmitted(1, TestServer.LIMIT));
+            t.stage.releaseAll();
+            assertEquals("+OK\r\n", reader.readText());
+
+            RespClient writer = t.client();
+            byte[] value = new byte[1 << 10];
+            java.io.ByteArrayOutputStream sets = new java.io.ByteArrayOutputStream();
+            for (int i = 0; i < 200; i++) { // about 200 KiB of writes: more than the 64 KiB limit
+                sets.writeBytes(RespClient.command("SET".getBytes(), ("w" + i).getBytes(), value));
+            }
+            writer.sendRaw(sets.toByteArray());
+            TestServer.await("both connections registered", () -> t.server.connections().size() == 2);
+            Connection conn = t.server.connections().stream().max(java.util.Comparator.comparingLong(c -> c.id)).orElseThrow();
+            // Stable once every admitted write has executed: each returns the credit it took beyond
+            // its staged bytes at execution, which can admit one more (ADR-002, section 4).
+            TestServer.await("a write waits for credit and every admitted write has executed",
+                    () -> t.server.creditSnapshot().pendingWriteWaiters() == 1
+                            && conn.executed.get() == t.view(v -> v.lastAssigned()) - 1);
+            long admitted = t.view(v -> v.lastAssigned());
+            assertTrue(admitted > 1 && admitted < 201, "some writes admitted, not all: " + admitted);
+
+            for (int i = 0; i < 20; i++) {
+                reader.send(new String[] {"GET", "committed"}, new String[] {"PING"});
+                assertEquals(List.of("$3\r\nyes\r\n", "+PONG\r\n"), reader.readTexts(2));
+            }
+            assertEquals(admitted, (long) t.view(v -> v.lastAssigned()), "no further write was admitted meanwhile");
+
+            t.stage.resume();
+            List<String> replies = writer.readTexts(200);
+            assertEquals(200, replies.stream().filter("+OK\r\n"::equals).count());
+        }
+    }
+
+    /**
+     * The stall timer restarts whenever the socket accepts a piece of reply bytes (up to 64 KiB,
+     * ADR-002, section 4): a client that reads 64 KiB at a time with pauses shorter than the stall
+     * time is never closed, though its writer is blocked in between (small socket buffers).
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void stallTimerResetsOnProgress() throws Exception {
+        ServerConfig config = ServerConfig.defaults().withOutputSoftLimit(16 << 10).withStallTime(Duration.ofMillis(800))
+                .withSocketSendBuffer(4 << 10);
+        try (TestServer t = new TestServer(config, ControllableCommitStage.running())) {
+            RespClient setup = t.client();
+            setup.sendRaw(RespClient.command("SET".getBytes(), "v".getBytes(), new byte[1 << 10]));
+            assertEquals("+OK\r\n", setup.readText());
+
+            RespClient slow = t.client(4 << 10);
+            byte[] get = RespClient.command("GET", "v");
+            int count = 800; // about 800 KiB of replies: a dozen pauses, several stall times in all
+            Thread sender = Thread.ofVirtual().start(() -> {
+                try {
+                    sendMany(slow, get, count);
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            });
+            java.io.InputStream in = slow.socket.getInputStream();
+            long expected = (long) count * ("$1024\r\n".length() + 1024 + 2);
+            long got = 0;
+            byte[] buf = new byte[16 << 10];
+            long start = System.nanoTime();
+            long sincePause = 0;
+            while (got < expected) {
+                int n = in.read(buf);
+                assertTrue(n > 0, "connection ended after " + got + " of " + expected + " bytes");
+                got += n;
+                sincePause += n;
+                if (sincePause >= Connection.WRITE_PIECE) {
+                    Thread.sleep(300); // slower than the socket, each pause shorter than the stall time
+                    sincePause = 0;
+                }
+            }
+            sender.join();
+            assertTrue(System.nanoTime() - start > Duration.ofMillis(2_000).toNanos(), "the client was slow for longer than the stall time");
+            assertTrue(!t.log.contains("stall rule"), "never closed by the stall rule");
+        }
+    }
+
+    /** Large values read normally are not cut off: four GETs of a 64 MiB value, pipelined. */
+    @Test
+    @Timeout(value = 120, unit = TimeUnit.SECONDS)
+    void largeValuesReadNormallyAreNotCutOff() throws Exception {
+        try (TestServer t = new TestServer()) {
+            RespClient c = t.client();
+            int size = 64 << 20;
+            c.sendRaw(RespClient.command("SET".getBytes(), "big".getBytes(), new byte[size]));
+            assertEquals("+OK\r\n", c.readText());
+            c.send(new String[] {"GET", "big"}, new String[] {"GET", "big"}, new String[] {"GET", "big"}, new String[] {"GET", "big"});
+            byte[] header = ("$" + size + "\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            long expected = 4L * (header.length + size + 2);
+            java.io.InputStream in = c.socket.getInputStream();
+            byte[] buf = new byte[1 << 20];
+            long got = 0;
+            while (got < expected) {
+                int n = in.read(buf);
+                assertTrue(n > 0, "connection ended after " + got + " of " + expected + " bytes");
+                got += n;
+            }
+            c.send("PING");
+            assertEquals("+PONG\r\n", c.readText());
+            assertTrue(!t.log.contains("stall rule"));
+        }
+    }
 }

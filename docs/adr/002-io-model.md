@@ -326,7 +326,10 @@ not this limit.
 
 **The stall rule.** If a connection's reading is stopped by the output limit and its socket accepts
 no reply bytes for 60 s, the server closes the connection and logs why (connection, counted output
-bytes, unanswered commands, time stalled). Any reply bytes accepted by the socket reset the timer.
+bytes, unanswered commands, time stalled). Reply bytes accepted by the socket reset the timer: the
+writer writes in pieces of up to 64 KiB and a blocking write returns only when its whole piece is
+accepted, so in practice each completed piece resets it, and a client must take at least 64 KiB per
+stall time once the writer is blocked (journal, step 2.4).
 **The timer runs only while there are released reply bytes that the socket is not accepting**, that
 is, while the writer is in a socket write; it starts at the latest of: reading stopped, that write
 began, the socket last accepted bytes. Replies held by the gate also count as output and can stop
@@ -471,9 +474,11 @@ Planned, by step (section "Work split" below). Test names are proposals.
   other sessions and control events.
 - `CreditsTest` (server): each bound in section 4 stops admission at its limit and resumes when
   credit returns; the "first command always admitted" rule; acquisition order.
-- `BackpressureTest` (server, real sockets): a client that pipelines commands and never reads stops
-  being read at the output limit; another client's `PING` and `GET` are still answered; a stalled
-  commit stage stops `SET` admission at 256 MiB while `GET` of a committed key is answered.
+- `BackpressureTest` (server, real sockets, step 2.4): a client that pipelines commands and never
+  reads stops being read at the output limit while another client's `PING` and `GET` are still
+  answered (`clientThatNeverReadsDoesNotStopOthers`); a stalled commit stage stops `SET` admission
+  at the pending-write limit while `GET` of a committed key is answered
+  (`aStalledCommitStageStopsWritesButNotReadsOfCommittedKeys`, with the limit lowered to 64 KiB).
 - `BackpressureTest.millionCommandsBeforeReadingFinishOrAreClosed` (server, real sockets): a
   client sends 1,000,000 commands before reading any reply. With the stall rule set to a few
   seconds, the test passes if the client either receives every reply or sees the connection closed
@@ -488,14 +493,15 @@ Planned, by step (section "Work split" below). Test names are proposals.
   times: both replies, then end of input; with the `SET` held by a paused stage and part of a
   further command sent, the held reply still arrives and the partial command never runs; a reset
   after the half-close ends cleanly with every credit back.
-- `BackpressureTest.heldWritesDoNotStopTheReaderForever` (server): a client pipelines 5,000 `SET`s
+- `BackpressureTest.heldWritesDoNotStopTheReaderForever` (server, step 2.4): a client pipelines 5,000 `SET`s
   with the commit stage paused, then the stage resumes: reading resumes as replies are released,
   before the client reads anything.
-- `BackpressureTest.stallTimerResetsOnProgress` and `stalledConnectionIsClosedAndLogged` (server):
-  a client that reads one reply now and then, slower than the stall time but never stopping for
-  that long, is not closed; one that stops reading is closed and the log names it.
-- `BackpressureTest.largeValuesReadNormallyAreNotCutOff` (server): a client pipelines `GET`s of
-  four 64 MiB values and reads normally; all four arrive.
+- `BackpressureTest.stallTimerResetsOnProgress` (server, step 2.4): a client that reads 64 KiB at a
+  time with pauses shorter than the stall time, its writer blocked in between (small socket
+  buffers), is not closed. One that stops reading is closed and the log names it:
+  `millionLargeRepliesAreClosedByTheStallRuleWhileOthersAreServed` (step 2.3).
+- `BackpressureTest.largeValuesReadNormallyAreNotCutOff` (server, step 2.4): a client pipelines
+  four `GET`s of a 64 MiB value and reads normally; all four arrive.
 - `CreditsTest.pendingWriteCreditIsFirstComeFirstServed` (server): with the limit nearly used, a
   waiting 100 MiB write is admitted before small writes that arrived after it, as soon as enough
   credit returns.

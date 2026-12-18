@@ -50,7 +50,7 @@ with their defaults. Only `--port` and `--bind` can be set from the command line
 |---|---|---|
 | Connections | 10,000 | `-ERR max number of clients reached`, then close |
 | Unanswered commands per connection | 1,024 commands and 16 MiB of request bytes | reading pauses until replies are released |
-| Unread replies per connection | 16 MiB (payload plus 64 bytes per reply) | reading pauses; if the socket then accepts none of the released reply bytes for 60 s, the connection is closed (the stall rule) |
+| Unread replies per connection | 16 MiB (payload plus 64 bytes per reply) | reading pauses; if the socket then accepts less than 64 KiB of the released reply bytes in 60 s, the connection is closed (the stall rule) |
 | Commands waiting for the executor | 16,384 | reading pauses |
 | Writes waiting for their commit | 256 MiB of request bytes | write commands wait, first come first served |
 | Shutdown | 10 s | connections still open are closed |
