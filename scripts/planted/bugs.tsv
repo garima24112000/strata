@@ -29,3 +29,4 @@ Q16	Q16-stall-timer-runs-for-held-replies.patch	:server:test	BackpressureTest.re
 Q8	Q8-executor-blocks-on-a-full-outbound-queue.patch	:server:test	BackpressureTest.clientThatNeverReadsDoesNotStopOthers	fail	Outbound queues get a fixed capacity and a blocking put, so the executor waits for a slow connection
 Q9	Q9-unanswered-limit-not-enforced.patch	:server:test	BackpressureTest.readerStopsAtUnansweredLimit	fail	The per-connection limit on unanswered commands is not enforced
 Q10	Q10-protocol-error-written-ahead-of-held-replies.patch	:server:test	ConnectionEndTest.protocolErrorReplyComesAfterPendingSet	fail	The protocol-error reply is written at once, ahead of held replies
+Q17	Q17-executor-wakes-on-the-park-permit-only.patch	:engine:test	ExecutorWakeupTest.aReportMadeWhileACallbackWaitsForALockIsApplied	fail	The executor parks on the thread permit alone, so a report made while a callback waits for a lock is lost

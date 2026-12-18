@@ -17,7 +17,7 @@ virtual-thread RESP2 server for `PING`, `ECHO`, `GET`, `SET`, `DEL`, `EXISTS` an
 ([compatibility](docs/compatibility.md)), with every bound of ADR-002. Its commit stage commits at
 once and **persists nothing**: every write is lost when the server stops. It is tested with
 `redis-cli` and Jedis, and compared byte for byte with a real `redis-server` by `scripts/compat.sh`
-(below); every difference found is fixed or listed in compatibility.md. Planted bugs (26 so far)
+(below); every difference found is fixed or listed in compatibility.md. Planted bugs (27 so far)
 are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
 about performance or durability.
 
