@@ -3,7 +3,7 @@
 Purpose: which thread may touch what, how a command travels from the socket to its reply, and
 what bounds every queue and buffer between them.
 
-- Status: Proposed
+- Status: Accepted (2026-12-18)
 - Date: 2026-12-17
 - Step: 2.1 (design only; built in steps 2.2 to 2.4, extended in Sections 3, 6, 8 and 9)
 
@@ -73,7 +73,9 @@ Chosen: 1.
    resort for memory, bad as the normal mechanism: a client that pipelines legitimately would be
    disconnected instead of slowed down.
 
-Chosen: 1, with 3 only as a hard per-connection output limit.
+Chosen: 1. Option 3 survives only as the stall rule (section 4): a connection is closed when its
+socket accepts no reply bytes for a long time while its output is at the limit, never for its size
+alone.
 
 ### D. Commands that touch no data (PING, ECHO, QUIT, errors)
 
@@ -101,7 +103,7 @@ the commit point, the failure point and every connection's reply gate (all defin
 
 | Thread | Kind, count | May touch | Must never |
 |---|---|---|---|
-| Acceptor | platform, 1 | the listening socket; the connection registry; starts each connection's threads | read or write client data; touch store state |
+| Acceptor | platform, 1 | the listening socket; the connection registry; starts each connection's threads | read or write client data; touch store state; exit or spin on an accept error (section 8) |
 | Connection reader (Section 2) | virtual, 1 per connection | its socket's input; its input buffer and `RespParser`; command decoding; its connection's credits (take); the executor inbox (add) | touch store state; write to the socket; enter `synchronized`; do file I/O |
 | Connection writer (Section 2) | virtual, 1 per connection | its connection's outbound queue (take); reply encoding; its socket's output; its connection's credits (return) | touch store state; read the socket; enter `synchronized`; do file I/O |
 | Event loop (Section 3) | platform, 1 (more only if Day 3 data asks for it) | every connection's socket, buffers, parser, outbound queue and credits; the executor inbox (add) | block: no blocking credit take, no blocking socket call, no waiting on the executor; touch store state |
@@ -159,9 +161,17 @@ Only steps 1, 3 (waiting) and 7 (writing) differ between the servers:
 | | Virtual-thread server (Section 2) | Event loop (Section 3) |
 |---|---|---|
 | Reading | the reader blocks in `SocketChannel.read` | on `OP_READ`, one non-blocking read |
-| Waiting for credit | the reader parks on `Credits` | `Credits.tryTake` fails: clear `OP_READ`; the credit's return enqueues a resume for the loop and calls `selector.wakeup()` |
+| Waiting for credit | the reader parks on `Credits`, holding the parsed command | `Credits.tryTake` fails: the command waits in the connection's parked-command field (below); clear `OP_READ`; the credit's return enqueues a resume for the loop and calls `selector.wakeup()` |
 | Wake-up after release | `LockSupport.unpark(writer)` | add the connection to the loop's ready set; `selector.wakeup()` |
 | Writing | the writer blocks in `SocketChannel.write` | on `OP_WRITE`, non-blocking writes from the output buffer |
+
+**Where a parsed command waits in the event loop.** Each connection has one parked-command field.
+A command that cannot get its credit is kept there, already decoded, and the loop neither reads the
+socket nor calls `RespParser.next` for that connection again until the command is admitted; bytes
+after it stay unparsed in the connection's input buffer (ADR-008: `next` stops after each value).
+When credit returns, the parked command is admitted first, then parsing resumes from the input
+buffer, and only then is the socket read again. So a connection holds at most one decoded command
+that is not yet admitted, and its order is never changed.
 
 The interface the engine sees is one method per connection, `ReplySink.released()`, called on the
 executor thread after it adds results to the outbound queue. It must return at once; each server
@@ -185,64 +195,100 @@ payload into an output buffer is the connection's cost, not every client's.
 - **The commit-stage interface lives in `engine`**, because ordering and the commit point are the
   engine's concern. In Section 6 the WAL's file code lives in `storage` and an adapter in `engine`
   implements `CommitStage` with it. Putting the interface in `storage` would also respect the
-  module rules, but would pull the commit point into the storage module. This is open question 6.
+  module rules, but would pull the commit point into the storage module. Decided as question 6 (below).
 - The controllable stage is in `engine`'s test fixtures (Gradle `java-test-fixtures`), used by
   `engine` and `server` tests only. It is never on a production runtime classpath; a test checks
   that (ADR-003, section 8).
 
 ### 4. Bounds
 
-Every queue and buffer between a socket and the commit stage has a limit. Defaults are proposals
-(open question 4); all are configuration.
+Every queue and buffer between a socket and the commit stage has a limit. The defaults below are
+configuration; they are revisited with Day 3's measurements.
 
-| Bound | Proposed default | Counted from → to | When full | Who waits |
+| Bound | Default | Counted from → to | When reached | Who waits, and who frees it |
 |---|---|---|---|---|
 | Connections | 10,000 | accept → close | the acceptor replies `-ERR max number of clients reached` and closes (as Redis does) | nobody |
-| Unanswered commands per connection | 1,024 | admission → its reply's bytes written to the socket (or discarded at close) | the connection stops reading its socket | that connection only |
-| Unanswered request bytes per connection | 16 MiB | same | same. A command is always admitted when the connection has nothing unanswered, so one large request (up to ADR-008's 128 MiB) cannot be stuck | that connection only |
-| Output bytes per connection, soft | 16 MiB | a result's size is added when the executor fills its slot (held for commit or released) → its bytes written | the connection stops reading | that connection only |
-| Output bytes per connection, hard | 128 MiB (at least the 64 MiB value limit) | same | the executor marks the connection for closing; the connection layer closes it and drops its unwritten replies. A single reply never trips it alone | nobody |
-| Executor command inbox | 16,384 commands | admission → taken by the executor | readers wait for a slot | readers of every connection |
-| Pending writes overall | 256 MiB (at least the 128 MiB request limit) | admission of a write-class command, by its request bytes → the write commits or fails. A command that turns out to change nothing, or a read, returns its credit at execution; a write returns the surplus over its staged size at execution | readers of write-class commands wait; reads and PING carry on | writers of every connection |
+| Unanswered commands per connection | 1,024 | admission → its reply is **released by the gate** (not written) | the connection stops reading its socket | that connection; freed by execution and commit progress, never by the client |
+| Unanswered request bytes per connection | 16 MiB | same | same. A command is always admitted when the connection has nothing unanswered, so one large request (up to ADR-008's 128 MiB) cannot be stuck | same |
+| Output bytes per connection (soft) | 16 MiB | each reply's payload length plus a fixed 64 bytes per reply, added when the executor fills its slot (held for commit or released) → its bytes written to the socket | the connection stops reading; the stall rule below starts | that connection; freed by the client reading |
+| Executor command inbox | 16,384 commands | admission → taken by the executor | readers wait for a slot | readers of every connection; freed by the executor |
+| Pending writes overall | 256 MiB (at least the 128 MiB request limit) | admission of a write-class command, by its request bytes → the write commits or fails. A read, or a write that turns out to change nothing, returns its credit at execution; a write returns the surplus over its staged size at execution | readers of write-class commands wait, **first come, first served**; reads and PING carry on | writers of every connection; freed by the commit stage |
 | Executor control inbox | not bounded by count; bounded by construction | — | — | nobody |
 | Unsynced bytes under `everysec` | B (ADR-004, Section 6) | — | — | — |
 
-Why the control inbox needs no limit: commit progress is coalesced into one value; failure happens
-once; read results (Section 9) are bounded by the reads executed, which the per-connection limits
-bound; timers are bounded by the timer set.
+There is no limit that disconnects a connection on output size alone: a connection that asks for
+several large values and reads them normally is never cut off.
 
-Size of a result: a result holds references to values already in memory, so holding it costs
+**The fixed overhead per reply** (64 bytes, roughly what a queued reply object costs) makes
+millions of tiny replies count: 1,000,000 `+PONG` replies count as 1,000,000 × (5 + 64) bytes,
+about 66 MiB, not 5 MiB.
+
+**Pending-write credit is first come, first served.** Waiting writers form one queue. A write is
+admitted only when it is at the head of that queue and its bytes fit; a later small write never
+overtakes an earlier large one, so a large write cannot be starved. The cost is that small writes
+wait behind a large one. Because the limit (256 MiB) is at least the largest request (128 MiB),
+the head of the queue always fits once enough earlier writes commit.
+
+**Why the control inbox needs no limit:** commit progress is coalesced into one value; failure
+happens once; read results (Section 9) are bounded by the reads executed, which the per-connection
+limits bound; timers are bounded by the timer set.
+
+**Size of a reply:** a reply holds references to values already in memory, so holding it costs
 little until the key is overwritten, after which the reply keeps the old value alive. The output
-limits therefore count each result's payload length, so a client cannot pin many old copies of a
-large value.
+count therefore uses each reply's payload length, so a client cannot pin many old copies of a
+large value without them counting.
 
-**Why nothing can deadlock.** Waits form a chain that always ends at the disk or at a client,
+**How far output can overshoot the soft limit.** A reply's size is known only when the command
+executes, but the reader admits commands before that. When the limit is crossed, the commands
+already admitted and not yet executed still execute and add their replies. So output can exceed
+16 MiB by the replies of at most 1,023 commands (the unanswered-command limit, less the one that
+crossed it), and by their request bytes' worth for the 16 MiB request limit. With ordinary values
+that is small; in the worst case it is 1,023 replies of up to 64 MiB each. Those replies mostly
+share value arrays with the store, so the extra memory is far below the counted bytes unless the
+values are overwritten while the replies wait. The hard bound on memory is `maxmemory` (Day 12),
+not this limit.
+
+**The stall rule.** If a connection's reading is stopped by the output limit and its socket accepts
+no reply bytes for 60 s, the server closes the connection and logs why (connection, counted output
+bytes, unanswered commands, time stalled). Any reply bytes accepted by the socket reset the timer.
+Its admitted commands still execute and commit (so their outcome is unknown to the client, as for
+any closed connection). The 60 s is configuration; tests use a short value.
+
+**Deadlocks.** Inside the server, waits form a chain that always ends at the disk or at a client,
 never back at a server thread:
 
 - The executor waits for nothing but its inboxes.
 - The commit stage waits only for the disk; its reports go to the control inbox, which never
   refuses.
-- A reader waits for, in this fixed order, its own connection's credit (returned by its own
-  writer, which waits only for its own client to read), then the pending-write credit (returned by
-  commits and failures, which wait only for the disk), then an inbox slot (returned by the
-  executor, which always runs). A reader never holds one global credit while waiting for its
-  own client, because per-connection credit is taken first.
+- A reader waits for, in this fixed order, its own connection's credit, then the pending-write
+  credit, then an inbox slot. The first is freed by execution and commit (the count and request
+  bytes) or by its own client reading (the output bytes); the second by the commit stage; the third
+  by the executor. A reader never holds a global credit while it waits for its own connection's.
 - A writer waits only for its client.
 
-So a stalled disk stalls new writes until it recovers or fails (and failure returns every
-pending-write credit at once, ADR-003). A stalled client stalls only its own connection.
+With the client the picture is different, and the limits are what decide it. A client that sends a
+whole pipeline before reading any reply stops reading while it waits for its own sends to drain.
+If the server stops reading too, both wait for each other. The count and request-byte limits cannot
+cause this, because they are freed when replies are released, which the server does on its own.
+Only the output limit can: **a client whose unread replies exceed 16 MiB (plus what the kernel
+socket buffers hold) must read while it sends.** Such a client is closed by the stall rule after
+60 s instead of hanging forever. Redis does not have this limit for normal clients (it buffers
+without bound by default), so it is a difference from Redis, recorded in
+[compatibility.md](../compatibility.md).
 
-**What a client that never reads its replies can cost.** It sends commands until its
-per-connection limits stop its reader. Its writes still execute and commit; they do not hold the
-pending-write credit after commit, so other clients are unaffected. The server holds for it at
-most: 16 MiB of request bytes; up to the 128 MiB hard output limit (beyond that it is
-disconnected); a partial request in the parser of up to 128 MiB (ADR-008); kernel socket buffers;
-and two parked virtual threads. That is a few hundred MiB in the worst case, per connection.
-Multiplied by 10,000 connections it is far beyond any machine, so these limits protect other
-clients' progress, not total memory. Total memory is bounded by `maxmemory` over all accounted
-memory, including connection buffers, on Day 12 (plan Section 12). Until then the README must not
-claim a memory bound. Whether to also close connections that make no write progress for some time
-is open question 5.
+So a stalled disk stalls new writes until it recovers or fails (and failure returns every
+pending-write credit at once, ADR-003). A stalled client stalls only its own connection, and is
+closed by the stall rule if its replies are what it is stalled on.
+
+**What a client that never reads its replies can cost.** It sends commands until the output limit
+stops its reader. Its writes still execute and commit; they do not hold the pending-write credit
+after commit, so other clients are unaffected. Until the stall rule closes it, the server holds for
+it: its counted output (16 MiB plus the overshoot above); up to 16 MiB of request bytes; a partial
+request in the parser of up to 128 MiB (ADR-008); kernel socket buffers; and two parked virtual
+threads. Multiplied by 10,000 connections it is far beyond any machine, so these limits protect
+other clients' progress, not total memory. Total memory is bounded by `maxmemory` over all
+accounted memory, including connection buffers, on Day 12 (plan Section 12). Until then the README
+must not claim a memory bound.
 
 ### 5. Java 21: virtual threads and pinning
 
@@ -273,9 +319,37 @@ The rule:
 | Client closes with replies pending | The reader sees end of input (or a reset) and stops; a partial command is dropped unexecuted (ADR-008). Commands already admitted still execute, writes still get seqs and commit, so their outcome is unknown to the client (the history checker records them as UNCERTAIN). The writer discards released replies once the socket is closed and returns their credits. The connection's state is freed when its last slot has been released. |
 | `QUIT` | Goes through the executor like any command; its `+OK` is released after every earlier reply. The reader stops reading after `QUIT`, so nothing after it is executed. After writing `+OK` the writer closes the connection. |
 | Protocol error after valid commands | Every command before the bad byte has already been admitted. The reader turns the error into a final command that carries the `-ERR Protocol error: ...` reply, admits it even if the connection is at its limits (it is the connection's last command) and stops reading. That reply is released after every earlier reply, which may wait for a commit (or arrive as errors if the commit fails); then the connection closes. |
-| Server shutdown | (1) Stop accepting. (2) Readers stop admitting; a command not yet admitted is never executed. (3) The executor executes everything admitted. (4) The commit stage commits or fails everything submitted. (5) Writers send every released reply. (6) After a shutdown timeout (proposed 10 s) any connection still open is closed, and its unsent replies are lost: those clients see a closed connection, so their writes are UNCERTAIN. (7) Only then is the commit stage closed (Section 6: final fsync, WAL closed). The commit stage is never closed while the executor can still submit to it. |
+| Server shutdown | (1) Stop accepting. (2) Readers stop admitting; a command not yet admitted is never executed. How waiting readers are woken: a reader blocked in `SocketChannel.read` is woken by `shutdownInput()` on its channel, which makes the read return end of input while the socket stays open for the remaining replies (checked on Java 21 for a virtual thread before this was written); a reader waiting for credit is woken by `Credits.close()`, which wakes every waiter, and each sees the shutdown and stops without admitting. (3) The executor executes everything admitted. (4) The commit stage commits or fails everything submitted. (5) Writers send every released reply. (6) After a shutdown timeout (10 s) any connection still open is closed, and its unsent replies are lost: those clients see a closed connection, so their writes are UNCERTAIN. (7) Only then is the commit stage closed (Section 6: final fsync, WAL closed). The commit stage is never closed while the executor can still submit to it. |
 | Write error on the socket | The writer marks the connection closed and closes the socket, which ends the reader's read. As for a client close. |
-| Hard output limit | As for a write error, decided by the executor (section 4). |
+| Stall rule | The connection layer closes the connection and logs why (section 4). As for a write error from then on. |
+
+### 7. Listening address
+
+There is no authentication and no TLS (plan scope). The server therefore listens on `127.0.0.1`
+by default. Listening on any other address needs an explicit setting (`bind`), and the server then
+logs a warning at start that it accepts unauthenticated commands from that network. It never
+listens on all interfaces by default.
+
+### 8. Accept errors
+
+`accept` can fail without anything being wrong with the listening socket: too many open files
+(`EMFILE`, `ENFILE`), a connection aborted before it was accepted, a transient network error. The
+acceptor must neither die (no more connections ever) nor spin (an accept loop that fails at once
+burns a core while descriptors stay exhausted). The rule:
+
+- Any `IOException` from `accept` other than the listening socket being closed (which means
+  shutdown) is logged, at most once per second with a count of failures since the last log, and
+  the acceptor waits before the next attempt: 10 ms after the first failure, doubling up to 1 s,
+  back to no wait after the next success.
+- Other exceptions are bugs and stop the server (section 1), like the executor's.
+
+**File-descriptor limits on macOS, for Section 3's 5,000 clients.** Each connection is one
+descriptor in the server, and each client one in `redis-benchmark`. The JVM raises its own soft
+limit at start (it reported 1,048,576 on the development Mac even with `ulimit -n 256`), but the
+kernel's `kern.maxfilesperproc` (61,440 there) still caps it, and `redis-benchmark` gets the soft
+limit of the shell that starts it, which is 256 for processes launched from the macOS defaults
+(`launchctl limit maxfiles`). Section 3 must check `ulimit -n` in the benchmark's shell and
+`kern.maxfilesperproc`, raise the shell's limit for the run, and record both in the results log.
 
 ## Consequences
 
@@ -293,9 +367,11 @@ The rule:
 | What goes wrong | What happens |
 |---|---|
 | A bug makes the executor block (for example a full outbound queue) | Every client stops. Prevented by design (outbound queues are bounded only through admission, so adding never blocks); caught by planted bug Q8 (ADR-003). |
-| A client never reads its replies | Only that connection stops; bounded as in section 4; closed at the hard output limit. |
-| A client pipelines without limit | Its reader stops at 1,024 unanswered commands or 16 MiB; TCP pushes back on the client. |
-| The disk stalls | Write-class commands stop being admitted once 256 MiB are pending; reads and PING carry on unless they depend on a pending write. Section 6 adds `everysec`'s B and T_stop. |
+| A client never reads its replies | Only that connection stops; bounded as in section 4; closed by the stall rule after 60 s without progress. |
+| A client sends a whole pipeline before reading, and its replies exceed the output limit | It and the server wait for each other until the stall rule closes it (section 4). Documented in compatibility.md. |
+| Accept fails (too many open files, aborted connection) | The acceptor logs, backs off and keeps accepting (section 8). |
+| A client pipelines without limit | Its reader stops at 1,024 unreleased commands, 16 MiB of request bytes or 16 MiB of output; TCP pushes back on the client. |
+| The disk stalls | Write-class commands stop being admitted once 256 MiB are pending (in arrival order); reads and PING carry on unless they depend on a pending write. Section 6 adds `everysec`'s B and T_stop. |
 | The commit stage fails | ADR-003, section 6; every pending-write credit is returned. |
 | The executor or commit stage throws | The server stops (section 1), rather than running with a dead owner. |
 | A library pins a virtual thread | The JFR check fails the server suite. |
@@ -311,58 +387,81 @@ Planned, by step (section "Work split" below). Test names are proposals.
   other sessions and control events.
 - `CreditsTest` (server): each bound in section 4 stops admission at its limit and resumes when
   credit returns; the "first command always admitted" rule; acquisition order.
-- `BackpressureTest` (server, real sockets): a client that pipelines 10,000 commands and never
-  reads stops being read at 1,024; another client's `PING` and `GET` are still answered; the hard
-  output limit closes the slow client; a stalled commit stage stops `SET` admission at 256 MiB
-  while `GET` of a committed key is answered.
+- `BackpressureTest` (server, real sockets): a client that pipelines commands and never reads stops
+  being read at the output limit; another client's `PING` and `GET` are still answered; a stalled
+  commit stage stops `SET` admission at 256 MiB while `GET` of a committed key is answered.
+- `BackpressureTest.millionCommandsBeforeReadingFinishOrAreClosed` (server, real sockets): a
+  client sends 1,000,000 commands before reading any reply. With the stall rule set to a few
+  seconds, the test passes if the client either receives every reply or sees the connection closed
+  by the stall rule (and the log says why); it fails if neither happens within its time limit.
+  Other clients are answered throughout.
+- `BackpressureTest.heldWritesDoNotStopTheReaderForever` (server): a client pipelines 5,000 `SET`s
+  with the commit stage paused, then the stage resumes: reading resumes as replies are released,
+  before the client reads anything.
+- `BackpressureTest.stallTimerResetsOnProgress` and `stalledConnectionIsClosedAndLogged` (server):
+  a client that reads one reply now and then, slower than the stall time but never stopping for
+  that long, is not closed; one that stops reading is closed and the log names it.
+- `BackpressureTest.largeValuesReadNormallyAreNotCutOff` (server): a client pipelines `GET`s of
+  four 64 MiB values and reads normally; all four arrive.
+- `CreditsTest.pendingWriteCreditIsFirstComeFirstServed` (server): with the limit nearly used, a
+  waiting 100 MiB write is admitted before small writes that arrived after it, as soon as enough
+  credit returns.
+- `ListenAddressTest` (server): the default listener is bound to `127.0.0.1`; an explicit other
+  address is used and logs the warning.
+- `AcceptorTest` (server): with an accept source that fails with "Too many open files" a number of
+  times, the acceptor keeps running, accepts the next connection, does not exceed the back-off's
+  number of attempts in a time window, and logs at most once per second.
 - `ConnectionEndTest` (server): each row of section 6, including pipelined commands after `QUIT`
   that must not execute, and a protocol error after a pending `SET` whose `+OK` must arrive
   before the error.
-- `ShutdownTest` (server): admitted commands complete; commit stage closed last.
+- `ShutdownTest` (server): admitted commands complete; a reader blocked in `read` and a reader
+  waiting for pending-write credit are both woken and stop; commit stage closed last.
 - `NoPinningTest` (server): JFR `jdk.VirtualThreadPinned` events during a load of 500 connections
   must be zero; and the build check for `synchronized`.
 - `ProductionClasspathTest` (server): no test-fixture class on the production runtime classpath.
 - Planted bugs for this ADR are listed with ADR-003's (Q8 to Q10), because they need its gate.
 
-## Open questions
+## Decisions on the open questions (owner, 2026-12-18)
 
-To be decided before this ADR is accepted. ADR-002 and ADR-003 share this numbering; each
-question has a recommendation.
+ADR-002 and ADR-003 share this numbering.
 
-1. **Does a write that changes nothing get a seq** (`DEL` of a missing key)? Recommended: no; it
-   is a read with a dependency on what it observed (ADR-003, option C).
-2. **`everysec` after a failed fsync.** Recommended: keep what was acknowledged, fail everything
-   not yet written, go read-only, and narrow the process-crash guarantee for `everysec` to "unless
-   a sync failure was reported", with the wording in ADR-003, section 5.
-3. **The restart trap.** Recommended: writes at or after F that recovery brings back are placed in
-   the history at the restart (ADR-003, section 7, option 1); a durable failure marker is a
-   possible later hardening, not part of Section 6.
-4. **Default bounds** (ADR-002, section 4): 10,000 connections; per connection 1,024 unanswered
-   commands, 16 MiB unanswered request bytes, 16 MiB soft and 128 MiB hard output; 16,384
-   commands in the executor inbox; 256 MiB of pending writes. Recommended: these, revisited with
-   Day 3's measurements.
-5. **Close connections that make no write progress** for some time, besides the hard output
-   limit? Recommended: no timeout for now (Redis has none for normal clients by default); the hard
-   output limit bounds the cost.
-6. **Where the commit-stage interface lives.** Recommended: `engine`, with Section 6's WAL file
-   code in `storage` and an adapter in `engine` (ADR-002, section 3).
-7. **Error codes.** Recommended: `-UNCERTAIN` for writes and replies caught by a failure, and
-   `-READONLY` for writes rejected in read-only mode (ADR-003, section 2). Clients treat both as
-   errors. `READONLY` is the code Redis replicas use; redis-py raises its `ReadOnlyError` for it,
-   which its Sentinel support treats as "reconnect to the primary". That is acceptable, because no
-   Sentinel is involved.
-8. **Client test tools.** Recommended: Jedis as a test dependency of `server` (a new dependency),
-   and a redis-cli test that fails, not skips, when `redis-cli` is missing, because CI may not
-   skip tests and CI runs on a machine that has it.
+1. **A write that changes nothing gets no seq**; it is a read with a dependency on what it observed
+   (ADR-003, option C).
+2. **`everysec` after a failed fsync:** keep what was acknowledged, fail everything not yet
+   written, go read-only; the process-crash guarantee for `everysec` is narrowed to "unless a sync
+   failure was reported", with the wording in ADR-003, section 5.
+3. **The restart trap:** writes at or after F that recovery brings back are placed in the history
+   at the restart (ADR-003, section 7, option 1); a durable failure marker is a possible later
+   hardening, not part of Section 6.
+4. **Bounds:** as in ADR-002, section 4, changed from the proposal: the command and request-byte
+   limits count until the gate releases a reply, not until it is written; output counts held and
+   released replies with 64 bytes of overhead each, and stops reading at 16 MiB; there is no hard
+   output limit that disconnects on size; pending-write credit is first come, first served.
+5. **Stall rule instead of a size limit:** a connection whose reading is stopped by the output
+   limit and whose socket accepts no reply bytes for 60 s is closed and the reason logged; any
+   progress resets the timer (ADR-002, section 4).
+6. **The commit-stage interface lives in `engine`**, with Section 6's WAL file code in `storage` and
+   an adapter in `engine` (ADR-002, section 3).
+7. **Error codes:** `-UNCERTAIN` for writes and replies caught by a failure, and `-READONLY` for
+   writes rejected in read-only mode (ADR-003, section 2).
+8. **Client test tools:** Jedis as a test dependency of `server`, and a redis-cli test that fails,
+   not skips, when `redis-cli` is missing.
+
+Also decided at acceptance: the server listens on `127.0.0.1` unless configured otherwise
+(ADR-002, section 7); accept errors back off instead of stopping or spinning the acceptor
+(ADR-002, section 8); keys are a `Comparable` wrapper with content equality (ADR-003, section 1a);
+coalescing commit progress never hides or reorders a failure (ADR-003, section 6).
 
 ## Work split
 
 - **Step 2.2 (engine, no network):** the executor with its two inboxes; `ReplySink`; the
   `Session` that the reply gate belongs to; the production commit stage that commits at once; the
   test-fixture stage; `ExecutorThreadTest`; the build check for `synchronized`.
-- **Step 2.3 (server):** acceptor, reader and writer threads; `CommandCodec`, `ReplyCodec`;
-  `Credits` with every bound in section 4; connection ends and shutdown; the JFR pinning test;
-  the production-classpath test; the manual server.
+- **Step 2.3 (server):** acceptor (with section 8's back-off), reader and writer threads;
+  `CommandCodec`, `ReplyCodec`; `Credits` with every bound in section 4, first-come-first-served
+  pending-write credit and the stall rule; the listening address (section 7); connection ends and
+  shutdown; the JFR pinning test; the production-classpath test; `ListenAddressTest`,
+  `AcceptorTest`, `CreditsTest`; the manual server.
 - **Step 2.4 (end to end):** `BackpressureTest` and the plan's Day 2 checks with redis-cli and
   Jedis; planted bugs Q8 to Q10; bounds and their defaults written into the README.
 - **Section 3:** the event loop implements the same connection-layer interface; the shared suite

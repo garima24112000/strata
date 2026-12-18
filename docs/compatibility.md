@@ -49,3 +49,15 @@ Lengths and counts must be `-1`, `0`, or digits without a leading zero or `+`, a
 | NUL byte | protocol error | protocol error |
 | Empty or blank line | skipped silently | skipped silently |
 | First word `POST` or `Host:` (any case) | protocol error reply, then close; inline only | connection closed without a reply, inline or array |
+
+## Connection limits (design, not supported commands)
+
+From [ADR-002](adr/002-io-model.md), section 4. No server exists yet; these are the rules a client
+will meet once one does.
+
+| Rule | Strata | Redis default | Difference |
+|---|---|---|---|
+| Replies not yet read by the client | The server stops reading a connection whose unread and pending replies reach 16 MiB (each reply counted as its payload plus 64 bytes). If the client then reads nothing for 60 s, the connection is closed and the reason logged. | No limit for normal clients (`client-output-buffer-limit normal 0 0 0`): replies are buffered without bound. | **A client whose unread replies exceed about 16 MiB must read while it sends.** A client that writes a whole large pipeline before reading any reply (for example a hand-written script) stalls and is closed after 60 s. Clients that read concurrently, as `redis-cli --pipe` and the usual client libraries do, are unaffected. |
+| Unanswered commands | The server stops reading a connection with 1,024 commands, or 16 MiB of request bytes, whose replies are not yet released; it resumes as soon as they are, without the client having to read. | No such limit. | Only slows a client down; never closes it. |
+| Listening address | `127.0.0.1` unless `bind` is set; another address logs a warning, because there is no authentication. | `bind 127.0.0.1 -::1` with protected mode. | Similar intent; no protected mode. |
+

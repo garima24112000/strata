@@ -3,7 +3,7 @@
 Purpose: the order in which commands execute, what each command can see, when its reply may
 leave, and what happens when a write cannot be persisted.
 
-- Status: Proposed
+- Status: Accepted (2026-12-18)
 - Date: 2026-12-17
 - Step: 2.1 (design only; built in steps 2.2 to 2.4; the WAL joins in Section 6, cache-miss reads
   in Section 9)
@@ -58,7 +58,7 @@ UNCERTAIN, so this ADR must say what position each command has in that order.
 2. **The highest seq assigned so far.** Simpler, but every read behind any pending write waits,
    so a hot write key would slow reads of every other key.
 
-### C. Does a write that changes nothing get a seq? (open question 1)
+### C. Does a write that changes nothing get a seq? (question 1, decided)
 
 1. **No.** `DEL` of a missing key is treated as a read: its reply depends on what it observed.
    No log record and no commit wait. In read-only mode it is still rejected, because it is a
@@ -117,6 +117,29 @@ position p ≥ F is the state at F − 1 (but see section 7 for what a restart m
 Every command executes against committed state plus the overlay, which is exactly the state at
 position L. So **every result equals the state at its command's position**.
 
+### 1a. Keys and values
+
+**Keys** are a wrapper class, `Key`, around a byte array: equality and hash code are by content
+(the hash is computed once), and `Key` is `Comparable<Key>` (unsigned lexicographic order, equal
+exactly when the contents are equal). The comparison matters for safety, not ordering: Java's
+`HashMap` turns a bucket with many colliding keys into a balanced tree ordered by `compareTo` when
+the keys are mutually comparable. A client that chooses keys whose hashes collide therefore gets
+O(log n) lookups in that bucket instead of a list scanned in O(n). The committed map, the overlay
+and every later key index use `Key`.
+
+**Who may hold or change key and value arrays.**
+
+- The server creates each key and value array fresh from the parser's output (ADR-008: values are
+  copies, never slices of the input buffer) and hands it to the engine in a `Command`. From then
+  on the engine owns it: the server keeps no reference that it reads or writes again.
+- Nothing ever changes a key or value array after it has been handed over. The engine does not
+  copy them; the same value array is shared by the overlay, the pending log, committed state, the
+  commit record and every reply that returns it.
+- Replies expose value arrays to the connection layer for reading only: it encodes from them and
+  never writes to them. `Key` does not expose its array at all (only a copy).
+- Section 6's WAL serializes from these arrays on the commit thread; that is reading, so it is safe
+  without locks, because nothing writes them.
+
 ### 2. The dependency of each kind of command
 
 | Command | Gets a seq? | Dependency | Success reply | If the reply's dependency is at or after F |
@@ -142,7 +165,7 @@ result is the state at every position from C to L for that key, because no pendi
 touches it. If a pending write fails, that is still the state at F − 1. So no failure can make
 the result wrong.
 
-Proposed error texts (open question 7):
+Error texts (question 7, decided):
 
 - `-UNCERTAIN persistence failed at seq <F>; the outcome of this write is unknown` (writes at or
   after F);
@@ -201,7 +224,7 @@ the commit stage decides when to report.
 | `always` | The WAL record of every write ≤ s is written and fsynced. | Section 6 |
 | `everysec` | The WAL record of every write ≤ s has been written to the operating system (`write` returned). It is fsynced later; ADR-004 tracks the durable point D ≤ C and caps the unsynced bytes at B. | Section 6 |
 
-**The open question: under `everysec` a reply leaves before fsync. What if that fsync fails?**
+**The question: under `everysec` a reply leaves before fsync. What if that fsync fails?**
 
 By then the write is committed (C ≥ its seq): its `+OK` has left, and other clients may have read
 its value. That cannot be undone. Options:
@@ -214,12 +237,12 @@ its value. That cannot be undone. Options:
 3. **Stop serving reads as well after a failed fsync.** Stops values from spreading further but
    cannot recall those already read, and costs availability.
 
-Recommended: 1. "No client ever observes the value of a failed write" then means: under `always`,
+Decided: 1. "No client ever observes the value of a failed write" then means: under `always`,
 a write that failed to be written or synced; under `everysec`, a write that failed to be written.
 A failed fsync under `everysec` is a durability failure of acknowledged writes, limited to B
 bytes, not a visibility failure.
 
-Wording proposed for `guarantees.md`. **Not claimed there yet**: a claim needs its passing test,
+Wording for `guarantees.md`. **Not claimed there yet**: a claim needs its passing test,
 which comes with the WAL in Section 6.
 
 - **`always`:** "A write is acknowledged only after its log record has been written and synced to
@@ -238,7 +261,7 @@ which comes with the WAL in Section 6.
 The `everysec` wording narrows the plan's process-crash guarantee ("no acknowledged write lost
 under always or everysec"): after a failed fsync, a process restart alone can lose acknowledged
 `everysec` writes, because the operating system may have dropped the unsynced pages. That
-narrowing is open question 2.
+narrowing was decided as question 2.
 
 ### 6. Failure at seq F
 
@@ -258,6 +281,18 @@ F − 1" if it has not yet, then:
 | The commit stage | Reports nothing more. Any later report is a contract violation: the server stops. |
 
 After a failure, every slot has d ≤ F − 1 = C or d ≥ F, so every held reply leaves at once.
+
+**Coalescing never hides or reorders a failure.** The control inbox keeps commit progress as one
+value (the highest "committed through" reported), but a failure in a separate field that is set
+once and never overwritten or merged with progress. Each time the executor looks at the control
+inbox it reads both, and always acts in the same order: if a failure F is present, it first applies
+"committed through F − 1" (whatever progress value it has read), then the failure; otherwise it
+applies the progress value. This is safe whatever the two reports' arrival order relative to the
+executor's reads, because a stage reports "failed from F" only after its last "committed through",
+and F is that value plus 1 (contract, section 8). So every progress value is below F: coalescing
+can drop intermediate progress values, which are implied by later ones, but it can never drop the
+failure, never let C pass F − 1, and never make the executor see the failure before the progress
+that preceded it. A progress value at or above F is a contract violation, and the server stops.
 
 A failed write is never retried as success: the stage never reports a seq as committed after
 reporting it failed, and the executor would stop if it did (invariant 7).
@@ -289,8 +324,8 @@ state at p would then include F after all. Options:
 4. **Refuse to start after a failure until an operator decides** (truncate at F, or keep). Safe,
    but needs the failure recorded durably (option 2's problem) and manual work every time.
 
-Recommended: 1 now, recorded in ADR-005 when it is written, with option 2 as a possible later
-hardening (open question 3). Either way the restart itself is visible: the node was read-only, and
+Decided: 1 now, recorded in ADR-005 when it is written, with option 2 as a possible later
+hardening (question 3, decided). Either way the restart itself is visible: the node was read-only, and
 clients that got `-UNCERTAIN` were told the outcome was unknown.
 
 ### 8. The commit stage, and how tests and the manual test control it
@@ -334,8 +369,11 @@ Implementations:
 | `ControllableCommitStage` | `engine` test fixtures | Tests and the manual server. Never on a production classpath. |
 | WAL commit stage | `engine` adapter over `storage` (Section 6) | Production from Section 6. |
 
-`ControllableCommitStage` controls (called from the test thread or the console; the stage then
-reports to the listener on its own thread):
+`ControllableCommitStage` controls. Controls report to the listener on the calling thread (the test
+thread or the console) before they return, so a test that then calls the executor's `call` sees
+their effect; automatic commits in running mode are reported on the stage's own thread, because
+`submit` must not call the listener on the executor's thread (contract 4). All reports are made
+under the stage's lock, so they keep one order whichever thread makes them.
 
 - `pause()` / `resume()`: hold every submitted record / go back to committing each batch as it
   arrives (the default).
@@ -347,8 +385,10 @@ reports to the listener on its own thread):
 - For tests: `awaitSubmitted(seq, timeout)`, `highestSubmitted()`, `highestReported()`.
 
 Tests also need to know when the executor has processed everything sent to it. The executor gets
-`call(task)`, which runs a read-only task on the executor thread between commands and returns its
-result. It is production code (INFO will use it on Day 5) and changes nothing.
+`call(task)`, which runs a read-only task on the executor thread and returns its result. It goes
+through the command inbox, so it runs after every command submitted before it, and after every
+control event posted before it (the executor reads the control inbox after taking an item and
+before running it). It is production code (INFO will use it on Day 5) and changes nothing.
 
 **The manual test.** A launcher in `server`'s test code, like the parser playground:
 
@@ -389,13 +429,14 @@ the `server` runtime classpath.
 | 4 | Every result equals the state at its command's position, and its dependency is the highest overlay seq it read, or none. | `OrderingProperties.modelAgrees`; `VisibilityTest` |
 | 5 | No reply leaves as a success while its dependency is above C. | `ReplyGateTest.setReplyWaitsForCommit`; `VisibilityTest.otherSessionsGetWaitsForCommit`; property |
 | 6 | On each connection, replies leave in command order. | `ReplyGateTest.pingWaitsBehindPendingSet`; property |
-| 7 | C never decreases; once F is set, C = F − 1 and F never changes; a report that breaks this stops the server. | `FailureTest.reportsAfterFailureStopTheServer`; property |
+| 7 | C never decreases; once F is set, C = F − 1 and F never changes; a report that breaks this stops the server. | `FailureTest.reportsAfterFailureStopTheServer`; `FailureTest.failureAfterCoalescedProgressAppliesTheCommittedPrefixFirst`; property |
 | 8 | After a failure at F, every write with seq ≥ F and every reply with dependency ≥ F gets an error; nothing at or after F reaches committed state. | `FailureTest.writesAtAndAfterFailedSeqGetErrors`; property |
 | 9 | No value written at seq ≥ F is ever sent to any client. | `FailureTest.failedValueIsNeverSent`; end to end in `FailureEndToEndTest` (step 2.4) |
 | 10 | In read-only mode, write-class commands are rejected without a seq and reads are served from committed state. | `FailureTest.readOnlyReadsSeeCommittedState`; `FailureTest.writesAreRejectedWithoutSeq` |
 | 11 | If the commit stage commits or fails everything submitted, every admitted command's reply is released. | `OrderingProperties` (after "release all", no slot is held) |
 | 12 | The executor never blocks (ADR-002). | `ExecutorThreadTest` |
 | 13 | Every commit stage meets the contract in section 8. | `CommitStageContract` for `ImmediateCommitStage` and `ControllableCommitStage` (and the WAL in Section 6) |
+| 14 | Keys are equal exactly when their contents are equal, and colliding hashes do not degrade the maps to linear scans. | `KeyTest` |
 
 `OrderingProperties.modelAgrees` (jqwik, new seed each run, a time limit per try): random
 scripts over one to four connections and three keys, mixing `SET`, `GET`, `DEL`, `EXISTS`, `PING`
@@ -492,36 +533,36 @@ Sections 9 and 11. All engine tests run against the controllable stage without a
 step 2.3 repeats the two timelines over real sockets; step 2.4 runs the plan's Day 2 checks with
 redis-cli and Jedis.
 
-## Open questions
+## Decisions on the open questions (owner, 2026-12-18)
 
-To be decided before this ADR is accepted. ADR-002 and ADR-003 share this numbering; each
-question has a recommendation.
+ADR-002 and ADR-003 share this numbering.
 
-1. **Does a write that changes nothing get a seq** (`DEL` of a missing key)? Recommended: no; it
-   is a read with a dependency on what it observed (ADR-003, option C).
-2. **`everysec` after a failed fsync.** Recommended: keep what was acknowledged, fail everything
-   not yet written, go read-only, and narrow the process-crash guarantee for `everysec` to "unless
-   a sync failure was reported", with the wording in ADR-003, section 5.
-3. **The restart trap.** Recommended: writes at or after F that recovery brings back are placed in
-   the history at the restart (ADR-003, section 7, option 1); a durable failure marker is a
-   possible later hardening, not part of Section 6.
-4. **Default bounds** (ADR-002, section 4): 10,000 connections; per connection 1,024 unanswered
-   commands, 16 MiB unanswered request bytes, 16 MiB soft and 128 MiB hard output; 16,384
-   commands in the executor inbox; 256 MiB of pending writes. Recommended: these, revisited with
-   Day 3's measurements.
-5. **Close connections that make no write progress** for some time, besides the hard output
-   limit? Recommended: no timeout for now (Redis has none for normal clients by default); the hard
-   output limit bounds the cost.
-6. **Where the commit-stage interface lives.** Recommended: `engine`, with Section 6's WAL file
-   code in `storage` and an adapter in `engine` (ADR-002, section 3).
-7. **Error codes.** Recommended: `-UNCERTAIN` for writes and replies caught by a failure, and
-   `-READONLY` for writes rejected in read-only mode (ADR-003, section 2). Clients treat both as
-   errors. `READONLY` is the code Redis replicas use; redis-py raises its `ReadOnlyError` for it,
-   which its Sentinel support treats as "reconnect to the primary". That is acceptable, because no
-   Sentinel is involved.
-8. **Client test tools.** Recommended: Jedis as a test dependency of `server` (a new dependency),
-   and a redis-cli test that fails, not skips, when `redis-cli` is missing, because CI may not
-   skip tests and CI runs on a machine that has it.
+1. **A write that changes nothing gets no seq**; it is a read with a dependency on what it observed
+   (ADR-003, option C).
+2. **`everysec` after a failed fsync:** keep what was acknowledged, fail everything not yet
+   written, go read-only; the process-crash guarantee for `everysec` is narrowed to "unless a sync
+   failure was reported", with the wording in ADR-003, section 5.
+3. **The restart trap:** writes at or after F that recovery brings back are placed in the history
+   at the restart (ADR-003, section 7, option 1); a durable failure marker is a possible later
+   hardening, not part of Section 6.
+4. **Bounds:** as in ADR-002, section 4, changed from the proposal: the command and request-byte
+   limits count until the gate releases a reply, not until it is written; output counts held and
+   released replies with 64 bytes of overhead each, and stops reading at 16 MiB; there is no hard
+   output limit that disconnects on size; pending-write credit is first come, first served.
+5. **Stall rule instead of a size limit:** a connection whose reading is stopped by the output
+   limit and whose socket accepts no reply bytes for 60 s is closed and the reason logged; any
+   progress resets the timer (ADR-002, section 4).
+6. **The commit-stage interface lives in `engine`**, with Section 6's WAL file code in `storage` and
+   an adapter in `engine` (ADR-002, section 3).
+7. **Error codes:** `-UNCERTAIN` for writes and replies caught by a failure, and `-READONLY` for
+   writes rejected in read-only mode (ADR-003, section 2).
+8. **Client test tools:** Jedis as a test dependency of `server`, and a redis-cli test that fails,
+   not skips, when `redis-cli` is missing.
+
+Also decided at acceptance: the server listens on `127.0.0.1` unless configured otherwise
+(ADR-002, section 7); accept errors back off instead of stopping or spinning the acceptor
+(ADR-002, section 8); keys are a `Comparable` wrapper with content equality (ADR-003, section 1a);
+coalescing commit progress never hides or reorders a failure (ADR-003, section 6).
 
 ## Work split
 

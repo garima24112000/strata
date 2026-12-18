@@ -20,11 +20,8 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 |---|---|
 | How lists and hashes are stored in the LSM engine. | Step 5.1 |
 | What eviction means for data already in SSTables. | Step 12.1 |
-| How commit gating is tested before the WAL exists. | Step 2.1 |
 | The plan's Day 15 asks for one profiled optimization; its completion checklist asks for three. Which applies. | Step 15.2 |
 | What to cut if sections overrun. | End of Section 5 |
-| Under `everysec`, replies are sent before fsync, so a later fsync failure can affect values clients have already seen. What "no client sees a value whose write later fails" means for each durability level (ADR-003; B1, B2). | Step 2.1 |
-| The per-connection limit on unanswered commands (replies held back until commit). Capping the output buffer does not bound them (ADR-008, section 11; ADR-002, ADR-003). | Step 2.1 |
 | Whether the leader lease needs a majority to confirm each write, or only to confirm the leader (lease renewal) (ADR-006; B6). | Step 18.1 |
 
 ## Entries
@@ -200,3 +197,16 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   test views of the parser's state. Gradle supplies the JDK 21 toolchain and the classpath.
 - Alternatives considered: a separate tools module (production code); a shell script calling
   `java` directly (needs the right JDK and classpath by hand).
+
+### 2026-12-18 · Step 2.2 · Three open questions settled by ADR-002 and ADR-003
+- Decision: closed three open questions, all settled in ADRs accepted on 2026-12-18.
+  How commit gating is tested before the WAL exists: a commit-stage interface with a controllable
+  test version and a manual test server ([ADR-003](adr/003-ordering-visibility-commit.md),
+  section 8). What "no client sees a value whose write later fails" means per durability level:
+  under `always`, a write that failed to be written or synced; under `everysec`, a write that
+  failed to be written, with a failed sync treated as a durability failure of acknowledged writes
+  (ADR-003, section 5). The per-connection limit on unanswered commands: 1,024 commands and 16 MiB
+  of request bytes until the reply is released, plus a 16 MiB output limit with a stall rule
+  ([ADR-002](adr/002-io-model.md), section 4).
+- Why: each question had to be settled before the server and engine code of Section 2.
+- Alternatives considered: listed in the two ADRs.
