@@ -71,6 +71,30 @@ class CommandsTest {
         }
     }
 
+    /** The unknown-command error's form, as redis-server 8.12.2 gives it (scripts/compat.sh). */
+    @Test
+    void unknownCommandErrorListsArgumentsLikeRedis() throws Exception {
+        try (TestServer t = new TestServer()) {
+            RespClient c = t.client();
+            String[] twelve = {"FOO", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"};
+            String[] many = new String[40];
+            many[0] = "FOO";
+            for (int i = 1; i < many.length; i++) {
+                many[i] = "arg" + i;
+            }
+            c.send(new String[] {"FOO"}, new String[] {""}, twelve, many);
+            StringBuilder expectedMany = new StringBuilder();
+            for (int i = 1; expectedMany.length() < 128; i++) {
+                expectedMany.append("'arg").append(i).append("' ");
+            }
+            assertEquals(List.of(
+                    "-ERR unknown command 'FOO'\r\n",
+                    "-ERR unknown command ''\r\n",
+                    "-ERR unknown command 'FOO', with args beginning with: '1' '2' '3' '4' '5' '6' '7' '8' '9' '10' '11' '12' \r\n",
+                    "-ERR unknown command 'FOO', with args beginning with: " + expectedMany + "\r\n"), c.readTexts(4));
+        }
+    }
+
     @Test
     void binaryValuesRoundTrip() throws Exception {
         try (TestServer t = new TestServer()) {

@@ -19,8 +19,12 @@ import java.util.Locale;
  * {@link ErrorText#show}.
  */
 public final class CommandCodec {
-    /** Arguments shown after an unknown command's name, as Redis does ("with args beginning with"). */
-    static final int SHOWN_ARGUMENTS = 8;
+    /**
+     * Arguments are added to an unknown command's error while the list is shorter than this many
+     * characters: Redis's loop (checked against redis-server 8.12.2 by scripts/compat.sh). Each
+     * argument goes through {@link ErrorText#show}, so unlike Redis it is escaped and cut at 32 bytes.
+     */
+    static final int SHOWN_ARGUMENT_CHARS = 128;
 
     /** SET options of Redis that Strata will support later (Day 4); any other option is a syntax error. */
     private static final List<String> LATER_SET_OPTIONS = List.of("EX", "PX", "EXAT", "PXAT", "NX", "XX", "KEEPTTL", "GET");
@@ -114,10 +118,13 @@ public final class CommandCodec {
     }
 
     private static Command unknown(byte[] name, List<byte[]> args) {
-        StringBuilder text = new StringBuilder("ERR unknown command ").append(ErrorText.show(name))
-                .append(", with args beginning with: ");
-        for (int i = 1; i < args.size() && i <= SHOWN_ARGUMENTS; i++) {
-            text.append(ErrorText.show(args.get(i))).append(' ');
+        StringBuilder text = new StringBuilder("ERR unknown command ").append(ErrorText.show(name));
+        if (args.size() > 1) { // Redis omits the list when there are no arguments
+            StringBuilder shown = new StringBuilder();
+            for (int i = 1; i < args.size() && shown.length() < SHOWN_ARGUMENT_CHARS; i++) {
+                shown.append(ErrorText.show(args.get(i))).append(' ');
+            }
+            text.append(", with args beginning with: ").append(shown);
         }
         return new Command.Reject(text.toString(), false);
     }
