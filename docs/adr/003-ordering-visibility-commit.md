@@ -447,6 +447,7 @@ the `server` runtime classpath.
 | 12 | The executor never blocks (ADR-002). | `ExecutorThreadTest` |
 | 13 | Every commit stage meets the contract in section 8. | `CommitStageContract` for `ImmediateCommitStage` and `ControllableCommitStage` (and the WAL in Section 6) |
 | 14 | Keys are equal exactly when their contents are equal, and colliding hashes do not degrade the maps to linear scans. | `KeyTest` |
+| 15 | Stopping never loses work silently: once the executor is closed or has died, nothing more enters its inbox; every `call` future completes (with an error if the task never ran); every `submit` that returned normally is either executed or, if the executor died, counted in `abandonedSubmissions()` before `fatalError()` completes. A `submit` or `call` after the stop throws `IllegalStateException`. | `ExecutorStopTest` |
 
 `OrderingProperties.modelAgrees` (jqwik, new seed each run, a time limit per try): random
 scripts over one to four connections and three keys, mixing `SET`, `GET`, `DEL`, `EXISTS`, `PING`

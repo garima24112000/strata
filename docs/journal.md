@@ -342,3 +342,28 @@ Purpose: every bug and surprise, planted or real, with its reproduction, root ca
 - Regression test: the two tests above; planted bug Q11 restores the old behaviour.
 - Planted or real: real (found in review).
 
+
+### 2026-12-18 · Step 2.3 · A call or submit racing with the executor's stop could be lost silently
+- Symptom: `CommandExecutor.enqueue` checked "still accepting", then added the item to the inbox.
+  If `close()` ran in between, the item landed behind the stop marker and was never run; if the
+  executor died in between, it landed after the final drain. A `call()` future then never
+  completed (its caller waited forever), and a `submit` that had returned normally was never
+  executed and never reported.
+- How found: review of step 2.2 (not by a test).
+- Minimal reproduction: `ExecutorStopTest`: six threads call `call()` and `submit` in a loop while
+  the executor is closed (or dies from a broken commit-stage contract). Before the fix, both tests
+  failed in each of three runs, mostly in the first round: "a call() future never completed", and
+  in the dying case 3,565 accepted submits against 386 executed and none counted.
+- Root cause: check-then-act on a volatile flag with no exclusion against the stop. A second hole
+  in the same path turned up while fixing the first: when the executor died, the item it had just
+  taken from the inbox (taken, then the control inbox was read and threw) was in neither the inbox
+  nor done, so `die` never settled it. With admission fixed, the dying test still failed in each of
+  three runs ("a call() future never completed") until the item in hand was settled too.
+- Fix commit: the commit that adds this entry. Admission and stopping now exclude each other (a
+  read-write lock: submitters share it, stopping takes it alone), so after `close()` or a death no
+  item can enter the inbox. The remaining items are always settled: on death, calls fail with
+  `IllegalStateException` and the lost submits are counted (`abandonedSubmissions()`, also added
+  to the fatal cause as a suppressed exception). A submit that is turned away throws
+  `IllegalStateException`, as before.
+- Regression test: `ExecutorStopTest` (both tests, 400 rounds each).
+- Planted or real: real (found in review).

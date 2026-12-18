@@ -16,7 +16,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -54,7 +56,11 @@ public final class CommandExecutor implements AutoCloseable {
     private final Thread thread = Thread.ofPlatform().name("strata-executor").daemon(true).unstarted(this::run);
     private final AtomicLong sessionIds = new AtomicLong();
     private final CompletableFuture<Throwable> fatal = new CompletableFuture<>();
-    private volatile boolean accepting = true;
+    // Admission: submitters share the read lock, stopping takes the write lock, so once the
+    // executor stops accepting no item can enter the inbox (journal, step 2.3).
+    private final ReentrantReadWriteLock admission = new ReentrantReadWriteLock();
+    private boolean accepting = true; // guarded by admission
+    private final AtomicLong abandonedSubmissions = new AtomicLong();
 
     // Inboxes.
     private final ConcurrentLinkedQueue<Object> commandInbox = new ConcurrentLinkedQueue<>();
@@ -110,7 +116,14 @@ public final class CommandExecutor implements AutoCloseable {
         return new Session(sessionIds.incrementAndGet(), sink);
     }
 
-    /** Adds a command to the command inbox. Never blocks; any thread. */
+    /**
+     * Adds a command to the command inbox. Never waits for the executor; any thread.
+     *
+     * <p>A submit that returns normally is executed, unless the executor dies first: then it is
+     * counted in {@link #abandonedSubmissions()} before {@link #fatalError()} completes.
+     *
+     * @throws IllegalStateException if the executor is closed or has died
+     */
     public void submit(Session session, Command command) {
         Objects.requireNonNull(session, "session");
         Objects.requireNonNull(command, "command");
@@ -120,12 +133,23 @@ public final class CommandExecutor implements AutoCloseable {
     /**
      * Runs {@code task} on the executor thread, after every command submitted before it, and gives
      * back its result. The view is valid only during the task. A task that throws completes the
-     * future exceptionally; the executor carries on.
+     * future exceptionally; the executor carries on. The future always completes: if the executor
+     * dies or is closed before running the task, it completes with an {@link IllegalStateException}.
+     *
+     * @throws IllegalStateException if the executor is closed or has died
      */
     public <T> CompletableFuture<T> call(Function<StoreView, T> task) {
         Call<T> call = new Call<>(Objects.requireNonNull(task, "task"), new CompletableFuture<>());
         enqueue(call);
         return call.result;
+    }
+
+    /**
+     * The submits that were accepted but never executed because the executor died (or was closed
+     * before it started). Final once {@link #fatalError()} has completed or {@link #close()} returned.
+     */
+    public long abandonedSubmissions() {
+        return abandonedSubmissions.get();
     }
 
     /** Completes with the cause if the executor stopped because of a bug or a broken contract. */
@@ -139,10 +163,13 @@ public final class CommandExecutor implements AutoCloseable {
      */
     @Override
     public void close() {
-        if (accepting) {
-            accepting = false;
-            commandInbox.add(STOP);
+        if (stopAccepting(STOP)) {
             LockSupport.unpark(thread);
+        }
+        if (thread.getState() == Thread.State.NEW) {
+            // Never started: nothing will run what is queued.
+            settle(new IllegalStateException("the executor was closed before it started"));
+            return;
         }
         if (thread.isAlive()) {
             try {
@@ -157,19 +184,65 @@ public final class CommandExecutor implements AutoCloseable {
     }
 
     private void enqueue(Object item) {
-        if (!accepting) {
-            throw new IllegalStateException("the executor is stopped");
+        Lock shared = admission.readLock();
+        shared.lock();
+        try {
+            if (!accepting) {
+                throw new IllegalStateException("the executor is stopped");
+            }
+            commandInbox.add(item);
+        } finally {
+            shared.unlock();
         }
-        commandInbox.add(item);
         LockSupport.unpark(thread);
+    }
+
+    /**
+     * Stops admission; if it was still open, adds {@code last} (if any) as the inbox's final item.
+     * After this returns, no other item can enter the inbox.
+     */
+    private boolean stopAccepting(Object last) {
+        Lock exclusive = admission.writeLock();
+        exclusive.lock();
+        try {
+            if (!accepting) {
+                return false;
+            }
+            accepting = false;
+            if (last != null) {
+                commandInbox.add(last);
+            }
+            return true;
+        } finally {
+            exclusive.unlock();
+        }
+    }
+
+    /**
+     * Empties the inbox once admission is stopped and nothing will run it: calls fail with
+     * {@code cause} as the reason, submits are counted as abandoned. Returns the submits counted.
+     */
+    private long settle(Throwable cause) {
+        long lost = 0;
+        Object item;
+        while ((item = commandInbox.poll()) != null) {
+            if (item instanceof Call<?> c) {
+                c.result.completeExceptionally(new IllegalStateException("the executor stopped", cause));
+            } else if (item instanceof Submission) {
+                lost++;
+            }
+        }
+        abandonedSubmissions.addAndGet(lost);
+        return lost;
     }
 
     // ---- executor thread
 
     private void run() {
+        Object item = null;
         try {
             while (true) {
-                Object item = commandInbox.poll();
+                item = commandInbox.poll();
                 processControl();
                 if (item == null) {
                     LockSupport.park(this);
@@ -180,21 +253,24 @@ public final class CommandExecutor implements AutoCloseable {
                 } else {
                     ((Call<?>) item).runOn(view);
                 }
+                item = null;
             }
         } catch (Throwable t) {
-            die(t);
+            // The item in hand (taken from the inbox, not finished) is settled with the rest.
+            die(t, item);
         }
     }
 
-    private void die(Throwable cause) {
-        accepting = false;
-        fatal.complete(cause);
-        Object item;
-        while ((item = commandInbox.poll()) != null) {
-            if (item instanceof Call<?> c) {
-                c.result.completeExceptionally(new IllegalStateException("the executor stopped", cause));
-            }
+    private void die(Throwable cause, Object inHand) {
+        stopAccepting(null);
+        if (inHand != null && inHand != STOP) {
+            commandInbox.add(inHand); // admission is stopped: only settle() takes it from here
         }
+        long lost = settle(cause);
+        if (lost > 0) {
+            cause.addSuppressed(new IllegalStateException(lost + " submitted commands were not executed"));
+        }
+        fatal.complete(cause);
         try {
             onFatal.accept(cause);
         } catch (RuntimeException ignored) {
