@@ -39,11 +39,14 @@ public final class ImmediateCommitStage implements CommitStage {
     private void run() {
         long reported = 0;
         while (true) {
+            // Read the flag before the seq: close() comes after the last submit, so once the flag
+            // is seen, every submitted seq is visible too (journal, step 2.3).
+            boolean closingSeen = closing;
             long submitted = highestSubmitted.get();
             if (submitted > reported) {
                 listener.committedThrough(submitted);
                 reported = submitted;
-            } else if (closing) {
+            } else if (closingSeen) {
                 return;
             } else {
                 LockSupport.park(this);

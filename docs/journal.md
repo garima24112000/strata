@@ -367,3 +367,44 @@ Purpose: every bug and surprise, planted or real, with its reproduction, root ca
   `IllegalStateException`, as before.
 - Regression test: `ExecutorStopTest` (both tests, 400 rounds each).
 - Planted or real: real (found in review).
+
+### 2026-12-18 · Step 2.3 · Design error: the planned shutdown order stopped the executor before the commit stage
+- Symptom: the shutdown order planned for the server (before any server code existed) was: the
+  executor runs everything admitted and stops, then the commit stage is closed. Commit reports
+  made while the stage closes then reach no one: held replies are never released and the
+  pending-write credit of those writes never returns. Over sockets, with a 1 ms commit delay, 4,000
+  of 4,000 replies were lost. `CommandExecutor.close()` (step 2.2) had the same shape: it stopped
+  the executor and left closing the stage to the caller, after it.
+- How found: review of the step 2.3 plan; a design error caught before the server was built.
+- Minimal reproduction: `ShutdownOrderTest.closeReleasesEveryHeldReplyWhenCommitsAreDelayed`
+  (running stage with a 1 ms delay, 4,000 `SET`s, `close()`): before the fix, 3,890 of 4,000
+  replies were released when `close()` returned. `closeWithAPausedStageFailsTheHeldWritesAndReleasesTheirErrors`:
+  the error for the write the paused stage fails at close was never released.
+- Root cause: ADR-002, section 6 lists "the executor executes everything admitted" and "the commit
+  stage commits or fails everything submitted" as separate steps, and the plan read them as "stop
+  the executor, then close the stage". But the second step produces reports that only the
+  executor can apply.
+- Fix commit: the commit that adds this entry. `CommandExecutor.close()` now does the whole
+  sequence: stop admission; execute everything admitted; close the commit stage while the
+  executor keeps applying its reports; then check that the pending log and every reply gate are
+  empty, and only then stop. A caller cannot order these steps wrongly, because it does not do them.
+- Regression test: `ShutdownOrderTest`; planted bug Q13 restores the old order.
+- Planted or real: real (found in review; design error, caught before the server was built).
+
+### 2026-12-18 · Step 2.3 · ImmediateCommitStage could stop without reporting the last record
+- Symptom (by reading, not reproduced): the stage thread read the highest submitted seq, then the
+  `closing` flag. If a `submit` and then `close()` both happened between those two reads, the
+  thread saw the old seq and `closing = true`, and stopped without reporting the last record. That
+  breaks contract 5 (everything submitted is reported) exactly when shutdown relies on it: the
+  executor now applies the stage's final reports during `close()`, and a held reply would stay
+  held, so the executor's final check would stop the server.
+- How found: review of the shutdown order (previous entry), while checking which reports a closing
+  stage still makes.
+- Minimal reproduction: none observed. `ImmediateCommitStageTest.closeReportsARecordSubmittedJustBeforeIt`
+  (20,000 short-lived stages, submit then close) passed in 5 of 5 runs before the fix; the window
+  is two adjacent volatile reads. The test stays as a regression check, not as proof.
+- Root cause: the flag that says "no more submits" was read after the value it guards.
+- Fix commit: the commit that adds this entry. The thread reads `closing` first, then the seq:
+  `close()` is called after the last `submit`, so once `closing` is seen, every submit is visible.
+- Regression test: the test above.
+- Planted or real: real (found in review; not reproduced).

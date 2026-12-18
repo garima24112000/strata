@@ -101,12 +101,9 @@ final class Harness implements AutoCloseable {
         return view(StoreView::lastAssigned);
     }
 
+    /** Shuts down the executor, which closes the commit stage in the right order (ADR-002, section 6). */
     @Override
     public void close() {
-        try {
-            executor.close();
-        } finally {
-            commitStage.close();
-        }
+        executor.close();
     }
 }

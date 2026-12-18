@@ -14,6 +14,10 @@ import java.util.Objects;
 import java.util.PriorityQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
@@ -44,7 +48,8 @@ import java.util.function.Function;
 public final class CommandExecutor implements AutoCloseable {
     private static final long NONE = 0;
     private static final Duration CLOSE_LIMIT = Duration.ofSeconds(10);
-    private static final Object STOP = new Object();
+    /** The inbox's last item at shutdown: everything before it has been executed when it is taken. */
+    private static final Object DRAIN = new Object();
 
     // Error texts (ADR-003, section 2). F is filled in.
     static final String UNCERTAIN_WRITE = "UNCERTAIN persistence failed at seq %d; the outcome of this write is unknown";
@@ -61,6 +66,10 @@ public final class CommandExecutor implements AutoCloseable {
     private final ReentrantReadWriteLock admission = new ReentrantReadWriteLock();
     private boolean accepting = true; // guarded by admission
     private final AtomicLong abandonedSubmissions = new AtomicLong();
+    // Shutdown (ADR-002, section 6): see close().
+    private final AtomicBoolean closeStarted = new AtomicBoolean();
+    private final CompletableFuture<Void> drained = new CompletableFuture<>();
+    private volatile boolean stageClosed;
 
     // Inboxes.
     private final ConcurrentLinkedQueue<Object> commandInbox = new ConcurrentLinkedQueue<>();
@@ -76,6 +85,8 @@ public final class CommandExecutor implements AutoCloseable {
     private long lastAssigned;
     private long commitPoint;
     private long failurePoint = NONE;
+    /** Slots in every session's gate, held or not yet released. */
+    private long heldSlots;
     private final StoreView view = new View();
 
     private final CommitListener listener = new CommitListener() {
@@ -96,7 +107,7 @@ public final class CommandExecutor implements AutoCloseable {
     };
 
     /**
-     * @param stage where writes are committed; the caller closes it after this executor
+     * @param stage where writes are committed; the executor starts it and closes it (in {@link #close})
      * @param onFatal called once, on the executor thread, if the executor stops because of a bug or
      *     a broken commit-stage contract
      */
@@ -157,29 +168,78 @@ public final class CommandExecutor implements AutoCloseable {
         return fatal;
     }
 
-    /**
-     * Executes every command submitted before this call, then stops the executor thread. The
-     * commit stage is not closed here: its owner closes it afterwards (ADR-002, section 6).
-     */
+    /** {@link #close(Duration)} with a 10 s limit. */
     @Override
     public void close() {
-        if (stopAccepting(STOP)) {
-            LockSupport.unpark(thread);
+        close(CLOSE_LIMIT);
+    }
+
+    /**
+     * Shuts the executor and its commit stage down, in the only safe order (ADR-002, section 6):
+     * <ol>
+     *   <li>stop admission: a later {@code submit} or {@code call} throws;
+     *   <li>execute everything admitted before this call, while the executor keeps running;
+     *   <li>close the commit stage, which commits or fails everything submitted, while the executor
+     *       keeps applying its reports (so held replies are released and credits returned);
+     *   <li>check that the pending log and every reply gate are empty, and only then stop. If they
+     *       are not, the stage broke its contract: the executor stops as for any fatal error.
+     * </ol>
+     * The steps are not separate methods, so a caller cannot run them in the wrong order. A second
+     * call waits for the first to finish. If the executor has died, the stage is still closed.
+     *
+     * @throws IllegalStateException if the executor does not stop within {@code limit}
+     */
+    public void close(Duration limit) {
+        long deadline = System.nanoTime() + limit.toNanos();
+        if (!closeStarted.compareAndSet(false, true)) {
+            join(deadline, limit);
+            return;
         }
+        stopAccepting(DRAIN);
         if (thread.getState() == Thread.State.NEW) {
-            // Never started: nothing will run what is queued.
+            // Never started: nothing will run what is queued, and the stage was never started.
             settle(new IllegalStateException("the executor was closed before it started"));
             return;
         }
-        if (thread.isAlive()) {
-            try {
-                if (!thread.join(CLOSE_LIMIT)) {
-                    throw new IllegalStateException("executor did not stop within " + CLOSE_LIMIT);
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("interrupted while closing the executor", e);
+        LockSupport.unpark(thread);
+        // Step 2: everything admitted has executed (or the executor died).
+        awaitEither(drained, fatal, deadline, limit);
+        // Step 3: the executor is still running and applies whatever the stage reports now.
+        try {
+            stage.close();
+        } finally {
+            stageClosed = true;
+            LockSupport.unpark(thread);
+        }
+        // Step 4: the executor applies the last reports, checks, and stops.
+        join(deadline, limit);
+    }
+
+    private void join(long deadline, Duration limit) {
+        if (thread.getState() == Thread.State.NEW) {
+            return;
+        }
+        try {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0 || !thread.join(Duration.ofNanos(remaining))) {
+                throw new IllegalStateException("executor did not stop within " + limit);
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while closing the executor", e);
+        }
+    }
+
+    private static void awaitEither(CompletableFuture<?> a, CompletableFuture<?> b, long deadline, Duration limit) {
+        try {
+            CompletableFuture.anyOf(a, b).get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while closing the executor", e);
+        } catch (ExecutionException e) {
+            throw new IllegalStateException("unexpected failure while closing the executor", e);
+        } catch (TimeoutException e) {
+            throw new IllegalStateException("executor did not execute what was admitted within " + limit, e);
         }
     }
 
@@ -243,11 +303,17 @@ public final class CommandExecutor implements AutoCloseable {
         try {
             while (true) {
                 item = commandInbox.poll();
+                // Read before the control inbox: once the stage is closed, all its reports are there.
+                boolean stageDone = stageClosed;
                 processControl();
                 if (item == null) {
+                    if (stageDone) {
+                        checkStoppedCleanly();
+                        return;
+                    }
                     LockSupport.park(this);
-                } else if (item == STOP) {
-                    return;
+                } else if (item == DRAIN) {
+                    drained.complete(null); // keep running: the stage's last reports are still to come
                 } else if (item instanceof Submission s) {
                     execute(s.session(), s.command());
                 } else {
@@ -263,7 +329,7 @@ public final class CommandExecutor implements AutoCloseable {
 
     private void die(Throwable cause, Object inHand) {
         stopAccepting(null);
-        if (inHand != null && inHand != STOP) {
+        if (inHand != null && inHand != DRAIN) {
             commandInbox.add(inHand); // admission is stopped: only settle() takes it from here
         }
         long lost = settle(cause);
@@ -275,6 +341,17 @@ public final class CommandExecutor implements AutoCloseable {
             onFatal.accept(cause);
         } catch (RuntimeException ignored) {
             // The executor is stopping anyway; the handler's own failure changes nothing.
+        }
+    }
+
+    /** Shutdown, after the stage has closed: nothing may be pending or held (ADR-002, section 6). */
+    private void checkStoppedCleanly() {
+        if (!pendingLog.isEmpty()) {
+            throw new ContractViolation("the stage closed with writes " + pendingLog.peekFirst().seq() + " to "
+                    + pendingLog.peekLast().seq() + " neither committed nor failed");
+        }
+        if (heldSlots != 0) {
+            throw new IllegalStateException(heldSlots + " replies are still held after the stage closed");
         }
     }
 
@@ -338,6 +415,7 @@ public final class CommandExecutor implements AutoCloseable {
             case Command.Del d -> failurePoint != NONE ? rejected() : delete(d.keys());
         };
         session.gate.addLast(slot);
+        heldSlots++;
         releaseHead(session);
     }
 
@@ -449,6 +527,7 @@ public final class CommandExecutor implements AutoCloseable {
                 break;
             }
             session.gate.removeFirst();
+            heldSlots--;
             session.deliver(new Reply(result, head.seq(), head.position(), head.closeConnection()));
             released = true;
         }

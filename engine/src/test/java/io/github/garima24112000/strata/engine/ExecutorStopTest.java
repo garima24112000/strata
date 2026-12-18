@@ -56,8 +56,7 @@ class ExecutorStopTest {
             ConcurrentLinkedQueue<Session> sessions = new ConcurrentLinkedQueue<>();
             List<Future<Work>> workers = startWorkers(executor, released, sessions);
 
-            executor.close();
-            stage.close();
+            executor.close(); // also closes the stage
 
             long submits = 0;
             for (Future<Work> worker : workers) {
