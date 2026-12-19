@@ -3,12 +3,13 @@
 #
 #   scripts/bench-fairness.sh [--budgets "64 256 1024 none"] [--floods "1 8"] [--rounds 3]
 #                             [--seconds 10] [--interval-us 2000] [--layer event-loop|threads]
-#                             [--patch FILE]
+#                             [--patch FILE] [--flood-pause-ms N]
 #
 # For every round, budget and number of flooding clients: starts the server in its own JVM
 # (LoopFairnessBench server), then that many flooding clients and one paced client, each in its own
 # JVM, measuring over the same window of --seconds. A flooding client pipelines inline PINGs back to
-# back; the paced client sends one PING every --interval-us and waits for its reply. Configurations
+# back (with --flood-pause-ms, its reader stops for N ms after every 4 MiB, so replies pile up on the
+# server and are then written in bursts); the paced client sends one PING every --interval-us and waits for its reply. Configurations
 # are interleaved within a round, so slow drift of the machine's load spreads over all of them.
 #
 # Prints one tab-separated row per run:
@@ -28,6 +29,7 @@ seconds=10
 interval_us=2000
 layer=event-loop
 patch=""
+pause=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --budgets) budgets=$2; shift ;;
@@ -36,6 +38,7 @@ while [ "$#" -gt 0 ]; do
     --seconds) seconds=$2; shift ;;
     --interval-us) interval_us=$2; shift ;;
     --layer) layer=$2; shift ;;
+    --flood-pause-ms) pause=$2; shift ;;
     --patch) patch=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift ;;
     *) echo "bench-fairness: unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -69,7 +72,7 @@ main=io.github.garima24112000.strata.server.LoopFairnessBench
 port=16380
 
 
-echo "commit ${commit}${dirty}; patch ${patch:-none}; layer $layer; $(sysctl -n hw.ncpu 2>/dev/null || nproc) cores; $(uname -sr)" | tee "$out/info.txt"
+echo "commit ${commit}${dirty}; patch ${patch:-none}; flood pause ${pause} ms; layer $layer; $(sysctl -n hw.ncpu 2>/dev/null || nproc) cores; $(uname -sr)" | tee "$out/info.txt"
 printf 'round\tbudget\tfloods\tflood_replies_per_s\tpaced_count\tp50_us\tp99_us\tmax_us\tload_1min\n' | tee "$out/results.tsv"
 for round in $(seq 1 "$rounds"); do
   for f in $floods; do
@@ -85,7 +88,7 @@ for round in $(seq 1 "$rounds"); do
       start=$(( $(date +%s) * 1000 + 3000 ))
       client_pids=()
       for i in $(seq 1 "$f"); do
-        java -cp "$cp" "$main" flood "$port" "$start" "$seconds" >"$run/flood$i.out" 2>"$run/flood$i.err" &
+        java -cp "$cp" "$main" flood "$port" "$start" "$seconds" "$pause" >"$run/flood$i.out" 2>"$run/flood$i.err" &
         client_pids+=("$!")
       done
       java -cp "$cp" "$main" paced "$port" "$start" "$seconds" "$interval_us" >"$run/paced.out" 2>"$run/paced.err" &

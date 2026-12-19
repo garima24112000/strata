@@ -18,9 +18,11 @@ import java.util.concurrent.locks.LockSupport;
  * <ul>
  *   <li>{@code server PORT BUDGET [threads|event-loop]}: the production server's settings and commit
  *       stage, with the event loop's command budget ({@code none} for no budget). Prints "ready".
- *   <li>{@code flood PORT START_MILLIS SECONDS}: one connection; one thread writes inline
- *       {@code PING}s back to back, 10,000 per write, another reads the replies. Prints the replies
- *       read between START_MILLIS (epoch) and SECONDS later, per second.
+ *   <li>{@code flood PORT START_MILLIS SECONDS [PAUSE_MILLIS]}: one connection; one thread writes
+ *       inline {@code PING}s back to back, 10,000 per write, another reads the replies. Prints the
+ *       replies read between START_MILLIS (epoch) and SECONDS later, per second. With PAUSE_MILLIS,
+ *       the reader stops for that long after every 4 MiB, so replies pile up on the server and are
+ *       then written as fast as the client takes them.
  *   <li>{@code paced PORT START_MILLIS SECONDS INTERVAL_MICROS}: one connection; one inline
  *       {@code PING} at each multiple of the interval, waiting for its reply before the next (a PING
  *       whose time has passed is sent at once). Prints the count and the p50, p99 and largest time
@@ -39,7 +41,8 @@ public final class LoopFairnessBench {
     public static void main(String[] args) throws Exception {
         switch (args[0]) {
             case "server" -> server(Integer.parseInt(args[1]), args[2], args.length > 3 ? args[3] : "event-loop");
-            case "flood" -> flood(Integer.parseInt(args[1]), Long.parseLong(args[2]), Integer.parseInt(args[3]));
+            case "flood" -> flood(Integer.parseInt(args[1]), Long.parseLong(args[2]), Integer.parseInt(args[3]),
+                    args.length > 4 ? Integer.parseInt(args[4]) : 0);
             case "paced" -> paced(Integer.parseInt(args[1]), Long.parseLong(args[2]), Integer.parseInt(args[3]),
                     Integer.parseInt(args[4]));
             default -> throw new IllegalArgumentException("server, flood or paced: " + args[0]);
@@ -72,7 +75,7 @@ public final class LoopFairnessBench {
         }
     }
 
-    private static void flood(int port, long startMillis, int seconds) throws Exception {
+    private static void flood(int port, long startMillis, int seconds, int pauseMillis) throws Exception {
         Socket s = connect(port);
         byte[] chunk = new byte[PING.length * 10_000];
         for (int i = 0; i < 10_000; i++) {
@@ -93,12 +96,18 @@ public final class LoopFairnessBench {
         byte[] buf = new byte[1 << 16];
         long before = -1;
         long bytes = 0;
+        long sincePause = 0;
         while (true) {
             int n = in.read(buf);
             if (n < 0) {
                 throw new IOException("the server closed the connection");
             }
             bytes += n;
+            sincePause += n;
+            if (pauseMillis > 0 && sincePause >= 4 << 20) {
+                sincePause = 0;
+                Thread.sleep(pauseMillis);
+            }
             long now = System.currentTimeMillis();
             if (before < 0 && now >= startMillis) {
                 before = bytes;
