@@ -78,8 +78,13 @@ final class LoopWakeups {
 
     /** Runs {@code task} on the loop thread in its next turn. */
     void post(Runnable task) {
-        tasks.add(task);
+        enqueueTask(task);
         requestWakeup();
+    }
+
+    /** First half of {@link #post}. */
+    void enqueueTask(Runnable task) {
+        tasks.add(task);
     }
 
     /** First half of {@link #signal}: false if the connection is already queued (its producer wakes the loop). */
@@ -116,11 +121,22 @@ final class LoopWakeups {
             tasksOut.add(t);
         }
         Ready r;
-        while ((r = ready.poll()) != null) {
+        while ((r = pollReady()) != null) {
             r.queued().set(false); // before it is served: a signal during its service queues it again
             readyOut.add(r);
         }
-        interleaving.at("drained");
+    }
+
+    /**
+     * One poll of the ready queue. The test point comes with the poll that finds the queue empty, so
+     * a test can run a producer at the very moment after the drain's last look.
+     */
+    private Ready pollReady() {
+        Ready r = ready.poll();
+        if (r == null) {
+            interleaving.at("drained");
+        }
+        return r;
     }
 
     /**
