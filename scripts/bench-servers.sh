@@ -31,7 +31,8 @@
 # against the requests asked. A case that fails a check is marked ERROR in raw.tsv and is left out
 # of the medians; the summary lists it.
 # Each server's run is flagged BUSY when a process outside the benchmark used more than --busy-pct
-# of a core in a 1 s top sample just before the server starts or during its 500-client case (the
+# of a core in a 1 s top sample just before the server starts or during its 500-client case (or its
+# first case, without one) (the
 # same sampling as bench-fairness.sh; during the load, kernel_task is not counted, because it carries
 # the benchmark's own loopback traffic).
 #
@@ -300,6 +301,9 @@ printf 'round\tserver\tpoint\trss_kb\trss_after_gc_kb\theap_used_after_gc_kb\the
 printf 'round\tserver\tpauses\tlongest_ms\ttotal_ms\tfull_gcs\n' >"$out/gc.tsv"
 printf 'round\tserver\tother_before\tother_during\tflag\tload_1min\tswap\tidle_reached\n' >"$out/runs.tsv"
 
+# The CPU sample during the load is taken in the 500-client case, or the first case without one.
+sample_case=500
+case " $clients " in *" 500 "*) ;; *) sample_case=${clients%% *} ;; esac
 order_fwd=$servers
 order_rev=$(echo "$servers" | awk '{ for (i = NF; i > 0; i--) printf "%s%s", $i, (i > 1 ? " " : "") }')
 for round in $(seq 1 "$rounds"); do
@@ -348,12 +352,12 @@ for round in $(seq 1 "$rounds"); do
     during="?"
     flag="-"
     for c in $clients; do
-      if [ "$c" = 500 ]; then
+      if [ "$c" = "$sample_case" ]; then
         ( sample_cpu "$dir/top-during.txt" load >"$dir/top-during.busiest" ) &
         sampler=$!
       fi
       bench "$round" "$s" "c$c" "$c" 1 "$requests" "$dir" "?"
-      if [ "$c" = 500 ]; then
+      if [ "$c" = "$sample_case" ]; then
         wait "$sampler" 2>/dev/null || true
         during=$(cat "$dir/top-during.busiest" 2>/dev/null || true)
       fi

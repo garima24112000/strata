@@ -177,7 +177,7 @@ def main(out):
         print(f"- round {r['round']} {r['server']} {r['case']} {r['test']}: {r['status']}: {r['note']}")
     print()
     print("## Runs and the machine\n")
-    print("| Round | Server | Busiest other before | During the 500-client case | Flag | Load (1 min) | Swap used | Idle connections reached |")
+    print("| Round | Server | Busiest other before | During the load (500-client case) | Flag | Load (1 min) | Swap used | Idle connections reached |")
     print("|---|---|---|---|---|---|---|---|")
     for r in runs:
         print(f"| {r['round']} | {r['server']} | {r['other_before']} | {r['other_during']} | {r['flag']} | "
