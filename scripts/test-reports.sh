@@ -9,8 +9,10 @@
 #   scripts/test-reports.sh failed FILE...    per failed test: Class.method, "timeout" or "fail", first line
 #
 # Containers matter for "skipped": a @Disabled test class is reported as one skipped container, and
-# its tests never appear as tests. "timeout" means the failure text says a time limit was exceeded
-# (TryTimeLimit and PropertyLimitsHook say "time limit exceeded"; JUnit Jupiter says "timed out").
+# its tests never appear as tests. "timeout" means the failure text says the test's time limit was
+# exceeded: TryTimeLimit and PropertyLimitsHook say "time limit exceeded"; JUnit Jupiter's limit says
+# "<method>() timed out after <n> <unit>". A test's own bounded wait is a "fail": its socket read
+# ("Read timed out") or TestServer.await ("timed out waiting for: ...") is the test's own check.
 # Works with the bash 3.2 and BSD awk that ship with macOS.
 
 set -euo pipefail
@@ -88,7 +90,7 @@ case "$cmd" in
       }
       cur != "" { text = text "\n" $0; if (index($0, "]]>")) finish() }
       function finish() {
-        how = (text ~ /time limit exceeded|timed out/) ? "timeout" : "fail"
+        how = (text ~ /time limit exceeded|\) timed out after [0-9]/) ? "timeout" : "fail"
         sub(/\]\]>.*/, "", first)
         printf "%s\t%s\t%s\n", label[cur], how, substr(first, 1, 200)
         cur = ""

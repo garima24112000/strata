@@ -36,6 +36,12 @@ final class TestServer implements AutoCloseable {
     final List<Throwable> fatals = new CopyOnWriteArrayList<>();
     private final List<RespClient> clients = new ArrayList<>();
     private boolean expectFatal;
+    /**
+     * A wait of the full limit for every credit to come back already failed in this test. Then
+     * {@link #close} checks the credits at once instead of waiting the limit a second time, so the
+     * test's own message is not hidden behind its time limit (journal, step 3.3).
+     */
+    private boolean idleWaitFailed;
 
     TestServer() throws IOException {
         this(ServerConfig.defaults(), ControllableCommitStage.running());
@@ -109,9 +115,17 @@ final class TestServer implements AutoCloseable {
         return server.creditSnapshot().connections();
     }
 
-    private boolean awaitIdle() {
+    /**
+     * Waits up to the limit until every credit is back and no connection is registered. A test
+     * asserts on the result; a failed wait is remembered, so {@link #close} does not wait again.
+     */
+    boolean awaitIdle() {
         try {
-            return server.awaitIdle(LIMIT);
+            boolean idle = server.awaitIdle(LIMIT);
+            if (!idle) {
+                idleWaitFailed = true;
+            }
+            return idle;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AssertionError(e);
@@ -133,7 +147,10 @@ final class TestServer implements AutoCloseable {
                 if (stage.failedFrom() == 0) {
                     stage.resume(); // commit whatever is still held, so every reply can be released
                 }
-                assertTrue(awaitIdle(), "credits back and no connection registered before shutdown: "
+                // After a failed wait of the full limit, check at once: the same condition is not
+                // waited for twice (the check itself is unchanged).
+                boolean idle = idleWaitFailed ? server.creditSnapshot().idle() : awaitIdle();
+                assertTrue(idle, "credits back and no connection registered before shutdown: "
                         + server.creditSnapshot());
             }
         } finally {
