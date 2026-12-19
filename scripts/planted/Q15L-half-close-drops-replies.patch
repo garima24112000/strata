@@ -1,0 +1,13 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java b/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
+index b8ced55..f40ae44 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
+@@ -271,7 +271,7 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
+             return;
+         }
+         if (n < 0) {
+-            endOfInput();
++            close("the client closed the connection"); // PLANTED Q15L: replies of admitted commands dropped
+             return;
+         }
+         readThisTurn += n;

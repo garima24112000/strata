@@ -1,0 +1,13 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java b/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
+index b8ced55..71da621 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
+@@ -618,7 +618,7 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
+             return;
+         }
+         int ops = 0;
+-        if (state == State.READING && parked == null && keptInput == null) {
++        if (state == State.READING || state == State.INPUT_ENDED) { // PLANTED Q20: on while parked and after end of input
+             ops |= SelectionKey.OP_READ;
+         }
+         if (moreToWrite) {

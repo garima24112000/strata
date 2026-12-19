@@ -1,0 +1,16 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java b/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
+index b8ced55..0e5eedc 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
+@@ -313,6 +313,11 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
+             try {
+                 value = parser.next(in);
+             } catch (RespProtocolException e) {
++                try { // PLANTED Q10L: written at once, ahead of any held reply
++                    channel.write(ByteBuffer.wrap(("-ERR Protocol error: " + e.reason() + "\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)));
++                } catch (IOException io) {
++                    // the connection closes anyway
++                }
+                 state = State.LAST_COMMAND;
+                 startAdmission(new Command.Reject("ERR Protocol error: " + e.reason(), true), parser.offset() - consumed,
+                         e.reason());

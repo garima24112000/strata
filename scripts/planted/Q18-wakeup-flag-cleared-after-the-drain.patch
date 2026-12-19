@@ -1,0 +1,20 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/LoopWakeups.java b/server/src/main/java/io/github/garima24112000/strata/server/LoopWakeups.java
+index 4dacae1..d77a9c0 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/LoopWakeups.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/LoopWakeups.java
+@@ -114,7 +114,6 @@ final class LoopWakeups {
+     void await(long nanosToDeadline, List<Runnable> tasksOut, List<Ready> readyOut) throws IOException {
+         sleeper.select(selectMillis(nanosToDeadline));
+         interleaving.at("selected");
+-        wakeupPending.set(false); // before the drain: work recorded later wakes the next select
+         interleaving.at("cleared");
+         Runnable t;
+         while ((t = tasks.poll()) != null) {
+@@ -125,6 +124,7 @@ final class LoopWakeups {
+             r.queued().set(false); // before it is served: a signal during its service queues it again
+             readyOut.add(r);
+         }
++        wakeupPending.set(false); // PLANTED Q18: cleared after the drain
+     }
+ 
+     /**
