@@ -105,45 +105,75 @@ public final class ConnectionCredits {
         lock.lock();
         try {
             while (true) {
-                if (closed) {
+                long look = lookLocked(bytes, admit);
+                if (look == LOOK_ADMITTED) {
+                    return Admission.ADMITTED;
+                } else if (look == LOOK_CLOSED) {
                     return Admission.CLOSED;
-                }
-                boolean outputFits = output < outputLimit;
-                if (admit) {
-                    boolean countFits = commands < maxCommands;
-                    boolean bytesFit = commands == 0 || requestBytes + bytes <= maxRequestBytes;
-                    if (countFits && bytesFit && outputFits) {
-                        stoppedByOutputSince = -1;
-                        commands++;
-                        requestBytes += bytes;
-                        return Admission.ADMITTED;
-                    }
-                }
-                if (!outputFits) {
-                    long now = clock.getAsLong();
-                    if (stoppedByOutputSince < 0) {
-                        stoppedByOutputSince = now;
-                    }
-                    // The timer runs only while released reply bytes wait on the socket. Replies
-                    // held by the gate for a commit are not the client's doing (journal, step 2.4).
-                    long writing = writingSince;
-                    if (writing >= 0) {
-                        long since = Math.max(Math.max(stoppedByOutputSince, writing), lastOutputProgress);
-                        long left = since + stallNanos - now;
-                        if (left <= 0) {
-                            return Admission.STALLED;
-                        }
-                        changed.awaitNanos(left);
-                        continue;
-                    }
+                } else if (look == LOOK_STALLED) {
+                    return Admission.STALLED;
+                } else if (look == WAIT_UNTIMED) {
+                    changed.await();
                 } else {
-                    stoppedByOutputSince = -1;
+                    changed.awaitNanos(look);
                 }
-                changed.await();
             }
         } finally {
             lock.unlock();
         }
+    }
+
+    /** {@link #lookLocked}: the command was admitted. */
+    static final long LOOK_ADMITTED = -1;
+    /** {@link #lookLocked}: the connection is closed. */
+    static final long LOOK_CLOSED = -2;
+    /** {@link #lookLocked}: the stall rule fired. */
+    static final long LOOK_STALLED = -3;
+    /** {@link #lookLocked}: wait for a change; no stall timer runs. */
+    static final long WAIT_UNTIMED = Long.MAX_VALUE;
+
+    /**
+     * One look at the connection's credit, under the lock: admits the command if it fits (when
+     * {@code admit}), else keeps the stall rule's bookkeeping. Returns one of the {@code LOOK_}
+     * values, {@link #WAIT_UNTIMED}, or the nanoseconds left until the stall rule fires. Shared by
+     * the blocking {@link #acquire} and the event loop's non-blocking path, so both apply the same
+     * limits and the same stall rule (ADR-001, section 2).
+     */
+    private long lookLocked(long bytes, boolean admit) {
+        if (closed) {
+            return LOOK_CLOSED;
+        }
+        boolean outputFits = output < outputLimit;
+        if (admit) {
+            boolean countFits = commands < maxCommands;
+            boolean bytesFit = commands == 0 || requestBytes + bytes <= maxRequestBytes;
+            if (countFits && bytesFit && outputFits) {
+                stoppedByOutputSince = -1;
+                commands++;
+                requestBytes += bytes;
+                return LOOK_ADMITTED;
+            }
+        }
+        if (!outputFits) {
+            long now = clock.getAsLong();
+            if (stoppedByOutputSince < 0) {
+                stoppedByOutputSince = now;
+            }
+            // The timer runs only while released reply bytes wait on the socket. Replies
+            // held by the gate for a commit are not the client's doing (journal, step 2.4).
+            long writing = writingSince;
+            if (writing >= 0) {
+                long since = Math.max(Math.max(stoppedByOutputSince, writing), lastOutputProgress);
+                long left = since + stallNanos - now;
+                if (left <= 0) {
+                    return LOOK_STALLED;
+                }
+                return left;
+            }
+        } else {
+            stoppedByOutputSince = -1;
+        }
+        return WAIT_UNTIMED;
     }
 
     /**
