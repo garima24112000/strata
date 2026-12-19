@@ -3,7 +3,6 @@ package io.github.garima24112000.strata.server;
 import io.github.garima24112000.strata.engine.Command;
 import io.github.garima24112000.strata.engine.Reply;
 import io.github.garima24112000.strata.engine.Result;
-import io.github.garima24112000.strata.engine.Session;
 import io.github.garima24112000.strata.protocol.RespLimits;
 import io.github.garima24112000.strata.protocol.RespParser;
 import io.github.garima24112000.strata.protocol.RespProtocolException;
@@ -16,14 +15,13 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 
 /**
  * One client connection of the virtual-thread server (ADR-002): a reader thread that parses,
  * decodes and admits commands, and a writer thread that encodes and writes released replies.
  */
-final class Connection {
+final class ThreadConnection extends Connection {
     /** ADR-002, section 2: the connection's input buffer. */
     static final int INPUT_BUFFER = 16 * 1024;
     /** Small replies are gathered in this buffer and written together. */
@@ -33,14 +31,6 @@ final class Connection {
     /** Writes are cut into pieces of this size, so the stall timer sees progress during a large reply. */
     static final int WRITE_PIECE = 64 * 1024;
 
-    final long id;
-    final StrataServer server;
-    final ConnectionCredits credits;
-    final Session session;
-    /** Commands executed (for tests that wait for the executor to reach a point). */
-    final AtomicLong executed = new AtomicLong();
-    private final SocketChannel channel;
-    private final AtomicBoolean closed = new AtomicBoolean();
     /**
      * Set before the writer is unparked. The writer parks only while it is clear: blocking socket
      * writes and lock waits park the thread too and can consume the unpark permit, so the permit
@@ -48,34 +38,31 @@ final class Connection {
      */
     private final AtomicBoolean wakeRequested = new AtomicBoolean();
     private volatile Thread reader;
-    private volatile boolean inputEnded;
     private volatile Thread writer;
 
-    Connection(long id, SocketChannel channel, StrataServer server) {
-        this.id = id;
-        this.channel = channel;
-        this.server = server;
-        ServerConfig c = server.config;
-        this.credits = new ConnectionCredits(c.maxUnansweredCommands(), c.maxUnansweredRequestBytes(), c.outputSoftLimit(),
-                c.stallTime());
-        this.session = server.executor.openSession(this::wakeWriter);
+    ThreadConnection(long id, SocketChannel channel, StrataServer server) {
+        super(id, channel, server);
     }
 
+    /** The virtual-thread connection layer: blocking sockets, two threads per connection. */
+    static final ConnectionLayer LAYER = (id, channel, server) -> {
+        channel.configureBlocking(true);
+        return new ThreadConnection(id, channel, server);
+    };
+
+    @Override
     void start() {
         writer = Thread.ofVirtual().name("strata-writer-" + id).start(this::writeLoop);
         reader = Thread.ofVirtual().name("strata-reader-" + id).start(this::readLoop);
     }
 
-    /** Whether the reader saw end of input (tests). */
-    boolean inputEnded() {
-        return inputEnded;
+    @Override
+    boolean waitsForConnectionCredit() {
+        return credits.hasWaiter();
     }
 
-    boolean isClosed() {
-        return closed.get();
-    }
-
-    void wakeWriter() {
+    @Override
+    void wake() {
         wakeRequested.set(true);
         Thread w = writer;
         if (w != null) {
@@ -83,29 +70,9 @@ final class Connection {
         }
     }
 
-    /**
-     * Closes the socket and gives back the connection's place (ADR-002, section 6). Admitted
-     * commands still execute; the writer discards their replies and frees the connection's state
-     * when the last one is released. Once only; any thread.
-     */
-    void close(String reason) {
-        if (!closed.compareAndSet(false, true)) {
-            return;
-        }
-        server.log.info("connection " + id + " closed: " + reason);
-        try {
-            channel.close();
-        } catch (IOException e) {
-            server.log.warn("connection " + id + ": error while closing the socket: " + e.getMessage());
-        }
-        credits.close();
-        server.credits.wake(credits);
-        server.credits.releaseConnection();
-        wakeWriter();
-    }
-
     /** Shutdown (a): no more reading or admitting; the socket stays open for the replies. */
-    void stopReading() {
+    @Override
+    void stopAdmitting() {
         credits.close();
         server.credits.wake(credits);
         try {
@@ -115,7 +82,8 @@ final class Connection {
         }
     }
 
-    void joinReader(Duration limit) throws InterruptedException {
+    @Override
+    void awaitAdmissionStopped(Duration limit) throws InterruptedException {
         Thread r = reader;
         if (r != null && !limit.isNegative()) {
             r.join(limit);
@@ -129,7 +97,7 @@ final class Connection {
         RespParser parser = RespParser.forRequests(RespLimits.defaults());
         long consumed = 0;
         try {
-            while (!closed.get()) {
+            while (!isClosed()) {
                 RespValue value;
                 try {
                     value = parser.next(in);
@@ -176,19 +144,10 @@ final class Connection {
      */
     private void endOfInput() throws InterruptedException {
         inputEnded = true;
-        wakeWriter();
+        wake();
         if (credits.awaitEnd() == ConnectionCredits.Admission.STALLED) {
             stalled();
         }
-    }
-
-    private void stalled() {
-        ConnectionCredits.Snapshot s = credits.snapshot();
-        String reason = "stall rule: reading stopped by the output limit and no reply bytes accepted for "
-                + server.config.stallTime().toMillis() + " ms (counted output " + s.output() + " bytes, "
-                + s.commands() + " unanswered commands)";
-        server.log.warn("connection " + id + ": " + reason);
-        close(reason);
     }
 
     /**
@@ -275,7 +234,7 @@ final class Connection {
     private void write(Reply reply, ByteBuffer buffer, List<ConnectionTicket> buffered) {
         ConnectionTicket ticket = (ConnectionTicket) reply.ticket();
         server.observer.replied(id, ticket.command, reply);
-        if (closed.get()) {
+        if (isClosed()) {
             ticket.outputDone(); // discarded: the client is gone
             return;
         }
@@ -311,7 +270,7 @@ final class Connection {
         if (buffer.position() == 0) {
             return;
         }
-        if (closed.get()) {
+        if (isClosed()) {
             discard(buffer, buffered);
             return;
         }
@@ -364,7 +323,7 @@ final class Connection {
      */
     private boolean finished() {
         boolean shutdown = server.isExecutorStopped();
-        if (!closed.get() && !shutdown && !inputEnded) {
+        if (!isClosed() && !shutdown && !inputEnded) {
             return false;
         }
         // The executor delivers a reply before its ticket returns the command, so once the count
@@ -380,14 +339,10 @@ final class Connection {
             flush(buffer, buffered);
             return false;
         }
-        if (!closed.get()) {
+        if (!isClosed()) {
             close(inputEnded ? "the client ended its input and every reply was written" : "server shutdown");
         }
-        ConnectionCredits.Snapshot left = credits.snapshot();
-        if (left.commands() != 0 || left.requestBytes() != 0 || left.output() != 0) {
-            throw new CreditViolation("connection " + id + " ended holding credit: " + left);
-        }
-        server.deregister(this);
+        freed();
         return true;
     }
 }

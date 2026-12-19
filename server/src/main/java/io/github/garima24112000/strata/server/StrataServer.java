@@ -25,8 +25,9 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * The virtual-thread server (ADR-002): an acceptor platform thread, a reader and a writer virtual
- * thread per connection, one executor, shared {@link Credits}.
+ * The server (ADR-002): an acceptor platform thread, one executor, shared {@link Credits}, and a
+ * {@link ConnectionLayer} that reads and writes the connections (ADR-001). Nothing here depends on
+ * which connection layer runs.
  */
 public final class StrataServer implements AutoCloseable {
     private static final byte[] TOO_MANY = "-ERR max number of clients reached\r\n".getBytes(StandardCharsets.US_ASCII);
@@ -36,6 +37,7 @@ public final class StrataServer implements AutoCloseable {
     final Credits credits;
     final CommandExecutor executor;
     final ReplyObserver observer;
+    private final ConnectionLayer layer;
     private final Consumer<Throwable> onFatal;
     private final ServerSocketChannel listener;
     private final Acceptor acceptor;
@@ -53,6 +55,7 @@ public final class StrataServer implements AutoCloseable {
         this.log = log;
         this.onFatal = onFatal;
         this.observer = observer;
+        this.layer = ThreadConnection.LAYER;
         this.credits = new Credits(config.inboxSlots(), config.pendingWriteBytes(), config.maxConnections());
         this.executor = new CommandExecutor(stage, this::fatal);
         this.listener = ServerSocketChannel.open();
@@ -154,23 +157,23 @@ public final class StrataServer implements AutoCloseable {
             log.warn("refused a connection: " + config.maxConnections() + " connections are open");
             return;
         }
+        Connection c;
         try {
-            channel.configureBlocking(true);
             channel.setOption(StandardSocketOptions.TCP_NODELAY, true);
             if (config.socketSendBuffer() > 0) {
                 channel.setOption(StandardSocketOptions.SO_SNDBUF, config.socketSendBuffer());
             }
+            c = layer.open(connectionIds.incrementAndGet(), channel, this);
         } catch (IOException e) {
             closeQuietly(channel);
             credits.releaseConnection();
             credits.deregister();
             return;
         }
-        Connection c = new Connection(connectionIds.incrementAndGet(), channel, this);
         connections.put(c.id, c);
         c.start();
         if (shuttingDown) {
-            c.stopReading();
+            c.stopAdmitting();
         }
     }
 
@@ -209,10 +212,10 @@ public final class StrataServer implements AutoCloseable {
             joinQuietly(acceptorRunner, remaining(deadline));
             credits.close();
             for (Connection c : connections.values()) {
-                c.stopReading();
+                c.stopAdmitting();
             }
             for (Connection c : connections.values()) {
-                c.joinReader(remaining(deadline));
+                c.awaitAdmissionStopped(remaining(deadline));
             }
             // (b) to (d)
             try {
@@ -223,7 +226,7 @@ public final class StrataServer implements AutoCloseable {
             executorStopped = true;
             // (e)
             for (Connection c : connections.values()) {
-                c.wakeWriter();
+                c.wake();
             }
             if (!credits.awaitIdle(remaining(deadline))) {
                 for (Connection c : connections.values()) {
@@ -233,6 +236,7 @@ public final class StrataServer implements AutoCloseable {
                     log.warn("shutdown: connections still registered after the timeout: " + credits.snapshot());
                 }
             }
+            layer.stop(Duration.ofSeconds(2));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
@@ -265,7 +269,12 @@ public final class StrataServer implements AutoCloseable {
                 }
                 executorStopped = true;
                 for (Connection c : connections.values()) {
-                    c.wakeWriter();
+                    c.wake();
+                }
+                try {
+                    layer.stop(Duration.ofSeconds(2));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                 }
                 terminated.complete(null);
             }

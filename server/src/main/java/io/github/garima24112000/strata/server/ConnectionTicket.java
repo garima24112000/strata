@@ -85,6 +85,6 @@ final class ConnectionTicket implements Ticket {
         settled();
         released();
         outputDone();
-        connection.wakeWriter();
+        connection.wake();
     }
 }
