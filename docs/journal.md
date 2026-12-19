@@ -675,3 +675,21 @@ was checked with `git apply --check`): Q9 and Q16 (into `ConnectionCredits.lookL
 Q15 (into `ThreadConnection`). Each was rebuilt in step 3.1 with the same change, so the bug it
 plants means the same thing; the run that checks them is in the step report and the results log.
 They still apply to the threads server only; their event-loop versions come in step 3.2.
+
+### 2026-12-18 · Step 3.1 · A new test raced with the server's fatal callback
+- Symptom: `scripts/ci.sh --publish` on c63c980 failed
+  `LayerBugTest.aBugInTheConnectionLayerStopsTheServerAndShutdownReturns` against the event loop:
+  "the server stopped, and said why: [] ==> expected: <1> but was: <0>". It had passed in every
+  earlier run.
+- How found: the final CI run of step 3.1 (posted as local-ci=failure).
+- Minimal reproduction: 15 local runs of `LayerBugTest` and `EventLoopDeathTest` on both test
+  tasks: 3 of 15 had a failure.
+- Root cause: the tests, not the server. `StrataServer.fatal` completes `terminated()` once the
+  server has stopped and calls the `onFatal` callback afterwards (in production the callback is
+  `System.exit(1)`, which must come last). The tests read the list the callback fills as soon as
+  `terminated()` completed, so they sometimes found it still empty. `EventLoopDeathTest` made the
+  same assumption.
+- Fix commit: the commit that adds this entry. Both tests wait, without sleeping and within the
+  test limit, until the callback has reported the error, then check what it reported.
+- Regression test: the two tests; repeated runs in the step report.
+- Planted or real: real (a test bug).

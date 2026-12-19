@@ -44,6 +44,8 @@ class EventLoopDeathTest {
             t.server.terminated().get(TestServer.LIMIT.toMillis(), TimeUnit.MILLISECONDS);
             long took = System.nanoTime() - start;
             assertTrue(took < 2_000_000_000L, "nothing waited for the dead loop (took " + took / 1_000_000 + " ms)");
+            // The fatal callback comes after terminated() completes (in production it exits the JVM).
+            TestServer.await("the fatal error reported", () -> !t.fatals.isEmpty());
             assertTrue(t.fatals.size() == 1 && t.fatals.get(0) instanceof LayerBugTest.Planted, t.fatals.toString());
             assertTrue(other.atEnd() && c.atEnd(), "the loop closed its connections as it died");
         }

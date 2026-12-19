@@ -32,6 +32,8 @@ class LayerBugTest {
             RespClient c = t.client();
             c.send("PING");
             t.server.terminated().get(TestServer.LIMIT.toMillis(), TimeUnit.MILLISECONDS);
+            // The fatal callback comes after terminated() completes (in production it exits the JVM).
+            TestServer.await("the fatal error reported", () -> !t.fatals.isEmpty());
             assertEquals(1, t.fatals.size(), "the server stopped, and said why: " + t.fatals);
             assertTrue(t.fatals.get(0) instanceof Planted, t.fatals.toString());
             long start = System.nanoTime();
