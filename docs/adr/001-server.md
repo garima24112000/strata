@@ -158,17 +158,47 @@ deadline: none means `select()` with no timeout; zero or less means `selectNow()
 is rounded **up** to whole milliseconds, so it is never 0, which `select(long)` takes as "wait
 forever".
 
-**Per-turn budget (fairness).** In one turn a connection gets at most one read of 16 KiB (so at
-most the commands in those bytes, and never more than the 1,024 unanswered-command limit) and at
-most 64 KiB written. Unfinished work waits for the next turn, after every other ready connection
-has been served. A 64 MiB reply therefore takes about 1,024 turns, and every other ready
-connection is served between them; a client pipelining a million commands is read 16 KiB per turn.
+**Per-turn budget (fairness).** In one turn a connection gets at most one read of 16 KiB, at most
+`loopCommandsPerTurn` commands admitted (`ServerConfig`; the value is chosen from measurements,
+below), and at most 64 KiB written. Unfinished work waits for the next turn, after every other
+ready connection has been served. A 64 MiB reply therefore takes about 1,024 turns, and every other
+ready connection is served between them.
+
+Bytes alone are the wrong unit for reading: what a turn costs depends on the number of commands
+(decode, ticket, credits, submit for each), and 16 KiB holds about 2,700 inline `PING`s. The
+unanswered-command limit does not bound a turn either, because the executor releases replies,
+and so returns command credit, while the loop is still admitting. Review measured turns of 4 to
+7 ms from one client pipelining `PING`s.
+
+The command budget counts every command admitted in the turn, a command resumed from parked
+included. When it is used up and input is left:
+
+1. The rest of the input is kept: copied once from the shared input buffer into an array of the
+   connection's own (as for a parked command); later turns parse that array in place, moving its
+   position, so the same bytes are never copied again.
+2. `OP_READ` stays off (kept input switches it off, as for a parked command).
+3. The connection goes on the loop's leftover list, which only the loop thread touches. The next
+   turn's select does not sleep (`selectNow`); that turn serves the selected connections, then the
+   signalled ones, then the leftover list, so every other ready connection goes first.
+
+Invariants and failure cases:
+
+- **Order:** nothing new is read while kept input remains, and only the kept input's own parse
+  removes bytes from it; commands are admitted in the order they were sent.
+- **No lost work:** a connection with kept input either has a parked command (it waits for a
+  signal, section 4) or is on the leftover list; the list is the loop's own, so no other thread
+  and no wake-up is involved.
+- **No spin:** the leftover list is non-empty only while some connection has kept input and no
+  parked command; each turn admits up to the budget from it. When the kept input is used up,
+  `OP_READ` is switched back on and the loop sleeps in `select` as before.
+- **Closed or shut down while on the list:** closing drops the kept input and admission stop
+  drops it too; the leftover service then finds nothing to do.
 
 **States of one connection.** `OP_WRITE` follows the rule above in every open state.
 
 | State | OP_READ | Entered when | Left when |
 |---|---|---|---|
-| READING | on | registered; or a parked command admitted and its kept bytes parsed | a command parks; end of input; `QUIT` or protocol error admitted; read error; shutdown |
+| READING | on | registered; or a parked command admitted and its kept bytes parsed; or kept bytes left by the command budget parsed | a command parks; the turn's command budget used up with input left (`OP_READ` off, on the leftover list); end of input; `QUIT` or protocol error admitted; read error; shutdown |
 | PARKED(stage) | off | a credit at that stage is missing | signalled and admitted (back to READING, or PARKED at a later stage) |
 | LAST_ADMITTED | off | the `QUIT` or protocol-error command admitted (the protocol error may first wait for an inbox slot in PARKED) | its reply is written: CLOSED |
 | INPUT_ENDED | off | `read` returned -1; a partial command is dropped, never counted | every reply written, or the stall rule: CLOSED |
