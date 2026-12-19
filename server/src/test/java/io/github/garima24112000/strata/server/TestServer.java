@@ -46,11 +46,17 @@ final class TestServer implements AutoCloseable {
     }
 
     TestServer(ServerConfig config, ControllableCommitStage stage, ReplyObserver observer) throws IOException {
+        this(config, stage, observer, LAYER);
+    }
+
+    /** With a connection layer chosen by the test, whatever the test task asked for. */
+    TestServer(ServerConfig config, ControllableCommitStage stage, ReplyObserver observer, ServerConfig.Layer layer)
+            throws IOException {
         this.stage = stage;
-        this.server = StrataServer.start(config.withPort(0).withConnectionLayer(LAYER), (CommitStage) stage, log, fatals::add,
+        this.server = StrataServer.start(config.withPort(0).withConnectionLayer(layer), (CommitStage) stage, log, fatals::add,
                 observer);
-        assertEquals(LAYER == ServerConfig.Layer.EVENT_LOOP, server.layer() instanceof EventLoop,
-                "the test server runs the connection layer the test task asked for: " + LAYER);
+        assertEquals(layer == ServerConfig.Layer.EVENT_LOOP, server.layer() instanceof EventLoop,
+                "the test server runs the connection layer asked for: " + layer);
     }
 
     RespClient client() throws IOException {
