@@ -5,7 +5,7 @@ what bounds every queue and buffer between them.
 
 - Status: Accepted (2026-12-18)
 - Date: 2026-12-17
-- Step: 2.1 (design only; built in steps 2.2 to 2.4, extended in Sections 3, 6, 8 and 9); 3.4 (known limit of the reply overhead, section 4)
+- Step: 2.1 (design only; built in steps 2.2 to 2.4, extended in Sections 3, 6, 8 and 9); 3.4 (known limit of the reply overhead, section 4); 4.1 (amended by [ADR-009](009-expiry-counters-mset.md), section 13: timed park, streamed arrays, write credit)
 
 ## Context
 
@@ -119,9 +119,12 @@ Rules that follow from the table:
   with it only through its two inboxes, and it communicates with them only through non-blocking
   hand-offs (commit-stage `submit`, outbound queues, wake-ups).
 - The executor waits only for its inboxes to be non-empty. Everything it calls returns without
-  waiting.
-- The executor's **control inbox** (commit progress, commit failure, read results in Section 9,
-  timers in Section 4) is served before its **command inbox**, so a flood of commands cannot delay
+  waiting. When keys with an expiry exist, its park has a time limit so that it can run active
+  expiry (ADR-009, section 4); there are no timer events and no timer thread. The timed park keeps
+  the wake-request loop below: it ends when the flag is set or the deadline passes, never on the
+  permit alone.
+- The executor's **control inbox** (commit progress, commit failure, read results in Section 9) is
+  served before its **command inbox**, so a flood of commands cannot delay
   the releases that free credit. Commit progress is coalesced: the inbox keeps only the highest
   seq reported, so it cannot grow without bound.
 - An uncaught exception on the executor or the commit stage is a bug. The server stops (closes
@@ -153,7 +156,9 @@ Shared by both servers (the names are sketches; the code fixes them in steps 2.2
    every slot at the head of a gate whose dependency is satisfied, in order, into the connection's
    outbound queue, and wakes the connection layer.
 7. **Reply** (connection layer): `ReplyCodec` turns each `Result` into a `RespValue`, `RespEncoder`
-   writes it into the output buffer, and the bytes go to the socket. When a reply's bytes are
+   writes it into the output buffer, and the bytes go to the socket. A large bulk string is written
+   from its own array, and an array reply is streamed element by element (ADR-009, section 7a): no
+   buffer is ever sized by a whole reply, and reply lengths are `long`. When a reply's bytes are
    written, its output credit is returned (its command and request-byte credit already returned
    when the gate released it; section 4).
 
@@ -240,7 +245,7 @@ executor thread), and the connection layer returns the matching credit:
 | Ticket call | When | Credit returned |
 |---|---|---|
 | `taken()` | the executor takes the command from its inbox | 1 inbox slot (global) |
-| `executed(result, stagedBytes)` | the command executed and its reply's slot was filled, held or not | none; output bytes are **counted** now (payload + 64, per connection). Pending-write credit is returned except `stagedBytes` (all of it for a read, `PING`, a write that changed nothing, a rejection in read-only mode, an error) |
+| `executed(result, stagedBytes)` | the command executed and its reply's slot was filled, held or not | none; output bytes are **counted** now (payload + 64, per connection; an array's payload is its encoded length, as a `long`: ADR-009, section 7a). Pending-write credit is returned except `stagedBytes` (all of it for a read, `PING`, a write that changed nothing, a rejection in read-only mode, an error) |
 | `settled()` | a write with a seq committed, or a failure discarded it | the remaining `stagedBytes` of pending-write credit (global) |
 | `released()` | the reply gate released the reply (not when it is written) | 1 command and its request bytes (per connection) |
 | (writer) | the reply's bytes were accepted by the socket, or discarded because the connection is closed | the output bytes counted at `executed` (per connection); the writer returns exactly the amount counted |
@@ -289,6 +294,10 @@ holds for `SET` and `DEL` (the staged size counts key and value bytes, which are
 request). A command whose staged size can exceed its request bytes (one that expands its input, such
 as an increment that stores a longer number) must take its staged size as credit at execution
 instead; until then the ticket keeps the smaller of the two and never returns more than it took.
+**Amended by ADR-009 (section 6):** instead of taking more at execution, which would make the
+executor wait, the codec takes as write credit the larger of the request bytes and the most the
+command can stage (for example key + 20 digits + 8 bytes of expiry for a counter), so the staged size
+never exceeds what was taken and the surplus is returned at `executed` as before.
 
 **Locks.** Per-connection credits and global credits have separate locks, so one connection's
 traffic does not contend with every other connection's. No thread ever holds two credit locks at
@@ -314,7 +323,7 @@ the head of the queue always fits once enough earlier writes commit.
 
 **Why the control inbox needs no limit:** commit progress is coalesced into one value; failure
 happens once; read results (Section 9) are bounded by the reads executed, which the per-connection
-limits bound; timers are bounded by the timer set.
+limits bound. There are no timer events: active expiry uses a timed park (ADR-009, section 4).
 
 **Size of a reply:** a reply holds references to values already in memory, so holding it costs
 little until the key is overwritten, after which the reply keeps the old value alive. The output

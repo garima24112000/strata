@@ -967,3 +967,27 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Regression test: `MainTest.theDefaultServerIsTheEventLoop`; `TestServer.taskLayer()` refuses a
   missing or unknown layer.
 - Planted or real: real (a hazard removed before it happened).
+
+### 2026-12-19 · Step 4.1 · Two design faults in the proposed expiry rules, found in review before any code
+- Symptom: (1) The proposed active-expiry pace (one slice of 32 every 100 commands) removes at most
+  32 keys per 100 commands while those commands can create 100 expiring keys, so expired keys would
+  accumulate without bound under steady load on a busy executor. (2) The proposal let followers,
+  flush and compaction remove expired entries by their own clock, but `Expire(key, at)` (from
+  `EXPIRE`/`PERSIST`) carries no value and needs the entry to exist when it is applied.
+- How found: owner's review of ADR-009 (Proposed); fault 1 with a simulation, fault 2 with a timeline.
+- Minimal reproduction: (1) unique keys, V = 100,000 live, 10 million commands, a slice every 100
+  commands: 7.0 million keys held and growing (results log, 2026-12-19). (2) k has `at` = 1005;
+  `PERSIST k` executes at 1000 and is logged; a follower whose clock reads 1010 removes k before the
+  record arrives, then cannot apply it; or a flush writes k as a tombstone at 1010 and a crash
+  replays the `PERSIST` onto nothing. Either way k is lost, though its client was told it is
+  permanent.
+- Root cause: (1) the pace was chosen from Redis's defaults without checking that removal can match
+  the worst-case creation rate: with one slice every N commands, expired keys level off at
+  V · N / (32 − N) only for N < 32. (2) "Expired" was taken to mean "removable", but removability
+  depends on which log records may still be applied, not on any clock.
+- Fix commit: ADR-009 amended and accepted in step 4.1 (slice every 8 commands with a gate; the
+  removal rule of section 3a with a time in every record); code in step 4.1.
+- Regression test: `ActiveExpiryTest.expiredKeysHeldLevelOffUnderSteadyCreation` (planted E20);
+  `ActiveExpiryTest.anExpiredEntryOlderThanAPendingRecordIsKept` (planted E22); Sections 6, 8, 11
+  and 16 tests listed in ADR-009, section 3a.
+- Planted or real: real (design), caught before implementation.

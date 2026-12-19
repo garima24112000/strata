@@ -6,7 +6,7 @@ leave, and what happens when a write cannot be persisted.
 - Status: Accepted (2026-12-18)
 - Date: 2026-12-17
 - Step: 2.1 (design only; built in steps 2.2 to 2.4; the WAL joins in Section 6, cache-miss reads
-  in Section 9)
+  in Section 9); 4.1 (amended by [ADR-009](009-expiry-counters-mset.md), section 13: time and expiry)
 - Issues: B1 (ordered execution, gated replies, pending overlay), B2 (persistence failure)
 
 ## Context
@@ -97,25 +97,28 @@ them; other threads learn about them only through replies and events.
 
 | Term | Definition | Changed when |
 |---|---|---|
-| **seq** | A 64-bit number given to each command that changes data, at execution, equal to the previous one plus 1. Section 6 continues from the last recovered seq. A command that changes nothing gets none. | Each data-changing write is executed. |
+| **seq** | A 64-bit number given to each command that changes data, at execution, equal to the previous one plus 1. Section 6 continues from the last recovered seq. A command that changes nothing gets none. "Changes data" means visible data: removing an expired entry changes none and gets no seq (ADR-009, section 3). | Each data-changing write is executed. |
+| **time** (T) | The executor's time when a command executes: one floored clock reading per command (ADR-009, section 1). Never decreases in execution order; fixed at execution, like the position. | Each command is executed. |
+| **expiry** (`at`) | An absolute time in epoch milliseconds stored with a value, or none. A value with expiry `at` is live at time t when t ≤ `at`, and expired when t > `at`. | A write sets or clears it. |
 | **last assigned** (L) | The highest seq given so far. | With each seq. |
 | **position** | Where a command sits in the history (ADR-005). A write's position is its seq. Any other command's position is L at the moment it executed. | Fixed at execution. |
 | **commit point** (C) | The highest seq such that every write with seq ≤ C has been reported committed by the commit stage, and the executor has moved those writes into committed state. Never decreases. | The executor processes a "committed through" report. |
 | **failure point** (F) | The first seq that failed; unset until a failure. Once set it never changes, and C = F − 1 forever. | The executor processes a "failed from" report. |
 | **committed state** | The data that results from applying every write with seq ≤ C, in seq order. Section 2: a hash map; Section 6 on: memtables, then SSTables. Memtables never hold anything else. | C advances. |
-| **pending log** | The writes with C < seq ≤ L, in seq order; each entry holds its seq, its effects (key → new value or tombstone) and its size. | A write executes (append); C advances (remove from the head); failure (cleared). |
+| **pending log** | The writes with C < seq ≤ L, in seq order; each entry holds its seq, its command's time, its effects (`Put` of a value with its expiry, `Delete`, or `Expire` of an existing entry; ADR-009, section 7) and its size. Record times never decrease along the log (ADR-009, E-4). | A write executes (append); C advances (remove from the head); failure (cleared). |
 | **pending overlay** | An index over the pending log: for each key that a pending write touches, the latest pending entry for it (seq and value or tombstone). | Same as the pending log. |
-| **dependency** (d) | The seq that must be committed before a command's reply may leave as a success: for a write, its own seq; for anything else, the highest seq among the overlay entries it read, or none (0). | Fixed at execution. |
+| **dependency** (d) | The seq that must be committed before a command's reply may leave as a success: for a write, its own seq; for anything else, the highest seq among the overlay entries it read, **including entries it found expired** (ADR-009, section 2), or none (0). | Fixed at execution. |
 | **reply slot** | One per admitted command: its result (or "not yet filled", for Section 9's cache-miss reads), its dependency, and its kind (write, read, other). | Created and filled at execution. |
 | **reply gate** | Per connection: its slots in command order. The head slot is released when it is filled and either d ≤ C (its result is sent) or F is set and d ≥ F (an error is sent). Release stops at the first slot that cannot go. | A slot is filled; C advances; F is set. |
 | **read-only mode** | Set together with F. Write-class commands are rejected without a seq. | F is set. |
 
 "State at position p" means committed state plus the pending writes with seq ≤ p, in seq order.
+"State at (p, t)" is that state with every value expired at time t removed (ADR-009, section 1).
 After a failure at F, every write with seq ≥ F is removed from the history, so the state at any
 position p ≥ F is the state at F − 1 (but see section 7 for what a restart may bring back).
 
-Every command executes against committed state plus the overlay, which is exactly the state at
-position L. So **every result equals the state at its command's position**.
+Every command executes against committed state plus the overlay at its time T, which is exactly the
+state at (L, T). So **every result equals the state at its command's position and time**.
 
 ### 1a. Keys and values
 
@@ -154,6 +157,7 @@ and every later key index use `Key`.
 | `DEL k` where `k` is absent only because of a pending delete at seq t | no | t | `:0` | `-UNCERTAIN` |
 | A command that touches no data (`PING`, `ECHO`, `QUIT`, unknown command, wrong arity) | no | none | `+PONG`, the echo, `+OK`, `-ERR ...` | — |
 | Any write-class command in read-only mode | no | none | — | `-READONLY` (rejected; never executed) |
+| A write-class command that changes nothing: `SET NX` on a live key, `SET XX` on an absent one, `EXPIRE`/`PEXPIRE`/`PERSIST` of an absent key, `PERSIST` of a key without expiry, a counter that fails (ADR-009, section 2c) | no | the highest seq among the overlay entries it consulted, or none | nil, `:0` or the error | `-UNCERTAIN` |
 
 Why a no-op write may skip the seq: its result equals the state at its position (as for any
 read), and it changed nothing, so there is nothing to persist and nothing that can fail. Its
@@ -185,7 +189,9 @@ Seq 11 `SET k v2`, seq 12 `SET k v3`, seq 13 `DEL k` all pending, C = 10, commit
 | Or: failed from 12 (after 11 committed) | empty | empty | k = v2 | v2, none |
 
 The rule when C advances to S: while the head of the pending log has seq ≤ S, remove it, apply
-each of its effects to committed state, and remove a key from the overlay only if the overlay's
+each of its effects to committed state (an `Expire` effect needs the key's committed entry to exist,
+which ADR-009's removal rule guarantees; its absence is a bug that stops the server), and remove a
+key from the overlay only if the overlay's
 entry for that key has this same seq (a later pending write to the key keeps it there). Then
 return the entry's pending-write credit (ADR-002). A multi-key entry is applied as one step, so no
 reader ever sees half of it (the executor is the only reader in Section 2; Section 9's pinned
@@ -358,8 +364,8 @@ public interface CommitListener {
     void failedFrom(long seq, Throwable cause);
 }
 
-/** seq, the write's effects (engine types, no RESP), and its size in bytes. */
-public record CommitRecord(long seq, List<Effect> effects, long bytes) { }
+/** seq, its command's executor time (ADR-009), the write's effects (engine types, no RESP), and its size in bytes. */
+public record CommitRecord(long seq, long time, List<Effect> effects, long bytes) { }
 ```
 
 The contract every implementation must meet, checked by one shared contract test
@@ -434,7 +440,7 @@ the `server` runtime classpath.
 | # | Invariant | Checked by (proposed names) |
 |---|---|---|
 | 1 | Seqs are given only to commands that change data, at execution, each the previous plus 1; they reach the commit stage in that order with no gap. | `SeqTest`; `OrderingProperties.modelAgrees` |
-| 2 | Committed state equals the result of applying every write with seq ≤ C in seq order. | `OrderingProperties` (the executor's `checkInvariants()` after each step, compared with the model) |
+| 2 | Committed state equals the result of applying every write with seq ≤ C in seq order, compared on the visible state at the executor's time (expiry cleanup removes expired entries without a seq; ADR-009). | `OrderingProperties` (the executor's `checkInvariants()` after each step, compared with the model) |
 | 3 | The pending log holds exactly the writes with C < seq ≤ L, in seq order; the overlay maps each key to its latest pending entry; both are empty after a failure. | `OrderingProperties` (`checkInvariants()`); `CommitOrderTest` |
 | 4 | Every result equals the state at its command's position, and its dependency is the highest overlay seq it read, or none. | `OrderingProperties.modelAgrees`; `VisibilityTest` |
 | 5 | No reply leaves as a success while its dependency is above C. | `ReplyGateTest.setReplyWaitsForCommit`; `VisibilityTest.otherSessionsGetWaitsForCommit`; property |

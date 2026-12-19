@@ -4,10 +4,29 @@ Purpose: how time enters the engine, how expiry interacts with commit gating (AD
 keys are removed without stalling the executor, the exact command semantics of Section 4, and how
 `MSET` stays one logical write.
 
-- Status: Proposed
+- Status: Accepted (2026-12-19, approved by the owner with changes)
 - Date: 2026-12-19
-- Step: 4.1 (design only; built in steps 4.1 to 4.3, section 9)
+- Step: 4.1 (design; built in steps 4.1 to 4.3, section 9)
 - Issues: none new. Builds on B1 and B2 (ADR-003).
+
+**Changes made at acceptance** (owner, 2026-12-19). The proposal was accepted with four changes,
+written into the sections they affect:
+
+1. **Active expiry must keep up with creation** (section 4). One slice every 100 commands removes at
+   most 32 keys while 100 commands can create 100 expiring keys, so memory grew without bound under
+   steady load. The interval is now 8 commands, chosen from the arithmetic and measurements in
+   section 4, with a gate so that slices cost almost nothing when nothing is expiring.
+2. **Large multi-key replies are streamed** (section 7a, built in step 4.2). Arrays are encoded
+   element by element on both connection layers, lengths are `long`, and no buffer is sized by the
+   whole reply.
+3. **When an expired entry may really be removed** (section 3a). The proposal let followers, flush
+   and compaction drop expired entries on their own, which loses data because `Expire(key, at)`
+   carries no value and needs the entry to exist. One rule replaces it, and every log record now
+   carries its command's time (question Q10 is required, not optional; `CommitRecord` gets it in
+   step 4.1).
+4. **The manual test** (section 14). `clock real` prints how long time will stand still, and the
+   server is restarted wherever an earlier step would otherwise stop a later one from testing what
+   it says.
 
 ## Context
 
@@ -38,7 +57,7 @@ during this step, by sending the commands with `redis-cli` and a raw-socket clie
 
 ## Options and decisions
 
-Each subsection gives the options, then the choice (Proposed) and why.
+Each subsection gives the options, then the choice and why.
 
 ### 1. The clock
 
@@ -83,13 +102,21 @@ large backlog; section 4 bounds the work per turn so this cannot stall clients. 
 logged when the wall-clock advance between two readings exceeds the monotonic advance by more than
 1 s.
 
-**Across a restart** (Section 6) the floor is lost. If the clock reads earlier after the restart
-than before it, a key a client saw as expired can be live again until the clock catches up.
-Proposed for Section 6 (ADR-004's scope, question Q10): each WAL record carries the executor time of
-its command, and recovery starts the floor at the highest time it replays. That still leaves reads
-made after the last logged write; the remainder is documented, not prevented.
+**Every log record carries its command's time** (required; section 3a depends on it). From step
+4.1, `CommitRecord` holds the executor time of the command that produced it. Because time never
+decreases in execution order and seqs follow execution order, **record times never decrease along
+the log** (invariant E-4). This must also hold **across restarts**: Section 6's recovery starts the
+floor at the highest time it replays, and because a flush or checkpoint can remove every WAL record,
+the checkpoint (manifest) also stores the highest time of the records it covers, and recovery starts
+the floor at the larger of the two. A follower promoted to leader (Day 18) starts its floor at the
+time of the last record it applied. If the clock reads earlier after a restart than this floor, time
+stands still until it catches up, as for a backwards jump.
 
-**Definitions added to ADR-003, section 1** (an amendment proposed with this ADR):
+That still leaves reads made after the last logged write: a key seen as expired by a read, with no
+write after it, can be live again after a restart if the clock reads earlier then. This remainder is
+documented, not prevented.
+
+**Definitions added to ADR-003, section 1** (amended, section 13):
 
 | Term | Definition |
 |---|---|
@@ -173,9 +200,9 @@ has an overlay entry (section 3).
 ### 3. Is an expiry a write?
 
 1. **No. The absolute time in the record is the expiry** (chosen). An entry with `at` < now is
-   absent to every reader on every node. Removing it from memory changes no visible state, so it
-   gets no seq and no record. This is safe because the executor's time never decreases (section 1):
-   once expired, always expired.
+   absent to every reader on every node. Removing it changes no visible state, so it gets no seq
+   and no record. Being expired does not by itself make removal safe, though: a record still to be
+   applied may need the entry (section 3a says exactly when it may go).
 2. Every removal is a logged delete (Redis's approach: it propagates `DEL` to the AOF and
    replicas). Replay and replicas then need no clock to agree on removals. But a `GET` that finds
    an expired key would become a write: it would get a seq, wait for its commit, and be refused in
@@ -186,17 +213,13 @@ has an overlay entry (section 3).
 Why option 1 holds in each later section:
 
 - **Recovery (Day 6).** Records carry absolute times. Replay applies them without consulting the
-  clock (invariant E-3 below); afterwards, readers filter by the clock. The restart clock risk is in
-  section 1.
-- **Flush and compaction (Days 8, 11).** An expired entry may still shadow an older version of
-  the key in a lower SSTable. **An expired entry must be treated as a tombstone**: flush may write
-  it as one, and compaction may drop it only where a tombstone may be dropped (no older version
-  below it and no pinned version that needs it). Dropping it anywhere else brings the older value
-  back. To be recorded in ADR-004 / Day 11's design, with a planted bug.
-- **Followers (Day 16).** They apply the same records in seq order without a clock and remove
-  expired entries on their own; removal is never replicated. A follower serving reads judges
-  expiry by its own clock, so its answer can differ from the leader's by the clock difference.
-  ADR-006 already assumes bounded drift; Day 16 decides whether followers serve reads at all.
+  clock (invariant E-3 below); afterwards, readers filter by the clock. Replay removes nothing
+  (section 3a). The restart clock risk is in section 1.
+- **Flush, compaction and followers (Days 8, 11, 16).** They may remove or tombstone an expired
+  entry only under the rule of section 3a, never because their own clock says it has expired.
+  Removal is never replicated. A follower serving reads judges expiry by its own clock, so its
+  answer can differ from the leader's by the clock difference; ADR-006 already assumes bounded
+  drift, and Day 16 decides whether followers serve reads at all.
 - **Cache-miss reads (Day 9).** A read that goes to the read pool uses its command's time, fixed
   at execution, not the time the disk read returns.
 
@@ -204,10 +227,104 @@ Why option 1 holds in each later section:
 
 - E-1. Commit application never consults the clock. Applying a record gives the same committed
   entries whatever the time (so a `Put` whose `at` has already passed is applied, not skipped: a
-  later `EXPIRE` in the log may depend on the entry being there).
+  later `EXPIRE` in the log may depend on the entry being there). Applying an `Expire` to a key
+  with no committed entry is a bug and stops the server (section 3a makes it impossible).
 - E-2. Expiry cleanup (lazy or active) removes only committed entries that are expired at the
-  executor's time and whose key has no overlay entry.
+  executor's time, whose key has no overlay entry, and that the removal rule (E-5) allows.
 - E-3. Replay and followers apply records exactly as the executor's commit does (E-1).
+- E-4. Every log record carries its command's time, and record times never decrease along the log,
+  including across restarts (section 1).
+- E-5. The removal rule of section 3a.
+
+### 3a. When an expired entry may be removed
+
+**Why "expired" is not enough.** `Expire(key, at)` (from `EXPIRE`, `PEXPIRE` and `PERSIST`)
+carries no value: applying it changes the `at` of the entry that exists at its position. If a node
+has already removed that entry, the record has nothing to apply to, and the value is lost.
+
+Example: committed `k = v` with `at` = 1005. At time 1000 a client sends `PERSIST k`; k is live, so
+it gets seq 12 and the record `Expire(k, none)` with time 1000, and the client gets `:1`. On the
+leader k is now permanent. But:
+
+| Time | Follower (the proposal's rule: followers remove expired entries by their own clock) |
+|---|---|
+| 1000 | The leader executes and logs seq 12, `Expire(k, none)`. The follower has applied seq 11. |
+| 1010 | The follower's cleanup finds k with `at` 1005 < 1010: removes it. |
+| 1011 | Seq 12 arrives. The follower has no k: the `PERSIST` cannot be applied. |
+| later | Failover to this follower: k is gone, though the client was told it is permanent. |
+
+| Time | Leader with flush and a crash (the proposal's rule: flush treats expired entries as tombstones) |
+|---|---|
+| 1000 | Seq 12, `Expire(k, none)` with time 1000, is written to the WAL. The memtable being flushed was frozen before it (it holds seq 11 and earlier). |
+| 1010 | The flush writes the frozen memtable: k's `at` 1005 < 1010, so k is written as a tombstone. |
+| 1011 | Crash. Recovery loads the SSTable (k is a tombstone) and replays the WAL from seq 12. |
+| | `Expire(k, none)` finds no k: k is gone. |
+
+E-2 (no overlay entry) protects only the leader's memory, because the overlay exists only there.
+
+**The rule.** A node may physically remove an expired entry, or turn it into a tombstone, only
+when **every log record it may still apply, live or in replay, was executed at a time later than
+the entry's expiry** (`time > at`).
+
+Why this is enough: a record executed at time t > `at` was executed when the entry was already
+absent to its command (time never decreases, E-4, and "live" means t ≤ `at`). So its effects
+were computed without the entry: an `EXPIRE` or `PERSIST` of the key got no seq, and the record holds
+an `Expire` for the key only if a `Put` earlier in the log re-created it. Applying such a record
+never needs the removed entry. Because record times never decrease, "every record still to be
+applied" reduces to one comparison: **`at` < the time of the first record the node may still
+apply**, or, if there is none yet, `at` < the time the next record can have at the earliest.
+
+What it means in each place:
+
+| Where | Records it may still apply | The check |
+|---|---|---|
+| Leader's memory (Section 4 on) | the pending log; then every future record, whose time is at least the executor's current time | `at` < now, and `at` < the time of the head of the pending log (if any), and the key has no overlay entry (E-2) |
+| Replay (Day 6) | the rest of the WAL | nothing is removed during replay; afterwards, the leader's rule |
+| Flush of a frozen memtable (Day 8) | every record after the memtable's last seq: in the WAL now, or later | `at` < the time of the first record after the memtable's last seq; if there is none yet, `at` < the executor time when the memtable was frozen (any later record has at least that time) |
+| Compaction (Day 11) | every record not yet in an SSTable (they are replayed on top after a crash) | `at` < the time of the oldest record not yet flushed, or, if every record is flushed, `at` < the time recorded at the last flush; **and** the tombstone rules (no older version of the key below, no pinned version that needs it) |
+| Follower (Day 16) | every record after the last one it applied; their times are at least that record's time | `at` < the time of the last record it applied. Its own clock is never used for removal |
+
+The leader's E-2 check is kept even though the rule alone would allow removing an expired committed
+entry whose key has a pending record executed after `at`: that record is about to replace the entry
+anyway, and E-2 keeps the overlay and the committed map simple to reason about.
+
+**Removing an expired entry from a memtable leaves a tombstone if an older version of the key may
+exist in an SSTable** (Day 8 on). Otherwise the older version becomes visible again. Removing it
+from the committed map in Sections 4 to 7 needs no tombstone, because no SSTable exists yet.
+
+**What a node does when the rule does not allow removal.** It keeps the entry and treats it as
+absent for reads (it is expired). Memory is held a little longer: on the leader, for about one
+commit interval; on a follower, until a record with a later time arrives (an idle leader sends no
+records, so Day 16's heartbeat should carry the leader's time to let followers remove).
+
+**The alternative: `EXPIRE` and `PERSIST` log the full value** (`Put(key, value, at)`), so that no
+record ever needs an existing entry and every node could remove expired entries by its own clock.
+Rejected:
+
+- An `EXPIRE` on a 64 MiB value would log 64 MiB; a client looping `EXPIRE` on it writes 64 MiB per
+  command to the WAL and to every follower.
+- **Pending-write credit** (ADR-002, section 4) is taken at admission from the request, which is a
+  few bytes for `EXPIRE k 10`; the value's size is known only at execution. The executor would have
+  to take up to 64 MiB more credit at execution, which means waiting (forbidden for the executor)
+  or overdrawing the limit. The credit rule of section 6 would no longer bound pending writes.
+- It also needs the value at execution on every path, including Day 9's cache-miss reads, so an
+  `EXPIRE` of a cold key would become a disk read plus a large write.
+- The rule above costs one comparison per removal and one time per record.
+
+**Tests and planted bugs that later sections need** (named here; each section numbers its own
+planted bugs):
+
+| Section | Test | Planted bug it must catch |
+|---|---|---|
+| 6 (WAL, replay) | `RecoveryExpiryTest.persistAfterExpiryTimeSurvivesReplay` (the crash timeline above, with `ManualClock`); `recordTimesNeverDecreaseAcrossRestart` (restart with the clock set back: the first new record's time is at least the last replayed one); `replayAppliesAnExpiredPut` (E-1 in replay) | recovery starts the floor at the clock, not at the highest replayed time; replay skips a `Put` whose `at` has passed |
+| 8 (flush, checkpoint) | `FlushExpiryTest.flushKeepsAnExpiredEntryAPendingRecordMayNeed` (the crash timeline); `flushTombstonesAnExpiredEntryAboveAnOlderVersion`; `checkpointStoresTheHighestTime` (every WAL record flushed, restart with the clock back) | flush drops expired entries by the clock; removal from the memtable leaves no tombstone; the checkpoint stores no time |
+| 11 (compaction) | `CompactionExpiryTest.compactionKeepsAnExpiredEntryAnUnflushedRecordMayNeed`; the resurrection suite with expired keys above older versions | compaction compares `at` with its own clock; compaction drops an expired entry above an older version |
+| 16 (replication) | `FollowerExpiryTest.persistArrivingAfterTheExpiryTimeIsApplied` (the follower timeline above, with the follower's clock ahead); `followerRemovesOnlyBelowTheLastAppliedRecordTime` | a follower removes expired entries by its own clock |
+
+Step 4.1 adds the leader's part now: `CommitRecord` carries its command's time;
+`ActiveExpiryTest.anExpiredEntryOlderThanAPendingRecordIsKept` and planted bug E22 (the leader
+ignores the pending log's head time when removing); `CommitRecordTest.recordTimesNeverDecrease`;
+`CommittedStateTest.anExpireForAMissingEntryIsABug` (E-1's check, on the committed state's apply).
 
 ### 4. Active expiry
 
@@ -225,23 +342,68 @@ executor thread (ADR-002: it owns the maps).
 3. Sampling the whole keyspace. Java's `HashMap` offers no random access; it would mean writing our
    own hash table.
 
-**A slice is the unit of work, and its cost is bounded by what it costs.** One slice picks at most
-**32 random entries** from the volatile set and removes those that are expired (E-2), so it does at
-most 32 lookups and 32 removals: a few microseconds. That bound holds however many keys expired at
-once: a million keys expiring together is a million / 32 slices, never one long step.
+**A slice is the unit of work, and its cost is bounded by what it costs.** One slice picks
+**32 random entries** from the volatile set (independently, so an entry can be picked twice) and
+removes those that are expired and removable (E-2, section 3a), so it does at most 32 lookups and 32
+removals: a few microseconds. That bound holds however many keys expired at once: a million keys
+expiring together is a million / 32 slices, never one long step.
 
-**When slices run.**
+**Removal must keep up with creation.** Each command adds at most one key to the volatile set
+(`SET` with `EX`/`PX`, or `EXPIRE`/`PEXPIRE` of a key without an expiry; `MSET` and the counters add
+none). Any command added later that can add more than one must count once per key added for the
+interval below. Let V be the number of live keys with an expiry and E the number of expired keys
+still held. A slice examines 32 random entries, so it removes 32 · E / (V + E) on average. With
+one slice every N commands and, in the worst case, one new expiring key per command, E stops
+growing when 32 · E / (V + E) = N, that is when
 
-- **While commands are waiting:** one slice after every 100 commands executed, if the last slice
-  removed more than 25% of what it examined, or if the 100 ms tick (below) is due. A command
-  therefore waits at most one slice for active expiry. Under steady load, removal proceeds at up to
-  32 keys per 100 commands.
-- **While the executor is idle and the last slice removed more than 25%:** slices run back to back,
-  but the executor checks both inboxes between every two slices, so an arriving command waits at
-  most one slice.
+```
+E = V · N / (32 − N)
+```
+
+| N | Expired keys held when it levels off | Total held (V = 100,000) | Simulated (10 million commands, unique keys) |
+|---|---|---|---|
+| 100 | never levels off: at most 32 removals per 100 creations | grows by at least 68 per 100 commands | 7.0 million and growing |
+| 32 | never levels off: removal reaches 32 only when every sampled key is expired | grows ever more slowly | 1.41 million and growing |
+| 16 | E = V | 200,000 | 200,000 |
+| 8 | E = V / 3 | 133,000 | 133,000 |
+
+**Measured cost of 8 and 16** (a prototype of the executor's structures: hash map with a wrapper per
+expiring value, volatile array, 32 random samples per slice; 5 million `SET ... PX` commands on new
+keys; results log 2026-12-19). With keys expiring at the rate they are created, both cost the same,
+about 235 ns per command, because the removals themselves (one per command at the steady state)
+dominate, not the sampling. With nothing expiring (5 million keys, all live), a slice on every N-th
+command costs a great deal of sampling for nothing: 245 ns per command at N = 8 and 161 ns at
+N = 16, against 69 ns with no slices.
+
+**Chosen: N = 8, with a gate.**
+
+- **Under load** (commands keep arriving): a slice after every **8** commands executed, **while
+  the last slice removed at least one key**. When the last slice removed none, the next slice runs
+  after **1,024** commands (a probe). With nothing expiring this costs one slice per 1,024 commands:
+  71 ns per command in the prototype, against 69 ns with no slices. When keys are expiring, a slice
+  of 32 that finds a quarter of its samples expired removes none with probability (3/4)^32 ≈ 10⁻⁴;
+  each such miss lets at most 1,024 more keys accumulate before the probe, so the steady state stays
+  at about V / 3 (simulated with the gate: 133,000 to 137,000 for V = 100,000).
+- **While the executor is idle and the last slice removed more than 25%** (more than 8 of 32):
+  slices run back to back, but the executor checks both inboxes between every two slices, so an
+  arriving command waits at most one slice.
 - **While idle and the last slice removed 25% or less:** the executor parks with a time limit of
   100 ms (Redis's default `hz 10`), then runs one slice. With no keys in the volatile set, it parks
   with no time limit, exactly as today.
+
+A command therefore waits at most one slice for active expiry, and the work per command is bounded:
+one slice per 8 commands at most.
+
+**When many sampled keys cannot be removed.** An expired key is *blocked* when its key has an
+overlay entry or a pending record was executed at or before its `at` (section 3a). A blocked sample
+counts as examined, not removed. While some samples are removable, slices continue (fewer keys per
+slice, so E settles higher for as long as the blocking lasts). If a slice removes nothing and found
+at least one blocked key, nothing can change until the commit point moves: **no slice runs, under
+load or idle, until the next commit report or failure**, and the idle executor parks with no time
+limit (a commit report wakes it, as today). So when every expired key has a pending write, the
+executor neither spins nor runs slices that cannot remove anything. The keys created meanwhile are
+bounded: blocking needs a pending write, and while the commit point stands still, new writes stop
+at the pending-write limit (256 MiB, ADR-002, section 4).
 
 **How the idle wake-up works without spinning and without a new lost wake-up.**
 
@@ -251,7 +413,12 @@ once: a million keys expiring together is a million / 32 slices, never one long 
    and leaves the loop when the flag is set **or** the deadline passes. No new party wakes the
    executor, so no wake-up can be lost that is not lost today. The deadline is real time
    (`System.nanoTime()`); which keys are expired is decided by the injected clock. Planted bug E6:
-   an untimed park, so an idle executor never removes anything.
+   an untimed park, so an idle executor never removes anything. The timed park must keep the
+   wake-request check in its loop: a ticket callback that waits for a lock consumes the park
+   permit (journal, step 2.4), so a timed park that trusts the permit would sleep through a commit
+   report until its deadline. `ExecutorWakeupTest.aReportMadeWhileACallbackWaitsForALockIsAppliedDuringATimedPark`
+   forces that interleaving as Q17's test does, with keys in the volatile set and a one-hour tick;
+   planted bug E21 parks on the permit alone in the timed branch.
 2. A timer thread that posts an "expiry due" event to the control inbox (the "timers in Section 4"
    that ADR-002, section 1 lists among control events). One more thread, one more posting party.
    Not needed while one executor exists. **This departs from ADR-002's list** and is noted there if
@@ -263,6 +430,9 @@ slices now, returns how many keys each examined and removed). Only the test of t
 itself waits on real time (E6), with a 10 ms tick configured, and that is the thing it tests.
 
 **Read-only mode.** Active and lazy expiry continue after a failure: they are not writes.
+
+The interval (8), the probe (1,024), the slice size (32), the idle threshold (25%) and the tick
+(100 ms) are executor configuration, so tests can set them.
 
 **Memory per key.** Today the committed map stores the value array directly.
 
@@ -376,12 +546,14 @@ expiry. Options:
    committed. Planted bug E3.
 
 **`CommitRecord` already supports several keys**: it holds a list of `Effect`s, and multi-key
-`DEL` uses it. What changes is `Effect`: it becomes a sealed type with `Put(key, value, at)`,
-`Delete(key)` and `Expire(key, at)` (`at` = none for `PERSIST`). `Expire` carries no value, so an
-`EXPIRE` on a 64 MiB value logs a few bytes, not 64 MiB. Its application needs the entry to exist
-when it is applied in seq order, which E-1 and E-2 guarantee: the entry existed in the state at
-its position, nothing before it in seq order removed it, and cleanup never removes a key with an
-overlay entry.
+`DEL` uses it. What changes: `CommitRecord` gains `time`, its command's executor time (E-4,
+section 3a), so it becomes `CommitRecord(seq, time, effects, bytes)`; and `Effect` becomes a sealed
+type with `Put(key, value, at)`, `Delete(key)` and `Expire(key, at)` (`at` = none for `PERSIST`).
+`Expire` carries no value, so an `EXPIRE` on a 64 MiB value logs a few bytes, not 64 MiB (section
+3a compares this with logging the value). Its application needs the entry to exist when it is
+applied in seq order. The entry existed in the state at its position, nothing before it in seq
+order removed it, and the removal rule (E-5) never removes an entry that a record still to be
+applied may need.
 
 **Duplicate keys** (`MSET a 1 b 2 a 3`): Redis keeps the last (`MGET a` → 3, observed). Strata
 puts one effect per distinct key, with its last value, in the order of last occurrence (planted
@@ -410,6 +582,49 @@ reply into the error: RESP2 cannot carry a per-element error here. The result ne
 `Result.Array` of bulk strings and nils. Day 5 adds that a key of another type gives nil (observed
 in Redis).
 
+### 7a. Large multi-key replies (built in step 4.2)
+
+A tiny request can ask for a huge reply: `MGET k k k ...` naming one 64 MiB value 40 times is about
+400 bytes of request and about 2.5 GB of reply. Today `ReplyCodec.encode(Result)` allocates the
+whole reply as one array (with `Math.toIntExact`, which fails above 2 GiB), and the event loop's
+`Large.of` calls it for every long reply except a single bulk string. Copying 40 references to one
+value into one 2.5 GB array would also break ADR-002's rule that value bytes are never copied into
+a buffer sized by the reply.
+
+**Decided:**
+
+- `Result.Array` holds its elements as references to the stored value arrays (`null` for nil):
+  nothing is copied when the executor builds it.
+- **Arrays are streamed element by element on both layers.** The virtual-thread writer writes the
+  array header, then for each element its bulk header and either its bytes through the 64 KiB
+  buffer (small values) or straight from the value array (large values), as it does for a single
+  large bulk today. The event loop's `Large` becomes a cursor over the elements (element index and
+  offset within the element) and copies a slice of the array into the 64 KiB staging buffer per
+  turn, within the loop's per-turn byte budget. No buffer is ever sized by the whole reply, and
+  `encode(Result)` into one array is kept only for small replies and tests.
+- **Lengths are `long`**: the encoded length of a reply, stream positions, and the output count.
+  Nothing in the reply path uses `int` for a whole reply's size or `Math.toIntExact` on it.
+- **Output credit counts the full payload as a `long`.** For an array, the counted payload is its
+  encoded length (headers, element bytes, CRLFs), so a million nils count 5 MB, not 0; plus the
+  per-reply overhead of ADR-002, section 4. An `MGET` of 2.5 GB is counted as 2.5 GB: the
+  connection stops reading at once (output soft limit), and the reply is still sent in full, as
+  for four 64 MiB `GET`s today (ADR-002: no output limit disconnects on size alone).
+
+**What a 1,048,575-element array of small values costs in memory.** The executor builds one
+`Result.Array` with a reference array of 1,048,575 entries: about 4 MiB with compressed references
+(4 bytes each, plus a 16-byte header), and nothing per element, because the values are shared with
+the store and nils are `null`. Encoding adds only the connection's fixed 64 KiB buffer. Its counted
+output is its encoded length: for 1-byte values about 7.3 MB (`$1\r\nx\r\n` per element), more
+than its heap cost, so the count never understates it. Step 4.2 confirms the 4 MiB with a heap
+histogram and records it in the results log.
+
+Step 4.2 adds `MgetCommandsTest.aReplyAboveTwoGiBIsStreamed` (both layers): `SET k` to a 64 MiB
+value, then `MGET` naming k 40 times; a client reads and discards the reply as it arrives, counting
+bytes without holding them, and checks the exact total and the trailing CRLF; the server stays
+healthy and other connections are served meanwhile. The server runs with its usual test heap, which
+is smaller than the reply. Planted bug E23 (+L): `Large.of` and the writer encode an array into one
+buffer with `encode(Result)`.
+
 ### 8. Fairness of large multi-key commands
 
 A command with many keys holds the executor for all of them. Measured on the current code
@@ -423,7 +638,7 @@ The delay includes the event loop parsing the 14.7 MB request on the thread that
 (on the connection layer, not the executor). `MSET` with 524,287 pairs costs about what `DEL` of
 that many keys costs: one overlay entry each at execution, one apply each at commit.
 
-1. **No new limit now** (proposed). The worst case is a single client's deliberate request, it
+1. **No new limit now** (chosen, question Q7). The worst case is a single client's deliberate request, it
    costs Strata no more than it costs Redis, and the 1,048,576-element and 128 MiB limits already
    bound it. Recorded as a known limit in compatibility.md; step 4.2 commits the measurement as
    `scripts/bench-multikey.sh` and repeats it for `MGET`, `MSET` and the threads layer.
@@ -432,7 +647,7 @@ that many keys costs: one overlay entry each at execution, one apply each at com
 3. Split large commands into executor slices. Breaks atomicity for `MSET` and `DEL`, which is the
    point of Section 4. Rejected.
 
-Question Q7 asks the owner to choose between 1 and 2.
+Decided as question Q7: option 1.
 
 ## Decision (summary)
 
@@ -440,12 +655,13 @@ Question Q7 asks the owner to choose between 1 and 2.
 |---|---|
 | 1 | One clock reading per command, by the executor; wall-clock ms behind `Clock`, floored so it never decreases; jumps logged. |
 | 2 | A read depends on every overlay entry it consulted, live or expired. No-op writes and failed counters are reads of what they consulted. Results are fixed at execution and never re-evaluated at release. |
-| 3 | Expiry is not a write: the absolute time in the record is the expiry. Commit application is clock-free (E-1); cleanup touches only committed, expired keys with no overlay entry (E-2). Expired entries are tombstones for flush and compaction (Days 8, 11). |
-| 4 | Active expiry: random sampling of a volatile set; slices of at most 32 entries; one slice per 100 commands under load, back to back with inbox checks between them while idle and productive, a 100 ms timed park otherwise. |
+| 3 | Expiry is not a write: the absolute time in the record is the expiry. Commit application is clock-free (E-1). Every record carries its command's time, never decreasing along the log, across restarts too (E-4). An expired entry may be removed or tombstoned only when every record the node may still apply was executed after its expiry (E-5, section 3a); on the leader, also only without an overlay entry (E-2). |
+| 4 | Active expiry: random sampling of a volatile set; slices of 32 samples; under load one slice per 8 commands while the last slice removed a key, else a probe per 1,024 commands; back to back with inbox checks between them while idle and removing more than 25%, a 100 ms timed park otherwise; no slices while every expired key found is blocked by a pending write, until the commit point moves. |
 | 5 | Command semantics as in section 5's tables; `KEEPTTL`, `GET`, `EXAT`, `PXAT` and `EXPIRE`'s `NX`/`XX`/`GT`/`LT` are refused with a clear error. |
 | 6 | Strict integers as Redis; overflow at both ends is an error that changes nothing; write credit = max(request bytes, most staged bytes). |
-| 7 | `MSET`: one seq, one record, one reply; duplicates keep the last value. `Effect` becomes `Put`/`Delete`/`Expire`. |
-| 8 | No per-command key limit now, if the owner agrees (Q7). |
+| 7 | `MSET`: one seq, one record, one reply; duplicates keep the last value. `Effect` becomes `Put`/`Delete`/`Expire`; `CommitRecord` gains its command's time. |
+| 7a | Array replies are streamed element by element on both layers with `long` lengths; no buffer is sized by the whole reply; output credit counts the encoded length. |
+| 8 | No per-command key limit now (Q7). |
 
 ## Consequences
 
@@ -453,7 +669,8 @@ Question Q7 asks the owner to choose between 1 and 2.
   makes multi-key results consistent; the failure rules of ADR-003 extend to expiry with one
   sentence ("consulted includes expired").
 - Harder: every read path takes a time argument; the history checker needs each command's time;
-  `Effect` is no longer a plain key/value pair; compaction must treat expired entries as tombstones.
+  `Effect` is no longer a plain key/value pair; flush, compaction and followers must keep expired
+  entries until the removal rule allows them to go (section 3a).
 - Given up: exact removal order of expired keys (sampling leaves some expired keys in memory until
   sampled or read; memory only, never visible); immunity to a backwards clock across restarts
   (section 1).
@@ -464,10 +681,14 @@ Question Q7 asks the owner to choose between 1 and 2.
 |---|---|
 | The system clock jumps backwards | The floor holds executor time; keys live longer by up to the jump; logged. |
 | The system clock jumps forwards | Keys expire early, as the clock says; active expiry works off the backlog in bounded slices; logged. |
-| The clock is earlier after a restart | Keys seen as expired before can be live again until it catches up (Section 6 narrows this, Q10). Documented. |
+| The clock is earlier after a restart | Recovery starts the floor at the highest time in the WAL or checkpoint, so time stands still until the clock catches up. Keys seen as expired only by reads after the last logged write can be live again meanwhile. Documented. |
 | A million keys expire at once | Each slice handles at most 32; commands wait at most one slice; reads never see them meanwhile; memory is freed over many slices. |
 | A pending write expires before its commit, then fails | Every reply that consulted it gets `-UNCERTAIN`; nobody saw its absence as a success (section 2a). |
-| An expired entry is dropped by compaction above an older version | The older value comes back. Prevented by the tombstone rule (section 3), to be tested on Days 8 and 11. |
+| An expired entry is dropped by compaction above an older version | The older value comes back. Prevented by the tombstone rules (section 3a), to be tested on Days 8 and 11. |
+| A follower, flush or compaction drops an expired entry that a later `EXPIRE`/`PERSIST` record needs | The value is lost. Prevented by the removal rule (section 3a), to be tested on Days 6, 8, 11 and 16. |
+| Keys expire as fast as they are created, under load | Expired keys held level off at V / 3 (section 4). |
+| Every expired key has a pending write | Nothing is removable; slices stop until the commit point moves; no spin. |
+| A client asks for a reply above 2 GiB (`MGET` of a large value, many times) | Streamed in pieces; counted as output; the connection stops reading until it is written (section 7a). |
 | A counter would overflow | Error, nothing changes, no seq. |
 | A client sends a 1,048,575-key command | Other clients wait for it (section 8), as in Redis. |
 
@@ -485,8 +706,9 @@ property uses a new seed per run and a time limit per try; a failing input becom
 ### Step 4.1: clock and expiry
 
 Code: `Clock`, `SystemClock`, `ManualClock` (test fixtures); the executor's floored time, one
-reading per command, jump logging; `Effect` as a sealed type; `ExpiringValue`, the volatile set and
-slices; the timed park; `SET` options; `EXPIRE`, `PEXPIRE`, `TTL`, `PTTL`, `PERSIST`; the codec's
+reading per command, jump logging; the command's time in `CommitRecord`; `Effect` as a sealed type;
+`ExpiringValue`, the volatile set, slices with the interval, gate and blocked rule of section 4,
+and the removal rule of section 3a; the timed park; `SET` options; `EXPIRE`, `PEXPIRE`, `TTL`, `PTTL`, `PERSIST`; the codec's
 strict integer parser and option grammar; the credit rule of section 6 for `SET`/`EXPIRE`/`PERSIST`;
 `StoreView` gains `now()`, `volatileCount()`, and entries with `at`; the manual console gains
 `clock` controls (below); compat cases; history checker time.
@@ -496,6 +718,8 @@ Tests:
 - `ClockTest`: one reading per command (`ManualClock` in tick-per-reading mode; `EXISTS a b` on
   two keys expiring at the same ms gives 2); the floor (`aKeySeenExpiredStaysExpiredWhenTheClockGoesBack`,
   with the key pending so lazy removal cannot hide the bug); jump logs.
+- `CommitRecordTest.recordTimesNeverDecrease` (records submitted to the stage carry their command's
+  time, in order, including after `ManualClock` goes back); `CommittedStateTest.anExpireForAMissingEntryIsABug`.
 - `ExpiryVisibilityTest`: every row of section 2 (a), (b), (c) as an example test, each with commit
   and with failure: `readOfAnExpiredPendingValueDependsOnItsWrite`, `existsTtlAndNoOpsOnAnExpiredPendingValueDependOnIt`,
   `setNxOnAnExpiredPendingValueSets`, `aReplyComputedBeforeExpiryIsReleasedUnchanged`.
@@ -508,7 +732,15 @@ Tests:
   1,000,000-key backlog executes after at most one slice, counted by the executor, not timed);
   `aKeyWithAPendingWriteIsNeverRemoved`; `commitApplicationIgnoresTheClock` (a `Put` already
   expired at commit is applied, a following `Expire` finds it); `anIdleExecutorRemovesExpiredKeys`
-  (10 ms tick, the test's own timed wait); `noTimedParkWithoutExpiringKeys`.
+  (10 ms tick, the test's own timed wait); `noTimedParkWithoutExpiringKeys`;
+  `anExpiredEntryOlderThanAPendingRecordIsKept` (section 3a, leader); `expiredKeysHeldLevelOffUnderSteadyCreation`
+  (change 1: the executor is given every command before it starts, so it is never idle; `ManualClock`
+  adds 1 ms per reading; each command is `SET k<i> v PX 10000` on a new key, so V = 10,000; after
+  100,000 and 300,000 commands the volatile set holds at most 1.5 · V, and the second count is not
+  above the first by more than 1,024; counted in commands and keys, never real time);
+  `noSlicesWhileEveryExpiredKeyIsBlocked` (all expired keys have pending writes with the stage
+  paused: slices examined stay at one blocked slice until a commit is reported, under load and idle).
+- `ExecutorWakeupTest.aReportMadeWhileACallbackWaitsForALockIsAppliedDuringATimedPark` (section 4).
 - `ExpiryProperties.modelAgrees` (jqwik): `OrderingProperties`' scripts extended with `SET`
   options, `EXPIRE`, `PEXPIRE`, `PERSIST`, `TTL`, `PTTL`, clock steps (advance 0 to 5,000 ms, jump
   back 0 to 5,000 ms) and expiry-slice steps. A sequential model keeps (value, `at`) per key and its
@@ -539,6 +771,8 @@ Tests:
   (inline `INCR k` on a 19-digit value); redis-cli and Jedis cases.
 - `bench-multikey.sh`: section 8's measurement for `EXISTS`, `DEL`, `MGET` on both layers and
   Redis; numbers to the results log.
+- Section 7a: `MgetCommandsTest.aReplyAboveTwoGiBIsStreamed` (both layers); a heap histogram of a
+  held 1,048,575-element `MGET` reply; planted E23 (+L).
 
 ### Step 4.3: `MSET`
 
@@ -568,7 +802,8 @@ clock                 the executor's time and the wall clock
 clock freeze          stop the manual clock at its current time
 clock advance <ms>    move it forward
 clock back <ms>       move it backward (to watch the floor hold)
-clock real            follow the wall clock again (the default)
+clock real            follow the wall clock again (the default); prints how long the executor's
+                      time will stand still (its floor minus the wall clock, 0 if none)
 expire                run expiry slices now and print what they removed
 ```
 
@@ -638,8 +873,13 @@ run the same patch against the event loop where the test is a server test.
 | E17 | `SET NX` treats an expired pending entry as present | `ExpiryVisibilityTest.setNxOnAnExpiredPendingValueSets` | 4.1 |
 | E18 | Commit application skips a `Put` whose `at` has passed | `ActiveExpiryTest.commitApplicationIgnoresTheClock` | 4.1 |
 | E19 (+L) | The codec turns `MSET` into one `SET` command per pair (server variant of E3) | `MsetConcurrentReadersSocketTest.everyMgetSeesOneMset` | 4.3 |
+| E20 | The slice interval under load is back at 100 commands | `ActiveExpiryTest.expiredKeysHeldLevelOffUnderSteadyCreation` | 4.1 |
+| E21 | The timed park checks the wake-up flag once, then parks on the permit alone until its deadline | `ExecutorWakeupTest.aReportMadeWhileACallbackWaitsForALockIsAppliedDuringATimedPark` | 4.1 |
+| E22 | The leader removes an expired entry without comparing its `at` with the time of the pending log's head | `ActiveExpiryTest.anExpiredEntryOlderThanAPendingRecordIsKept` | 4.1 |
+| E23 (+L) | An array reply is encoded into one buffer sized by the whole reply | `MgetCommandsTest.aReplyAboveTwoGiBIsStreamed` | 4.2 |
+| E24 | Slices keep running while every expired key found is blocked | `ActiveExpiryTest.noSlicesWhileEveryExpiredKeyIsBlocked` | 4.1 |
 
-`ExpiryProperties.modelAgrees` should also catch E1, E2, E4, E7, E11, E15, E17 and E18; each still
+`ExpiryProperties.modelAgrees` should also catch E1, E2, E4, E7, E11, E15, E17, E18 and E22; each still
 has its deterministic example test, because `planted.sh` names one test per bug.
 
 ## 13. Amendments to accepted ADRs, if this ADR is accepted
@@ -652,10 +892,16 @@ has its deterministic example test, because `planted.sh` names one test per bug.
   executor's time, because cleanup removes expired entries without a seq.
 - **ADR-003, section 1 ("seq"):** "each command that changes data" means visible data; removing an
   expired entry changes none.
+- **ADR-003, sections 1 and 8 (pending log, `CommitRecord`):** each record carries its command's
+  time, `CommitRecord(seq, time, effects, bytes)`; times never decrease along the log (E-4).
+- **ADR-003, section 3 (commit):** applying an `Expire` effect needs the key's entry; expired
+  entries may be removed only under ADR-009's removal rule (section 3a).
 - **ADR-002, section 1:** the control inbox gets no timer events; active expiry uses a timed park
-  (section 4).
+  (section 4) whose loop still checks the wake-up flag.
+- **ADR-002, section 2 (step 7):** array replies are streamed element by element; no buffer is sized
+  by a whole reply (section 7a).
 - **ADR-002, section 4:** write credit is the larger of request bytes and the most the command can
-  stage (section 6).
+  stage (section 6); an array reply's counted output is its encoded length, as a `long`.
 
 ## 14. Manual test at the end of Section 4
 
@@ -668,7 +914,12 @@ Three terminals: the manual server (console), window A and window B (`redis-cli 
 4. A: `SET k v PX 100`; wait a second; B: `GET k`, `EXISTS k`, `TTL k`. Expect nil, `0`, `-2`.
 5. Console: `clock freeze`. A: `SET t v EX 10`. Console: `clock advance 9000`. B: `TTL t` → `1`.
    Console: `clock advance 1001`. B: `GET t` → nil. Console: `clock back 5000`. B: `GET t` → still
-   nil (the floor). Console: `clock real`.
+   nil (the floor). Console: `clock real`: it prints how long time will stand still: the floor is
+   10,001 ms past the moment of `clock freeze`, so about 10 s less the time steps 5 took (0 if they
+   took longer). A: `SET u v EX 100`, then `PTTL u` a few times
+   within those seconds: it stays at 100000 while time stands still. **Then restart the manual
+   server** (console `quit`, then step 1 again): the next step needs time to move with the wall
+   clock.
 6. **Expired before its commit.** A: `SET k v1`. Console: `pause`. A: `SET k v2 PX 10` (A waits).
    Wait a second. B: `GET k` (B waits too: it read the pending write, though it has expired).
    Console: `status` shows the pending seq, the overlay entry with its `at`, and one held reply on
@@ -682,7 +933,8 @@ Three terminals: the manual server (console), window A and window B (`redis-cli 
 8. **MSET is one write.** Console: `pause`. A: `MSET a 1 b 1 c 1` (waits). B: `MGET a b c` (waits).
    Console: `status`: one pending seq with three keys. Console: `release`. A gets `OK`; B gets 1, 1,
    1. Then console `pause`; A: `MSET a 2 b 2 c 2`; B: `MGET a b c`; console `fail`. Both get
-   `UNCERTAIN` errors; B: `MGET a b c` → 1, 1, 1 (none of the 2s).
+   `UNCERTAIN` errors; B: `MGET a b c` → 1, 1, 1 (none of the 2s). **Restart the manual server**
+   (it is read-only after the failure, and step 9 writes).
 9. **Duplicates and arity.** A: `MSET x 1 y 2 x 3`, `MGET x y x` → 3, 2, 3. `MSET x` → `(error) ERR
    wrong number of arguments for 'mset' command`.
 10. **Unsupported options.** A: `SET k v KEEPTTL` → `(error) ERR SET option KEEPTTL is not
@@ -691,22 +943,28 @@ Three terminals: the manual server (console), window A and window B (`redis-cli 
 11. **Active expiry.** Console: `clock freeze`. A sends, with
     `redis-cli -p 6380 --pipe` or a loop, 100,000 `SET e:<i> v PX 1000`; console `clock advance
     2000`; `status` shows the volatile-set size; type `expire` a few times and watch it fall by at
-    most 32 per slice; meanwhile B: `PING` answers at once. Console `clock real`; within a few
-    seconds `status` shows the set shrinking on its own.
-12. Repeat steps 2 to 9 with `--args='--server threads'`.
+    most 32 per slice; meanwhile B: `PING` answers at once. Console `clock real`: it prints how
+    long time stands still (the keys are already expired at the frozen time, so this does not stop
+    them going); within a few seconds `status` shows the set shrinking on its own, with no client
+    sending anything.
+12. Repeat steps 2 to 9 with `--args='--server threads'`, with the same restarts (after steps 5, 6
+    and 8).
 
-## Questions for the owner
+## Decisions on the questions (owner, 2026-12-19)
 
-| # | Question | Recommendation |
+Q1 to Q4, Q6 to Q9 and Q11 as recommended. Q5 changed (change 1 at the top), Q10 made required
+(change 3).
+
+| # | Question | Decision |
 |---|---|---|
 | Q1 | Is removing an expired key a write (seq and log record)? | No. The absolute time in the record is enough; logging removals would turn reads into writes. |
 | Q2 | Which clock? | Wall-clock ms with a floor that never goes back, plus logs on jumps. A monotonic clock does not mean the same thing after a restart or on another node. |
 | Q3 | Is a key live in its last millisecond (`PTTL` 0)? | Yes, as Redis: live while now ≤ `at`. |
 | Q4 | How does active expiry wake an idle executor? | A timed park in the existing loop. No timer thread, no new wake-up path. |
-| Q5 | Budgets for active expiry? | 32 keys per slice; a slice every 100 commands under load; a 100 ms tick when idle. All configuration. |
+| Q5 | Budgets for active expiry? | **Changed:** 32 samples per slice; a slice every 8 commands under load while the last slice removed a key, else a probe every 1,024 commands; a 100 ms tick when idle; no slices while every expired key found is blocked. All configuration (section 4). |
 | Q6 | Credit for writes that can grow (counters)? | Take the most they can stage at admission, so the executor never waits. |
 | Q7 | Limit the number of keys per command now? | No. One 1M-key command stalls others for about as long as it does in Redis; write it down as a known limit and measure again in step 4.2. |
 | Q8 | Error text for unsupported options? | `-ERR SET option KEEPTTL is not supported`, `-ERR EXPIRE option NX is not supported`, after Redis's own syntax checks. |
 | Q9 | Memory layout for TTLs? | A wrapper only for keys with a TTL (about 36 to 40 bytes each, measured in 4.1); keys without one cost nothing extra. |
-| Q10 | Guard against an earlier clock after a restart (Section 6)? | Yes, partly: each WAL record carries its command's time and recovery starts the floor at the highest one. Decide in ADR-004. |
+| Q10 | Guard against an earlier clock after a restart (Section 6)? | **Required:** every record carries its command's time from step 4.1 (`CommitRecord`), times never decrease along the log, across restarts too, and recovery starts the floor at the highest time in the WAL or checkpoint (sections 1 and 3a). ADR-004 records the WAL and checkpoint format. |
 | Q11 | Add `DECRBY` (one line on top of `INCRBY`)? | Not in Section 4; it stays an unknown command, so the scope stays as planned. |
