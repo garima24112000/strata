@@ -22,8 +22,8 @@ import java.util.Objects;
  *     before it is closed (the stall rule)
  * @param shutdownTimeout the whole shutdown, after which open connections are closed
  * @param socketSendBuffer the accepted sockets' SO_SNDBUF, or 0 for the system default
- * @param connectionLayer which connection layer reads and writes the sockets (ADR-001); threads by
- *     default until ADR-001 decides from step 3.3's measurements
+ * @param connectionLayer which connection layer reads and writes the sockets (ADR-001); the event
+ *     loop by default (ADR-001, section 6), the virtual-thread server with {@code --server threads}
  * @param loopCommandsPerTurn the event loop only: commands one connection may have admitted in one
  *     turn of the loop, so a client pipelining small commands cannot hold the loop (ADR-001, section 2)
  * @param loopRepliesPerTurn the event loop only: replies one connection may have written in one turn
@@ -92,11 +92,11 @@ public record ServerConfig(
         }
     }
 
-    /** ADR-002's defaults: 127.0.0.1:6380 and the section 4 bounds. */
+    /** ADR-002's defaults (127.0.0.1:6380 and the section 4 bounds) and ADR-001's default server, the event loop. */
     public static ServerConfig defaults() {
         return new ServerConfig(loopback(), DEFAULT_PORT, 10_000, 1_024, 16L << 20, 16L << 20,
                 64, 16_384, 256L << 20, Duration.ofSeconds(60), Duration.ofSeconds(10), 0,
-                Layer.THREADS, DEFAULT_LOOP_COMMANDS_PER_TURN,
+                Layer.EVENT_LOOP, DEFAULT_LOOP_COMMANDS_PER_TURN,
                 DEFAULT_LOOP_REPLIES_PER_TURN);
     }
 

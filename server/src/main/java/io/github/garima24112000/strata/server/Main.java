@@ -8,12 +8,13 @@ import java.util.function.Consumer;
 
 /**
  * The production server: {@code ./gradlew :server:run}, or
- * {@code --args='--port 6380 --bind 127.0.0.1 --server event-loop'}.
+ * {@code --args='--port 6380 --bind 127.0.0.1 --server threads'}. The event loop is the default
+ * connection layer (ADR-001, section 6); {@code --server threads} runs the virtual-thread server.
  * Listens on 127.0.0.1:6380 by default (ADR-002, section 7), so it does not clash with a local Redis.
  */
 public final class Main {
     static final String USAGE = "usage: strata [--port N] [--bind ADDRESS] [--server threads|event-loop]   "
-            + "(defaults: --port 6380 --bind 127.0.0.1 --server threads)";
+            + "(defaults: --port 6380 --bind 127.0.0.1 --server event-loop)";
     static final String NOT_PERSISTED = "Strata persists nothing yet: every write is lost when the server stops "
             + "(its commit stage commits in memory only until the write-ahead log exists)";
 
