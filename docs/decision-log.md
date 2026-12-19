@@ -388,3 +388,33 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   (Q22b), no reply budget (Q22c).
 - Why: the reply budget was added in this step, and every budget needs a bug its test is proven to
   catch.
+
+### 2026-12-19 · Step 3.3 · A "fail" planted bug must fail on its test's own check
+- Decision: `scripts/planted.sh` reports MISSED for a bug marked "fail" whose test failed only on its
+  time limit. A failure is a time limit only when the test framework's limit says so ("time limit
+  exceeded"; JUnit's "...() timed out after N"); a test's own timed wait is the test's check.
+  `TestServer.close` no longer waits a second full limit for idle after the test's own wait failed.
+- Why: a time limit shows that something hung, not that the test's assertion saw the bug. Q12's
+  message was hidden behind it for four sections.
+- Alternatives considered: raising the time limit (hides the same problem later); shortening
+  `TestServer`'s waits for every test (weakens the check of passing tests).
+
+### 2026-12-19 · Step 3.3 · How the two servers are benchmarked
+- Decision: `scripts/bench-servers.sh` runs the production server (`installDist`) and
+  `redis-server` (persistence off, as a reference) under `redis-benchmark`, in a fresh process per
+  server per round, order alternated, with a warm-up that is not counted. Same JVM flags for both
+  Strata servers (`-Xms256m -Xmx2g`, G1, native memory tracking, a GC log). Memory is RSS, heap after
+  a full GC and platform thread stacks; the idle step uses `redis-benchmark -I`. A case that fails a
+  check is reported and left out of the medians. The script refuses to start under load or swap,
+  raises only its own open-file limit, waits for local ports, and changes no system setting.
+- Why: RSS alone overstates a JVM's live memory; a fixed heap ceiling keeps the two servers'
+  footprints comparable; the decision rule needs medians and ranges over at least 5 rounds.
+- Alternatives considered: one JVM for client and server (shares the GC and the scheduler); raising
+  `kern.ipc.somaxconn` (needs sudo; recorded instead: 128).
+
+### 2026-12-19 · Step 3.3 · Proposed: the event loop as the default server (not decided)
+- Decision: none yet. The rule written in ADR-001 before the measurements gives the event loop
+  (rule 2: +21% to +36% throughput with 500 and 5,000 clients; rule 3: 87% less heap and stack at
+  5,000 idle connections; no real disadvantage). `ServerConfig`'s default stays `threads` and ADR-001
+  stays Proposed until the owner approves.
+- Why: see ADR-001, section 6, with the strongest argument against.

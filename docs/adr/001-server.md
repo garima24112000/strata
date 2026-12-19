@@ -5,7 +5,7 @@ with the virtual-thread server, and (after step 3.3) which of the two is the def
 
 - Status: Proposed
 - Date: 2026-12-18
-- Step: 3.1 (design and build); 3.2 (per-turn budgets, from measurements); the choice of default is made in step 3.3 from measurements
+- Step: 3.1 (design and build); 3.2 (per-turn budgets, from measurements); 3.3 (the measurements and the proposed default, section 6)
 
 ## Context
 
@@ -251,8 +251,31 @@ drains slowly (eight floods: p50 1.05 ms against 0.63 ms). Without pauses the re
 of 256 changes nothing measurable (4 rounds, one flood: p99 0.32–0.65 ms with it, 0.38–0.45 ms
 without).
 
-In every configuration with one flooding client, single PINGs occasionally took 70 to 250 ms
-(the "max" column of the results log), with and without budgets; the cause is not known yet.
+In the runs above, single PINGs occasionally took 70 to 250 ms (the "max" column of the results
+log), with and without budgets. Step 3.3 found two causes (journal, 2026-12-19). On a busy
+machine, the machine's load: on a clean machine 64:256 had no such PING. With 1,024 or no command
+budget and the 256-reply budget, server GC pauses: GC logs of every JVM and the send time of every
+PING over 20 ms show each of the 20 slow PINGs (79–89 ms) inside a young-GC pause of the server
+of the same length. Those pauses are long because the server holds a backlog: a turn admits up to
+about 2,700 commands but writes at most 256 replies, so the flooding client's replies pile up in its
+outbound queue until the output limit stops reading (about 246,700 replies, 61 MB, live in a heap histogram,
+about 250 bytes of heap each), and every young GC copies them. With 64:256 the same run has
+pauses of at most 1.3 ms. **So the command budget must stay well below the reply budget**: then a
+turn's writing keeps up with its admission and no backlog forms.
+
+The reply budget measured alone (step 3.3, on a clean machine, one flood, no command budget, 3
+rounds of 10 s, alternating; medians and ranges):
+
+| Budgets | Flood replies/s | Paced p50 | Paced p99 | Paced max | Paced PINGs sent of 5,000 |
+|---|---|---|---|---|---|
+| none:256 | 1.19 M (1.15–1.27) | 0.58 ms (0.53–0.80) | 0.86 ms (0.83–1.09) | 83–88 ms | 5,000 |
+| none:none | 1.34 M (1.30–1.37) | 6.06 ms (5.94–8.34) | 7.13 ms (7.06–9.58) | 7.7–13.2 ms | 1,205–1,677 |
+
+The reply budget alone lowers the paced p50 about tenfold, but not as fairness alone: it slows the
+flood's writing, its backlog reaches the output limit, and reading from it stops (flood throughput
+11% lower); the price is the 83–88 ms GC pauses above. An earlier comparison (none at 520cdf1, p50
+7.71 ms, against none:256 at 5762bfb, p50 0.79 ms) also mixed two machine states; the numbers in
+this table come from one session.
 
 **States of one connection.** `OP_WRITE` follows the rule above in every open state.
 
@@ -414,6 +437,109 @@ the decision, and the strongest argument against it is stated:
 so it understates waiting time (coordinated omission): its p99 is the p99 of requests it managed to
 send, not of a fixed arrival rate. Client and server share the machine's 8 cores. Strata saves
 nothing to disk yet; `redis-server` runs with persistence off for the same reason.
+
+#### The measurements (step 3.3)
+
+`scripts/bench-servers.sh` on 666a6b5 (the servers' code is that of step 3.2), 5 rounds, the
+owner's Mac (Mac15,12, 8 cores, 16 GiB, macOS 27.3, Temurin 21.0.13.1, on AC power), swap 0, load
+average 2.0–4.4. Both Strata servers with `-Xms256m -Xmx2g -XX:+UseG1GC
+-XX:NativeMemoryTracking=summary` and a GC log; `redis-server` 8.12.2 with `save ""` and
+`appendonly no` (its defaults are `save 3600 1 300 100 60 10000`, `appendonly no`). 200,000 requests
+per case (1,000,000 pipelined), 3-byte values, one key. Every case of every round passed its checks
+(no failed connection, no error reply, every request completed). 7 of the 15 server runs were
+flagged BUSY (another process above 20% of a core in a 1 s sample, mostly `mds_stores` or a
+browser before the server started); the event loop's ranges, 4 of whose 5 runs were flagged, are
+the narrowest, so the flags do not change any comparison below. Every round is in the results log.
+
+Throughput, thousand requests/s, median (range):
+
+| Case | threads | event-loop | redis-server | event-loop vs threads |
+|---|---|---|---|---|
+| SET, 50 clients | 104.0 (92.0–105.1) | 141.4 (139.5–143.6) | 145.2 (144.9–145.9) | +36%: real |
+| GET, 50 clients | 105.0 (102.7–109.3) | 144.0 (140.8–145.6) | 144.8 (144.5–145.9) | +37%: real |
+| SET, 500 clients | 104.0 (99.6–108.7) | 141.3 (135.0–142.8) | 142.6 (142.0–143.0) | +36%: real |
+| GET, 500 clients | 108.4 (105.9–117.7) | 141.7 (140.6–142.5) | 143.9 (142.6–144.0) | +31%: real |
+| SET, 5,000 clients | 94.9 (92.3–97.5) | 118.2 (116.5–119.6) | 124.5 (123.5–125.0) | +25%: real |
+| GET, 5,000 clients | 97.4 (95.2–99.8) | 117.6 (117.4–118.6) | 123.0 (122.7–123.8) | +21%: real |
+| SET, -P 16, 50 clients | 673 (645–684) | 712 (683–722) | 1,256 (1,252–1,263) | +6%: none shown |
+| GET, -P 16, 50 clients | 883 (833–894) | 828 (787–832) | 1,645 (1,600–1,653) | −6%: none shown |
+
+p99 in ms, median (range). These understate waiting time: `redis-benchmark` sends a client's next
+request only after its reply.
+
+| Case | threads | event-loop | redis-server | event-loop vs threads |
+|---|---|---|---|---|
+| SET, 50 clients | 0.479 (0.463–0.607) | 0.503 (0.471–0.527) | 0.199 (0.199–0.199) | none shown |
+| GET, 50 clients | 0.455 (0.415–0.543) | 0.255 (0.215–0.487) | 0.199 (0.199–0.199) | none shown (ranges overlap) |
+| SET, 500 clients | 5.32 (5.19–5.83) | 3.94 (3.03–6.07) | 2.47 (2.20–2.99) | none shown (ranges overlap) |
+| GET, 500 clients | 4.58 (3.92–4.78) | 3.58 (2.71–3.93) | 3.29 (2.82–4.25) | none shown (ranges overlap) |
+| SET, 5,000 clients | 158 (141–179) | 166 (163–171) | 161 (156–163) | none shown |
+| GET, 5,000 clients | 162 (143–189) | 164 (154–169) | 156 (151–159) | none shown |
+| SET, -P 16 | 1.81 (1.54–2.03) | 1.29 (1.22–1.38) | 0.72 (0.71–0.82) | −29%: real |
+| GET, -P 16 | 1.01 (0.99–1.17) | 1.16 (1.14–1.18) | 0.58 (0.58–0.59) | none shown |
+
+p50 was lower for the event loop in every case (for example 0.207 against 0.303 ms, SET with 50
+clients; 23.8 against 28.0 ms, SET with 5,000). With 5,000 clients all three servers, `redis-server`
+included, have a p99 of about 160 ms and maxima of 180 to 660 ms: that case is dominated by
+5,000 clients connecting through a listen backlog of 128 (`kern.ipc.somaxconn`) and one client
+thread, not by the server. The full table, with p50 and max, is in the results log.
+
+Memory, MiB, median of 5 (the ranges are within a few percent except where shown):
+
+| Server | Point | RSS | Heap used after a full GC | Platform thread stacks (NMT) |
+|---|---|---|---|---|
+| threads | start | 52.0 | 1.6 | 70.4 (35 threads) |
+| threads | 5,000 idle connections | 601 (562–611) | 422.6 | 78.5 (39 threads) |
+| threads | after the load | 394 (370–500) | 1.8 | 84.5 |
+| event-loop | start | 50.6 | 1.5 | 56.3 (28 threads) |
+| event-loop | 5,000 idle connections | 67.2 | 10.5 | 56.3 (28 threads) |
+| event-loop | after the load | 268 (263–286) | 1.7 | 56.3 |
+| redis-server | 5,000 idle connections | 46.6 | 14.5 (`used_memory`) | n/a |
+
+Per idle connection: about 86 KiB of heap for the threads server (its 16 KiB input and 64 KiB output
+buffers, allocated at connect, and two parked virtual threads), about 1.8 KiB for the event loop.
+RSS after the load stays high on both (the JVM keeps memory it no longer uses; heap after a full
+GC is back to 2 MiB). NMT on macOS counts a thread's whole reserved stack as committed, so the stack
+figures are an upper bound.
+
+GC pauses per server process during the load (the full GCs the memory steps ask for left out):
+threads 82 pauses (75–90), longest 11.4 ms (8.5–21.4), 200 ms in all; event loop 27 pauses, longest
+3.4 ms (3.3–4.5), 23 ms in all. No other full GC in either.
+
+#### Proposed default: the event loop (not yet decided)
+
+Applying the rule above:
+
+1. Many connections: the event loop has a real throughput advantage in all four cases with 500 and
+   5,000 clients (+21% to +36%), and a real disadvantage in none. It wins under rule 2.
+2. Memory: with 5,000 idle connections, heap after a full GC plus thread stacks is 66.8 MiB against
+   501 MiB (−87%), a real difference and more than half. It wins under rule 3.
+3. No real disadvantage elsewhere: with 50 clients it is faster (+36%, +37%), and pipelined its
+   throughput is within the spread (+6%, −6%) and its p99 for `SET` is lower. Rule 4 does not apply.
+4. No case was client-limited under the rule's definition (all three within 10%). But with 50 and 500
+   clients the event loop is within 3% of `redis-server`, which suggests one `redis-benchmark`
+   thread is close to its limit there; the event loop's lead in those cases is then a lower bound.
+
+So the data proposes `event-loop` as the default. **The default stays `threads` and this ADR stays
+Proposed until the owner approves.**
+
+**The strongest argument against.** Most of what the numbers measure may be the virtual-thread
+server's implementation rather than its model. Its per-connection cost (two virtual threads and two
+buffers of 80 KiB allocated at connect) explains the memory gap and likely much of the GC
+difference (82 pauses against 27); a reader and writer that hand every reply through a queue to a
+second thread could explain the throughput gap. Those could be changed (lazy buffers, one thread per
+connection) without the event loop's costs: three times the code (1,009 lines in `LoopConnection`,
+`EventLoop` and `LoopWakeups`, against 348 in `ThreadConnection`), a state machine per connection,
+and non-blocking credit paths with their own lost-wake-up hazards (planted Q18, Q21 and Q23 exist
+because each is easy to get wrong). And one loop thread caps all connections' encoding and socket
+calls at one core: pipelined, the threads server is level with it (`GET -P 16`: 883 against 828
+thousand/s, within the spread), which is where that cap would show first. Against that: the
+event loop has no pinning risk, its fairness under a flooding client is bounded by tested budgets,
+and the comparison was made on the code as it is, which is what the rule asks.
+
+Other considerations, as written in the rule: pinning (none found by `NoPinningTest`; a risk for the
+threads server only); slow clients (both pass `FairnessTest`; the loop sees stall progress per byte);
+the budgets' interaction (the command budget must stay well below the reply budget, section 2).
 
 ## Consequences
 

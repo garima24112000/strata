@@ -843,8 +843,87 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
   short burst of other work; one run, one machine. The maxima of the large budgets sit at 77 to
   108 ms, close together, which suggests one fixed cause (a server pause such as GC, or a delay in
   the kernel's TCP path); neither has been checked.
-- Root cause: not known. Next check, not done here: run the server with GC logging and compare the
-  times of the slow `PING`s with its pauses.
+- Root cause: not known at the time. Next check, not done here: run the server with GC logging and
+  compare the times of the slow `PING`s with its pauses. Done in step 3.3: for 1,024 or no command
+  budget they are server GC pauses over a reply backlog (entry below).
 - Fix commit: none (5762bfb adds the CPU samples to the benchmark).
 - Regression test: none; a benchmark observation.
 - Planted or real: real observation, not yet shown to be a bug.
+
+### 2026-12-19 · Step 3.3 · Q12 and Q12L were caught only by the time limit: the cleanup waited twice for the same thing
+- Symptom: since step 2.4, planted bugs Q12 and Q12L failed their test
+  (`ConnectionEndTest.clientClosingWithRepliesPendingReturnsEveryCredit`) on the 30 s time limit
+  ("timed out after 30 seconds"), so the test's own message was never shown; `planted.sh` counted
+  that as caught although the bug is marked "fail".
+- How found: the full planted runs (224e558 onwards); journal of step 3.2.
+- Minimal reproduction: `scripts/planted.sh Q12` on 13b1f07 (the report says `timeout`).
+- Root cause: three waits for the same leaked credit added up. The test waits 10 s for every credit
+  to come back and fails; then `TestServer.close` waits another 10 s for the same condition; then the
+  server's shutdown waits up to its 10 s timeout, 2 s more after closing the connections, and up to
+  2 s for the layer: about 34 s, past the 30 s limit, before the test's failure could be reported.
+- Fix commit: ac437b3. `TestServer.awaitIdle()` remembers a failed wait of the full limit, and
+  `close` then checks the credits at once instead of waiting again; the check itself is unchanged
+  and still fails (its error is added to the test's as suppressed). The limit was not raised and no
+  check was removed. `planted.sh` now reports MISSED for a "fail" bug whose test failed only on a
+  time limit, and `test-reports.sh` calls a failure "timeout" only when the test's time limit says
+  so ("time limit exceeded", or JUnit's "...() timed out after N"); a test's own timed wait
+  ("Read timed out", "timed out waiting for: ...") is the test's check.
+- Regression test: `scripts/planted.sh Q12 Q12L` on ac437b3: both caught on the assertion, 22.0 s
+  each. The saved reports of the last full run, judged by the new rule: only Q12 and Q12L would have
+  been MISSED (results log).
+- Planted or real: real (a test-infrastructure bug).
+
+### 2026-12-19 · Step 3.3 · netstat sometimes printed nothing, so the benchmark ran out of local ports
+- Symptom: in a trial of `scripts/bench-servers.sh`, `redis-benchmark` failed with "Could not
+  connect ... Can't assign requested address" although the script had checked that enough local
+  ports were free; the count of idle connections stayed at 0 while 5,000 were open.
+- How found: the first trial runs of the script, before it was committed.
+- Minimal reproduction: not reliable. With thousands of sockets open or in TIME_WAIT,
+  `netstat -an -p tcp` printed no line at all, not even its header, and exited 0, several times in a
+  row; a few minutes later the same command printed every socket. It happened from the script's
+  bash and from a plain `bash -c`, and not when tried from zsh at the same time; no environment
+  variable explained it.
+- Root cause: not known (netstat's, not Strata's). The script trusted an empty output as "no ports
+  in use", started the next 10,000 connections while about 11,000 were in TIME_WAIT (30 s here), and
+  ran out of the 16,384 local ports.
+- Fix commit: c7458fc (the script's first commit). The script counts sockets with the kernel's
+  `net.inet.tcp.pcbcount` (an upper bound: it includes the server's side and TIME_WAIT) and counts a
+  server's connections with `lsof` on its process. A second bug of the trials: `top | head` under
+  `pipefail` ended the script silently when `head` closed the pipe; the line limit is now in awk.
+- Regression test: none; the full run reached 5,000 idle connections in 15 of 15 server runs and no
+  case failed to connect.
+- Planted or real: real (a tooling surprise).
+
+### 2026-12-19 · Step 3.3 · The 77–108 ms PINGs with a large command budget are server GC pauses over a reply backlog
+- Symptom: with 1,024 commands per turn or no command budget (and the default 256 replies per turn),
+  single paced `PING`s of 77–108 ms in every run, also on a clean machine (entry above); never with
+  64:256, even at a higher flood rate, which argued against GC alone.
+- How found: `scripts/bench-fairness.sh --gc-log --slow-ms 20` (4fce3ba): a GC and safepoint log in
+  the server's, the flood's and the paced client's JVMs, with wall-clock times, and the send time of
+  every `PING` over 20 ms; `scripts/bench/slow-pings.py` lines them up.
+- Minimal reproduction: `scripts/bench-fairness.sh --budgets "64:256 none:256" --floods "0 1"
+  --rounds 3 --seconds 10 --gc-log --slow-ms 20`, then `python3 -I scripts/bench/slow-pings.py
+  build/bench-fairness/<run>`.
+- Result: with none:256 and one flood, 20 of 20 slow `PING`s (79–89 ms) fall inside a server
+  young-GC pause of the same length (79–88 ms, `G1 Evacuation Pause`, about 270–300 MB surviving
+  each). With 64:256 the server's pauses were at most 1.3 ms and no `PING` was slow. The client
+  JVMs had no GC pause. Without a flood, one `PING` per run took 32–40 ms: always the run's first
+  (sent at the start time), in no pause of any JVM, so it is the cold first request, not a pause.
+- Root cause: with no command budget a turn admits up to about 2,700 commands from the flood but
+  writes at most 256 of its replies, so its outbound queue grows until the output limit (16 MiB
+  counted) stops reading. A live heap histogram during such a run held about 246,700 `Reply`
+  objects (61 MB, about 250 bytes of heap per reply against 68 counted bytes); with 64:256, 2 MB.
+  Every young GC copies that backlog. The budget does not change the GC; it decides whether a
+  backlog forms. Ruled out: GC or safepoints in the client JVMs; Nagle with delayed ACK
+  (`TCP_NODELAY` is set on both ends); the machine's load (no run flagged BUSY in this check).
+- What was also measured: the reply budget alone, none:256 against none:none, one session,
+  alternating (ADR-001, section 2): p50 0.58 against 6.06 ms, but maxima of 83–88 ms against
+  7.7–13.2 ms, and flood throughput 1.19 against 1.34 M replies/s. The earlier statement that the
+  reply limit alone took p50 from 7.71 to 0.79 ms compared runs on two machine states (520cdf1 under
+  load, 5762bfb clean); in one session the factor is about ten, and it comes with these pauses.
+- Fix commit: none to the server: the chosen budgets (64:256) keep admission below writing. ADR-001
+  now says so. Open: ADR-002's 64 counted bytes per reply understate a small reply's heap cost about
+  fourfold, so a connection at its output limit can hold about 60 MB of heap.
+- Regression test: none; a benchmark observation. (`-Xlog` also rejected a file name with a colon,
+  the run folder `b64:256`; the name is quoted now, 4fce3ba.)
+- Planted or real: real (a configuration interaction, not a bug in the chosen configuration).

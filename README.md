@@ -18,8 +18,9 @@ server for `PING`, `ECHO`, `GET`, `SET`, `DEL`, `EXISTS` and `QUIT`
 ([ADR-001](docs/adr/001-server.md), proposed): virtual threads (the default) and a NIO event loop
 (`--server event-loop`). The whole server suite runs against both; the event loop limits what one
 connection gets in each turn (64 commands, 256 replies, 16 KiB read, 64 KiB written), values chosen
-from measurements in the [results log](results/results-log.md); which layer is the default is
-decided in step 3.3 from measurements. Its commit stage commits at
+from measurements in the [results log](results/results-log.md). Which layer is the default is
+decided from `redis-benchmark` measurements of both (ADR-001, section 6): the data proposes the
+event loop, not yet decided, so the default is still virtual threads. Its commit stage commits at
 once and **persists nothing**: every write is lost when the server stops. It is tested with
 `redis-cli` and Jedis, and compared byte for byte with a real `redis-server` by `scripts/compat.sh`
 (below), against both connection layers; every difference found is fixed or listed in
@@ -127,6 +128,43 @@ that test one layer's own mechanism (tagged `layer-independent`, run once). `scr
 measures the event loop's fairness: a server and several clients, each in its own JVM, with flooding
 clients and one paced client (see the script's header). It measures, so it is not part of
 `scripts/ci.sh`; every number it gives is recorded in the results log.
+
+## Benchmark the two servers
+
+`scripts/bench-servers.sh` runs `redis-benchmark` against both connection layers and, as a
+reference only, a real `redis-server` with persistence off (Strata saves nothing to disk yet):
+`SET` and `GET` with 50, 500 and 5,000 clients and pipelined (`-P 16`, 50 clients), 5 rounds, a
+fresh server process per server per round, plus memory (RSS, heap after a full GC, thread stacks) at
+start, with 5,000 idle connections and after the load, and each server's GC pauses. It takes about
+25 minutes, writes everything to `build/bench-servers/<commit>-<time>/` (`summary.md`, `raw.tsv`,
+`memory.tsv`, `gc.tsv`, `session.txt`, and each tool's output), and refuses to start if the load
+average is above 4 or more than 512 MB of swap is in use. Close other work first: a run where another
+process used more than 20% of a core is flagged BUSY. It needs `redis-server`, `redis-benchmark`
+and `redis-cli` (Homebrew's `redis`), a JDK 21 with `jcmd`, and `python3`. It changes no system
+setting; the macOS limits it meets (listen backlog 128, local ports in TIME_WAIT) are recorded in
+`session.txt`. `redis-benchmark` sends a client's next request only after the reply, so its
+latencies understate waiting time.
+
+A short check, about 1 minute 15 seconds (2 rounds, both Strata servers, 50 clients and `-P 16`,
+no idle step and no `redis-server`):
+
+```
+scripts/bench-servers.sh --quick
+```
+
+It ends with the summary. Compare with the results log (666a6b5 and c7458fc, the owner's 8-core Mac).
+Throughput, thousand requests/s:
+
+| Case | threads | event-loop |
+|---|---|---|
+| `SET`, 50 clients | 92–105 | 135–144 |
+| `GET`, 50 clients | 103–112 | 141–146 |
+| `SET`, `-P 16` | 645–703 | 683–722 |
+| `GET`, `-P 16` | 833–903 | 787–832 |
+
+On another machine the numbers differ, but the event loop should be about a third faster than
+virtual threads with 50 clients, the two should be level pipelined, and "Rounds left out of the
+medians" should say none.
 
 ## Troubleshooting
 
