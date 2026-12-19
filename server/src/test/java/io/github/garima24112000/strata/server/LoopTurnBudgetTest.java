@@ -166,4 +166,26 @@ class LoopTurnBudgetTest {
                     + EventLoop.WRITE_BUDGET / "+PONG\r\n".length() + " fit in the staging buffer");
         }
     }
+
+    /**
+     * The byte budget: one turn reads at most 16 KiB, even when one large request has much more
+     * waiting (the command budget does not bound a single command). About three reads' worth of one
+     * SET's bytes are in the server's receive buffer when the loop is let go.
+     */
+    @Test
+    void oneTurnReadsAtMostTheByteBudgetOfALargeRequest() throws Exception {
+        try (TestServer t = server(ServerConfig.defaults(), ControllableCommitStage.running())) {
+            RespClient c = t.client(0, CLIENT_SEND_BUFFER);
+            LoopConnection conn = (LoopConnection) t.onlyConnection();
+            int value = 3 * EventLoop.READ_BUDGET + c.socket.getSendBufferSize();
+            byte[] set = RespClient.command("SET".getBytes(StandardCharsets.US_ASCII), "big".getBytes(StandardCharsets.US_ASCII),
+                    new byte[value]);
+            CountDownLatch release = holdTheLoop(t);
+            sendWhileHeld(c, set);
+            release.countDown();
+            assertEquals("+OK\r\n", c.readText());
+            assertTrue(set.length - c.socket.getSendBufferSize() > 2 * EventLoop.READ_BUDGET, "precondition");
+            assertEquals(EventLoop.READ_BUDGET, conn.mostReadInOneTurn, "bytes read in one turn");
+        }
+    }
 }

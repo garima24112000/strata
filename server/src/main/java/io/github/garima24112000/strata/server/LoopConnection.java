@@ -41,6 +41,8 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
     private volatile boolean parkedForConnectionCredit;
     /** The most commands admitted in one turn so far (tests). */
     volatile int mostAdmittedInOneTurn;
+    /** The most bytes read from the socket in one turn so far (tests). */
+    volatile int mostReadInOneTurn;
     /** The most replies taken from the outbound queue in one turn so far (tests). */
     volatile int mostRepliesInOneTurn;
     /** Input bytes copied into kept input so far (tests): each byte at most once. */
@@ -62,6 +64,8 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
     private boolean freed;
     /** Commands admitted in the current turn, a resumed parked command included. */
     private int admittedThisTurn;
+    /** Bytes read from the socket in the current turn. */
+    private int readThisTurn;
     /** The turn's command budget was used up with input left: served again next turn. */
     private boolean budgetUsedUp;
 
@@ -178,6 +182,7 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
             return;
         }
         admittedThisTurn = 0;
+        readThisTurn = 0;
         budgetUsedUp = false;
         if (!isClosed()) {
             admitAndRead();
@@ -268,6 +273,10 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
         if (n < 0) {
             endOfInput();
             return;
+        }
+        readThisTurn += n;
+        if (readThisTurn > mostReadInOneTurn) {
+            mostReadInOneTurn = readThisTurn;
         }
         in.flip();
         parse(in);
