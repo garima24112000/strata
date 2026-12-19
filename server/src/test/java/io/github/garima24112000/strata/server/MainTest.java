@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /** The production main: options, and the warning that nothing is persisted. */
-@Tag("layer-independent") // starts no server, or tests virtual threads only: runs once, in :server:test
+@Tag("layer-independent") // tests Main's options; each server it starts names its layer: runs once, in :server:test
 class MainTest {
 
     @Test
@@ -43,15 +43,18 @@ class MainTest {
 
     @Test
     void startWarnsThatNothingIsPersistedAndServes() throws Exception {
-        RecordingLog log = new RecordingLog();
-        StrataServer server = Main.start(ServerConfig.defaults().withPort(0), log, cause -> { });
-        try (RespClient c = new RespClient(server.address())) {
-            c.send("SET", "k", "v");
-            assertEquals("+OK\r\n", c.readText());
-        } finally {
-            server.close();
+        for (ServerConfig.Layer layer : ServerConfig.Layer.values()) {
+            RecordingLog log = new RecordingLog();
+            StrataServer server = Main.start(ServerConfig.defaults().withPort(0).withConnectionLayer(layer), log, cause -> { });
+            try (RespClient c = new RespClient(server.address())) {
+                c.send("SET", "k", "v");
+                assertEquals("+OK\r\n", c.readText());
+            } finally {
+                server.close();
+            }
+            assertTrue(log.contains("WARN Strata persists nothing yet"), layer + ": " + log.lines());
+            assertTrue(log.contains("connection layer: " + Main.layerName(layer)), layer + ": " + log.lines());
+            assertTrue(server.awaitIdle(TestServer.LIMIT), layer + ": " + server.creditSnapshot());
         }
-        assertTrue(log.contains("WARN Strata persists nothing yet"), log.lines().toString());
-        assertTrue(server.awaitIdle(TestServer.LIMIT), server.creditSnapshot().toString());
     }
 }

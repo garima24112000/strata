@@ -41,7 +41,7 @@ public final class Main {
         log.warn(NOT_PERSISTED);
         StrataServer server = StrataServer.start(config, new ImmediateCommitStage(), log, onFatal);
         log.info("Strata listening on " + server.address() + " (RESP2: PING ECHO GET SET DEL EXISTS QUIT; connection layer: "
-                + config.connectionLayer().name().toLowerCase(java.util.Locale.ROOT).replace('_', '-') + ")");
+                + layerName(config.connectionLayer()) + ")");
         return server;
     }
 
@@ -68,14 +68,24 @@ public final class Main {
                         throw new IllegalArgumentException("unknown address: " + value);
                     }
                 }
-                case "--server" -> config = config.withConnectionLayer(switch (value) {
-                    case "threads" -> ServerConfig.Layer.THREADS;
-                    case "event-loop" -> ServerConfig.Layer.EVENT_LOOP;
-                    default -> throw new IllegalArgumentException("unknown server: " + value + " (threads or event-loop)");
-                });
+                case "--server" -> config = config.withConnectionLayer(layer(value));
                 default -> throw new IllegalArgumentException("unknown option: " + a);
             }
         }
         return config;
+    }
+
+    /** The value of {@code --server}: {@code threads} or {@code event-loop}. */
+    static ServerConfig.Layer layer(String value) {
+        return switch (value) {
+            case "threads" -> ServerConfig.Layer.THREADS;
+            case "event-loop" -> ServerConfig.Layer.EVENT_LOOP;
+            default -> throw new IllegalArgumentException("unknown server: " + value + " (threads or event-loop)");
+        };
+    }
+
+    /** The name {@code --server} takes for {@code layer}. */
+    static String layerName(ServerConfig.Layer layer) {
+        return layer == ServerConfig.Layer.EVENT_LOOP ? "event-loop" : "threads";
     }
 }

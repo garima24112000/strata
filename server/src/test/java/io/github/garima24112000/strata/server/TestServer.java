@@ -22,13 +22,24 @@ import java.util.function.Function;
  */
 final class TestServer implements AutoCloseable {
     static final Duration LIMIT = Duration.ofSeconds(10);
+    /** Set by the Gradle task that runs the suite: see {@link #taskLayer()}. */
+    static final String LAYER_PROPERTY = "strata.test.server";
+
     /**
-     * The connection layer every test server uses: {@code -Dstrata.test.server=event-loop} (the
-     * {@code :server:testEventLoop} task) or threads (the default, {@code :server:test}). So the
-     * same tests run against both servers (ADR-001).
+     * The connection layer a test server uses unless the test names one: {@code threads} in
+     * {@code :server:test}, {@code event-loop} in {@code :server:testEventLoop}, so the same tests run
+     * against both servers (ADR-001). Each task sets it explicitly, and a missing or unknown value
+     * fails: the suite never follows {@code ServerConfig}'s production default, so changing that
+     * default cannot change which server a test covers.
      */
-    static final ServerConfig.Layer LAYER = "event-loop".equals(System.getProperty("strata.test.server"))
-            ? ServerConfig.Layer.EVENT_LOOP : ServerConfig.Layer.THREADS;
+    static ServerConfig.Layer taskLayer() {
+        String value = System.getProperty(LAYER_PROPERTY);
+        if (value == null) {
+            throw new IllegalStateException("-D" + LAYER_PROPERTY + " is not set: run the server tests through "
+                    + ":server:test (threads) or :server:testEventLoop (event-loop), or name a layer in the test");
+        }
+        return Main.layer(value);
+    }
 
     final StrataServer server;
     final ControllableCommitStage stage;
@@ -52,7 +63,7 @@ final class TestServer implements AutoCloseable {
     }
 
     TestServer(ServerConfig config, ControllableCommitStage stage, ReplyObserver observer) throws IOException {
-        this(config, stage, observer, LAYER);
+        this(config, stage, observer, taskLayer());
     }
 
     /** With a connection layer chosen by the test, whatever the test task asked for. */

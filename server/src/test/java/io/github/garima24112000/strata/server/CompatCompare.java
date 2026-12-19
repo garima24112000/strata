@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit;
  * longer differs, fails the run.
  *
  * <p>Arguments: {@code --redis-server PATH --strata-classpath CP --known FILE --out DIR
- * [--server threads|event-loop]}. Strata's outcome of every case (its full reply bytes, escaped, and
+ * --server threads|event-loop} (required: the run names its connection layer). Strata's outcome of every case (its full reply bytes, escaped, and
  * how the connection ended) is also written to {@code DIR/strata-outcomes.txt}, so that
  * scripts/compat.sh can check that both connection layers answered every case the same.
  */
@@ -352,19 +352,15 @@ public final class CompatCompare {
             opts.put(args[i], args[i + 1]);
         }
         String redisServer = opts.get("--redis-server");
-        String server = opts.getOrDefault("--server", "threads");
-        ServerConfig.Layer layer = switch (server) {
-            case "threads" -> ServerConfig.Layer.THREADS;
-            case "event-loop" -> ServerConfig.Layer.EVENT_LOOP;
-            default -> throw new IllegalArgumentException("--server threads or event-loop: " + server);
-        };
+        String server = opts.get("--server");
         String classpath = opts.get("--strata-classpath");
         Path knownFile = Path.of(opts.get("--known"));
         Path outDir = Path.of(opts.get("--out"));
-        if (redisServer == null || classpath == null) {
-            System.err.println("compat: --redis-server and --strata-classpath are required");
+        if (redisServer == null || classpath == null || server == null) {
+            System.err.println("compat: --redis-server, --strata-classpath and --server (threads or event-loop) are required");
             System.exit(2);
         }
+        ServerConfig.Layer layer = Main.layer(server);
         Files.createDirectories(outDir);
         Map<String, String> known = readKnown(knownFile);
 

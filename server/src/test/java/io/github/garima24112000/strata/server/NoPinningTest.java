@@ -25,7 +25,7 @@ import org.junit.jupiter.api.Test;
  * {@code jdk.VirtualThreadPinned} is recorded in-process with no threshold. A deliberate pin first
  * shows that the recording would see one.
  */
-@Tag("layer-independent") // starts no server, or tests virtual threads only: runs once, in :server:test
+@Tag("layer-independent") // the virtual-thread server only (it records pinned virtual threads): runs once, in :server:test
 class NoPinningTest {
     private static final int CONNECTIONS = 500;
     private static final Object MONITOR = new Object();
@@ -64,7 +64,8 @@ class NoPinningTest {
     void fiveHundredConnectionsPinNothing() throws Exception {
         ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
         List<RecordedEvent> events;
-        try (TestServer t = new TestServer(ServerConfig.defaults(), ControllableCommitStage.running())) {
+        try (TestServer t = new TestServer(ServerConfig.defaults(), ControllableCommitStage.running(), ReplyObserver.NONE,
+                ServerConfig.Layer.THREADS)) {
             List<RespClient> clients = new ArrayList<>();
             for (int i = 0; i < CONNECTIONS; i++) {
                 clients.add(t.client());
