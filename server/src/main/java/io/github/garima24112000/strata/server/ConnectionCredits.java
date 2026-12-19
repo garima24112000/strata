@@ -60,9 +60,14 @@ public final class ConnectionCredits {
         this(maxCommands, maxRequestBytes, outputLimit, stallTime, System::nanoTime, null);
     }
 
-    /** With a listener that signals the event loop when a wait it recorded may be over. */
-    public ConnectionCredits(int maxCommands, long maxRequestBytes, long outputLimit, Duration stallTime, Runnable listener) {
-        this(maxCommands, maxRequestBytes, outputLimit, stallTime, System::nanoTime, listener);
+    /**
+     * With a listener that signals the event loop when a wait it recorded may be over. A factory,
+     * not a constructor: a method reference that returns a number would otherwise match the clock
+     * constructor's {@code LongSupplier} as well as a {@code Runnable}.
+     */
+    public static ConnectionCredits withListener(int maxCommands, long maxRequestBytes, long outputLimit, Duration stallTime,
+            Runnable listener) {
+        return new ConnectionCredits(maxCommands, maxRequestBytes, outputLimit, stallTime, System::nanoTime, listener);
     }
 
     ConnectionCredits(int maxCommands, long maxRequestBytes, long outputLimit, Duration stallTime, LongSupplier clock) {
