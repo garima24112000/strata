@@ -106,7 +106,8 @@ echo "commit ${commit}${dirty}; patch ${patch:-none}; flood pause ${pause} ms; l
 printf 'round\tbudget\tfloods\tflood_replies_per_s\tpaced_count\tp50_us\tp99_us\tmax_us\tload_1min\tother_before\tother_during\tflag\n' | tee "$out/results.tsv"
 # gc_flags ROLE RUNDIR: the JVM flags of one process
 gc_flags() {
-  [ "$gclog" = 1 ] && printf '%s' "-Xlog:gc,safepoint:file=$2/gc-$1.log:time,uptime,level,tags"
+  # The file name is quoted for -Xlog: a run's folder name has a colon (b64:256).
+  [ "$gclog" = 1 ] && printf '%s' "-Xlog:gc,safepoint:file=\"$2/gc-$1.log\":time,uptime,level,tags"
   return 0
 }
 budgets_rev=$(echo "$budgets" | awk '{ for (i = NF; i > 0; i--) printf "%s%s", $i, (i > 1 ? " " : "") }')
