@@ -24,12 +24,15 @@ import java.util.concurrent.locks.LockSupport;
  *       replies read between START_MILLIS (epoch) and SECONDS later, per second. With PAUSE_MILLIS,
  *       the reader stops for that long after every 1 MiB, so replies pile up on the server and are
  *       then written as fast as the client takes them.
- *   <li>{@code paced PORT START_MILLIS SECONDS INTERVAL_MICROS}: one connection; one inline
+ *   <li>{@code paced PORT START_MILLIS SECONDS INTERVAL_MICROS [SLOW_MILLIS]}: one connection; one inline
  *       {@code PING} at each multiple of the interval, waiting for its reply before the next (a PING
  *       whose time has passed is sent at once). Prints the count and the p50, p99 and largest time
  *       from sending a PING to reading its reply. A count below SECONDS / INTERVAL means the replies
  *       were too slow to keep the pace. (Measured from the due time instead, one slow phase would
  *       add its delay to every later PING, and the numbers would grow with the run's length.)
+ *       With SLOW_MILLIS, every PING that took longer is also printed, after that line, as
+ *       {@code slow SENT_EPOCH_MILLIS LATENCY_MILLIS} (the send time on the wall clock, to three
+ *       decimals), so it can be lined up with the GC logs of the JVMs.
  * </ul>
  */
 public final class LoopFairnessBench {
@@ -45,7 +48,7 @@ public final class LoopFairnessBench {
             case "flood" -> flood(Integer.parseInt(args[1]), Long.parseLong(args[2]), Integer.parseInt(args[3]),
                     args.length > 4 ? Integer.parseInt(args[4]) : 0);
             case "paced" -> paced(Integer.parseInt(args[1]), Long.parseLong(args[2]), Integer.parseInt(args[3]),
-                    Integer.parseInt(args[4]));
+                    Integer.parseInt(args[4]), args.length > 5 ? Integer.parseInt(args[5]) : 0);
             default -> throw new IllegalArgumentException("server, flood or paced: " + args[0]);
         }
     }
@@ -131,15 +134,20 @@ public final class LoopFairnessBench {
         writer.join(1000);
     }
 
-    private static void paced(int port, long startMillis, int seconds, int intervalMicros) throws Exception {
+    private static void paced(int port, long startMillis, int seconds, int intervalMicros, int slowMillis)
+            throws Exception {
         Socket s = connect(port);
         OutputStream out = s.getOutputStream();
         InputStream in = s.getInputStream();
         byte[] reply = new byte[PONG_LENGTH];
         int max = (int) (seconds * 1_000_000L / intervalMicros);
         long[] latency = new long[max];
+        long[] sentAt = new long[max];
         sleepUntil(startMillis);
         long start = System.nanoTime();
+        // The wall clock at the start, to turn send times into epoch times for the slow PINGs.
+        long wallAtStartNanos = System.currentTimeMillis() * 1_000_000L;
+        long nanoAtStart = System.nanoTime();
         long end = start + seconds * 1_000_000_000L;
         int n = 0;
         for (int i = 0; i < max; i++) {
@@ -161,12 +169,21 @@ public final class LoopFairnessBench {
                 }
                 got += r;
             }
+            sentAt[n] = sent;
             latency[n++] = System.nanoTime() - sent;
         }
         long[] sorted = Arrays.copyOf(latency, n);
         Arrays.sort(sorted);
         System.out.printf(Locale.ROOT, "paced count %d p50_us %.0f p99_us %.0f max_us %.0f%n", n,
                 sorted[n / 2] / 1e3, sorted[Math.min(n - 1, (int) (n * 0.99))] / 1e3, sorted[n - 1] / 1e3);
+        if (slowMillis > 0) {
+            for (int i = 0; i < n; i++) {
+                if (latency[i] > slowMillis * 1_000_000L) {
+                    System.out.printf(Locale.ROOT, "slow %.3f %.3f%n",
+                            (wallAtStartNanos + (sentAt[i] - nanoAtStart)) / 1e6, latency[i] / 1e6);
+                }
+            }
+        }
         s.close();
     }
 }
