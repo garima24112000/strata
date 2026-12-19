@@ -747,7 +747,8 @@ They still apply to the threads server only; their event-loop versions come in s
   with one. Throughput was mixed: over all unpaused runs, the budget's mean flood throughput was
   1.5% higher with one flood and 4.7% lower with eight, where the unbudgeted runs also varied less.
   Single `PING`s of 70 to 250 ms appeared in some runs of every configuration, with and without
-  budgets; not explained yet.
+  budgets; not explained yet (the machine's load at the time is a possible cause: see the entry of
+  2026-12-19 below).
 - Decision: a turn admits at most 64 commands and takes at most 256 replies (ADR-001, section 2,
   which stays Proposed). When the command budget is used up with input left, the rest is kept
   (copied once, then parsed in place), `OP_READ` stays off, and the connection is served again in
@@ -802,3 +803,48 @@ waits for its 10 s timeout, so the 30 s limit ends the test first and its messag
 replies are discarded and every credit returns") is not shown. Q12 has failed this way in every
 full run since step 2.4 (224e558, 93dce54, 0932816); `planted.sh` counts a time-limit failure as
 a "fail". Not changed in this step: it needs a decision about `TestServer` or about the script.
+
+### 2026-12-19 · Step 3.2 · The 70 to 250 ms PINGs: the machine's load is a possible cause, not a proven one
+- Symptom: in the fairness runs of step 3.2 (520cdf1, 5c1f0dc), single paced `PING`s took 70 to
+  250 ms in some runs of every configuration, with and without budgets.
+- Machine state during those runs: probably about 7 GB of swap in use, Docker's virtual machine at
+  about 50% CPU and `duetexpertd` at about 86% CPU. This was not recorded by the script, so it is
+  an estimate, and a possible cause of the slow `PING`s, not a proven one.
+- Clean state for comparison: after a restart, at 00:42 on 2026-12-19, swap 0, load average 1.96
+  and falling, no process above 0.3% CPU. macOS background services (`duetexpertd`,
+  `siriactionsd`, `mds_stores`, `mobileassetd`) can start again at any time: `mobileassetd` was at
+  about 80% two minutes later and quiet again before the run.
+- How measured: `scripts/bench-fairness.sh` now takes a 1 s `top` sample before the server starts
+  and one in the middle of the measuring window, keeps the busiest processes outside the benchmark,
+  and flags a run BUSY when one of them is above 20% of a core (5762bfb). Then the same run as
+  520cdf1: `--rounds 3 --seconds 10`, budgets 64, 256, 1,024 and none, 1 and 8 floods, on
+  5762bfb. Swap stayed at 0; load average 2.5 to 5.2. Note that a budget given as one number keeps
+  the default of 256 replies per turn, which 520cdf1 did not have, so only "64" (= 64:256, the
+  chosen budgets) has an earlier run with the same configuration (5c1f0dc).
+- Result (medians of 3 rounds; maxima of each round; every run is in the results log):
+
+  | Budget | Floods | p50 / p99 | Maxima | BUSY runs |
+  |---|---|---|---|---|
+  | 64:256 | 1 | 0.10 / 0.20 ms | 1, 1, 1 ms | 0 |
+  | 256 | 1 | 0.67 / 0.87 ms | 3, 56, 2 ms | 1 (the 56 ms run: `duetexpertd` 32% during it) |
+  | 1,024 | 1 | 0.78 / 1.06 ms | 99, 87, 83 ms | 2 |
+  | none | 1 | 0.79 / 1.12 ms | 82, 84, 98 ms | 1 |
+  | 64:256 | 8 | 0.60 / 0.87 ms | 28, 7, 7 ms | 0 |
+  | 256 | 8 | 4.33 / 4.95 ms | 15, 13, 12 ms | 0 |
+  | 1,024 | 8 | 4.75 / 16.47 ms | 82, 90, 108 ms | 0 |
+  | none | 8 | 4.64 / 12.71 ms | 82, 94, 77 ms | 0 |
+
+  With the chosen budgets (64:256) and one flood, no slow `PING` remained: maxima of 1 ms in 3 of
+  3 rounds, against 3 to 144 ms in the 7 runs of 64:256 at 5c1f0dc (load 4 to 5). For this
+  configuration the clean state agrees with the machine's load as the cause. With 1,024 commands
+  per turn or no command budget, `PING`s of 77 to 108 ms remained in all 12 runs, 9 of them not
+  flagged BUSY, so the machine's load does not explain those.
+- Limits: the two samples cover about 2 s of each run, so an unflagged run may still have had a
+  short burst of other work; one run, one machine. The maxima of the large budgets sit at 77 to
+  108 ms, close together, which suggests one fixed cause (a server pause such as GC, or a delay in
+  the kernel's TCP path); neither has been checked.
+- Root cause: not known. Next check, not done here: run the server with GC logging and compare the
+  times of the slow `PING`s with its pauses.
+- Fix commit: none (5762bfb adds the CPU samples to the benchmark).
+- Regression test: none; a benchmark observation.
+- Planted or real: real observation, not yet shown to be a bug.
