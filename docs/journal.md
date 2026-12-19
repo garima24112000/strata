@@ -693,3 +693,18 @@ They still apply to the threads server only; their event-loop versions come in s
   test limit, until the callback has reported the error, then check what it reported.
 - Regression test: the two tests; repeated runs in the step report.
 - Planted or real: real (a test bug).
+
+### 2026-12-18 · Step 3.1 · CI stopped listing the tries of a jqwik property that has a tag
+- Symptom: `scripts/ci.sh --publish` on a15cff3 passed and reported 9 jqwik properties run, but
+  listed tries for 8: `CodecTest.anyRequestDecodesWithoutThrowingAndErrorsArePrintable` was missing.
+  On d63c14d it was listed.
+- How found: reading the CI output of step 3.1 against the earlier run.
+- Minimal reproduction: `scripts/test-reports.sh tries` on that run's reports printed 8 lines.
+- Root cause: `CodecTest` got jqwik's `@Tag("layer-independent")` in step 3.1, so that it runs
+  once. jqwik then reports the property under the key `[layer-independent] CodecTest:anyRequest...`,
+  and `test-reports.sh` skips report keys that begin with `[`. Nothing failed; the listing that
+  CI must print for every property silently lost one.
+- Fix commit: the commit that adds this entry. A tag prefix in front of a `Class:method` key is
+  dropped before the key is used; the same reports now list all 9 properties.
+- Regression test: none automatic; the CI output of the next run lists 9 properties for 9 run.
+- Planted or real: real (a script bug made visible by the new tag).

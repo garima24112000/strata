@@ -65,8 +65,10 @@ case "$cmd" in
     ;;
   tries)
     # jqwik publishes its report as a report entry keyed "Class:method", with lines "tries = N" etc.
+    # A property with jqwik tags gets them in front of its key: "[tag] Class:method"; they are dropped.
     awk '
-      /<entry key="/ { match($0, /<entry key="[^"]*"/); k = substr($0, RSTART + 12, RLENGTH - 13); t = ""; c = ""; s = "" }
+      /<entry key="/ { match($0, /<entry key="[^"]*"/); k = substr($0, RSTART + 12, RLENGTH - 13); t = ""; c = ""; s = ""
+                       if (k ~ /^\[[^]]*\] [^ ]+:[^ ]+$/) sub(/^\[[^]]*\] /, "", k) }
       /^tries = [0-9]+/ { t = $3 }
       /^checks = [0-9]+/ { c = $3 }
       /^seed = / { s = $3 }
