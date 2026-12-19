@@ -204,6 +204,56 @@ copied a slice at a time, or a carried unwritten rest) is not cut by the reply b
 already bounded by the 64 KiB. If the budget is used up just as the queue empties, the next turn
 finds nothing to write and switches `OP_WRITE` off: one extra turn, not a spin.
 
+**The values: 64 commands and 256 replies per turn**, chosen from step 3.2's measurements
+(`scripts/bench-fairness.sh`; every run is in the results log). The server, each flooding client
+and one paced client run in separate JVMs on the owner's 8-core Mac. A flooding client pipelines
+inline `PING`s back to back; the paced client sends one `PING` every 2 ms and waits for its reply;
+3 rounds of 10 s, configurations interleaved. Medians of the 3 rounds:
+
+| Commands per turn | Floods | Flood replies/s | Paced p50 | Paced p99 | Paced PINGs sent of 5,000 |
+|---|---|---|---|---|---|
+| 64 | 1 | 1.23 M | 0.12 ms | 0.40 ms | 5,000 |
+| 256 | 1 | 1.21 M | 0.40 ms | 1.55 ms | 5,000 |
+| 1,024 | 1 | 1.30 M | 2.05 ms | 3.20 ms | 4,497–4,786 |
+| none | 1 | 1.21 M | 7.71 ms | 10.79 ms | 1,117–1,496 |
+| 64 | 8 | 1.29 M | 0.65 ms | 2.16 ms | 4,999–5,000 |
+| 256 | 8 | 1.28 M | 3.01 ms | 5.62 ms | 3,170–3,277 |
+| 1,024 | 8 | 1.36 M | 12.69 ms | 21.50 ms | 707–854 |
+| none | 8 | 1.34 M | 47.45 ms | 70.63 ms | 210–218 |
+
+The paced client's latency follows the budget with one and with eight flooding clients: with eight
+and no budget, every flood's turn of about 6 ms comes before it. Throughput is the same within the
+run-to-run spread in this table. Over every run of step 3.2 without reader pauses (64 commands
+per turn: 14 runs with one flood, 6 with eight; no budget: 6 runs each), mean flood throughput with
+the budget was 1.5% higher with one flood and 4.7% lower with eight, where the runs without a
+budget also varied less (standard deviation 0.03 M against 0.06 M replies/s): a small cost with
+eight floods is possible, not shown. 64, the smallest value measured, was the best for latency;
+smaller values were not measured.
+
+For the replies, the flooding clients' readers stop for 300 ms after every 1 MiB, so replies pile up
+and are then written in bursts (64 commands per turn throughout):
+
+| Replies per turn | Floods | Flood replies/s | Paced p50 | Paced p99 |
+|---|---|---|---|---|
+| 64 | 1 | 0.49 M | 0.16 ms | 0.77 ms |
+| 256 | 1 | 0.49 M | 0.14 ms | 0.75 ms |
+| 1,024 | 1 | 0.49 M | 0.15 ms | 1.63 ms |
+| none | 1 | 0.49 M | 0.15 ms | 9.02 ms |
+| 64 | 8 | 1.24 M | 1.05 ms | 2.52 ms |
+| 256 | 8 | 1.34 M | 0.63 ms | 1.37 ms |
+| 1,024 | 8 | 1.25 M | 0.66 ms | 1.51 ms |
+| none | 8 | 1.28 M | 0.66 ms | 1.46 ms |
+
+Without a reply budget, a turn of 4,096 replies or more (up to 9,362, a full 64 KiB of `+PONG`)
+took 1.66 ms at the median and 5.8 ms at p99 (`scripts/bench/turn-timing.patch`); with 256 there was
+none. 64 replies is too few: writing then keeps pace with admission only just, and the backlog
+drains slowly (eight floods: p50 1.05 ms against 0.63 ms). Without pauses the reply budget
+of 256 changes nothing measurable (4 rounds, one flood: p99 0.32–0.65 ms with it, 0.38–0.45 ms
+without).
+
+In every configuration with one flooding client, single PINGs occasionally took 70 to 250 ms
+(the "max" column of the results log), with and without budgets; the cause is not known yet.
+
 **States of one connection.** `OP_WRITE` follows the rule above in every open state.
 
 | State | OP_READ | Entered when | Left when |
