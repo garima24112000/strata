@@ -22,7 +22,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * runs on the loop thread.
  *
  * <p>States: READING (OP_READ on), a parked command (OP_READ off until it is admitted and the kept
- * input is parsed), LAST_COMMAND (QUIT or a protocol error decoded: nothing more is read),
+ * input is parsed), input kept because the turn's command budget was used up (OP_READ off; served
+ * again next turn), LAST_COMMAND (QUIT or a protocol error decoded: nothing more is read),
  * INPUT_ENDED, ADMISSION_STOPPED, and closed. OP_WRITE is on only while there is work to write that
  * the last turn did not finish.
  */

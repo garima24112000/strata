@@ -5,7 +5,7 @@ with the virtual-thread server, and (after step 3.3) which of the two is the def
 
 - Status: Proposed
 - Date: 2026-12-18
-- Step: 3.1 (design and build); the choice of default is made in step 3.3 from measurements
+- Step: 3.1 (design and build); 3.2 (per-turn budgets, from measurements); the choice of default is made in step 3.3 from measurements
 
 ## Context
 
@@ -375,16 +375,18 @@ measurements, and recorded here.
 | What goes wrong | What happens |
 |---|---|
 | A wake-up is lost (a producer's signal, a credit return, a grant) | The connection waits until some other event serves it; a client waiting for its last reply hangs. Prevented by sections 3 and 4; tested by interleaving tests. |
-| An interest stays on with nothing to do | The loop spins on one core. Prevented by the interest rules; tested in step 3.2 (`EventLoopSpinTest`). |
+| An interest stays on with nothing to do | The loop spins on one core. Prevented by the interest rules; tested by `EventLoopSpinTest` (planted Q19, Q20). |
 | `select(0)` from a timeout rounded down | The loop waits forever, past a stall deadline. Prevented by rounding up. |
 | A large heap buffer passed to `write` | The JDK copies all of it on every call and caches a direct buffer as large. Prevented by the staging buffer. |
-| One connection with a huge pipeline or reply | Bounded per turn (section 2); others are served between its turns. |
+| One connection with a huge pipeline or reply | Bounded per turn in bytes, commands and replies (section 2); others are served between its turns. Tested by `LoopTurnBudgetTest` and `FairnessTest` (planted Q22a to Q22c). |
 | A bug on the loop | The server stops (option C); shutdown does not wait for the dead loop. |
 
 ## How it is tested
 
 - The whole server suite runs against both servers (`:server:test` and `:server:testEventLoop`),
-  apart from the classes that start no server and `NoPinningTest` (virtual threads only).
+  apart from the classes that start no server, `NoPinningTest` (virtual threads only), and
+  `EventLoopDeathTest`, `EventLoopSpinTest` and `LoopTurnBudgetTest` (the event loop only: they
+  test the loop's own thread, select count and budgets).
 - `LoopWakeupsTest`: every interleaving of two producers' steps (record the work, enqueue,
   request the wakeup; or post a task) with two turns of the loop's real `await` (select, clear,
   drain, serve), on a fake selector whose select sleeps until a wakeup. Each must end with all
@@ -405,5 +407,20 @@ measurements, and recorded here.
   `close` return at once.
 - `BackpressureTest.largeValuesReadNormallyAreNotCutOff` (both servers) samples direct memory while
   four 64 MiB replies are written: it must grow by less than 16 MiB.
-- Step 3.2: the planted bugs for both servers, `EventLoopSpinTest`, `FairnessTest`, and
-  `scripts/compat.sh` against both servers.
+- `LoopTurnBudgetTest`: with the loop thread held while the client's bytes reach the server's
+  receive buffer (so the count does not depend on timing), one turn admits at most the command
+  budget, a resumed parked command included; reads at most 16 KiB of one large request; takes at
+  most the reply budget of a backlog of 2,000 replies; and copies a read's leftover once. No
+  assertion is on time.
+- `EventLoopSpinTest`: the select count stays flat (at most 2 in 300 ms) while connections are
+  idle, parked with more input in the socket, half-closed with a reply waiting for a commit,
+  writing to a socket that accepts nothing, and after that write has finished.
+- `FairnessTest` (both servers): one client pipelines 1,000,000 `PING`s, one reads a 64 MiB `GET`
+  slowly, and 50 round trips of a third client are each answered while both are still under way.
+- Planted bugs: Q18 (wake-up flag cleared after the drain), Q19 (`OP_WRITE` never switched off),
+  Q20 (`OP_READ` on while parked or after end of input), Q21 (a grant does not signal the loop),
+  Q22a, Q22b and Q22c (no byte, command or reply budget), Q23; and the event-loop versions of
+  Q8, Q9, Q10, Q12, Q15 and Q16 (Q8L to Q16L).
+- `scripts/compat.sh` runs against both servers; each must pass, and Strata's outcome of every
+  case must be the same on both.
+- The budgets' values come from `scripts/bench-fairness.sh` (section 2; results log).

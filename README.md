@@ -16,11 +16,14 @@ releases each reply only after what it depends on is committed. The `server` mod
 server for `PING`, `ECHO`, `GET`, `SET`, `DEL`, `EXISTS` and `QUIT`
 ([compatibility](docs/compatibility.md)), with every bound of ADR-002, and two connection layers
 ([ADR-001](docs/adr/001-server.md), proposed): virtual threads (the default) and a NIO event loop
-(`--server event-loop`). The whole server suite runs against both; which one is the default is
+(`--server event-loop`). The whole server suite runs against both; the event loop limits what one
+connection gets in each turn (64 commands, 256 replies, 16 KiB read, 64 KiB written), values chosen
+from measurements in the [results log](results/results-log.md); which layer is the default is
 decided in step 3.3 from measurements. Its commit stage commits at
 once and **persists nothing**: every write is lost when the server stops. It is tested with
 `redis-cli` and Jedis, and compared byte for byte with a real `redis-server` by `scripts/compat.sh`
-(below); every difference found is fixed or listed in compatibility.md. Planted bugs (28 so far)
+(below), against both connection layers; every difference found is fixed or listed in
+compatibility.md. Planted bugs (41 so far)
 are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
 about performance or durability.
 
@@ -113,9 +116,17 @@ checks one module's bugs, and `scripts/planted.sh Q2 Q5` the bugs named.
 The `server` tests run the real `redis-cli` and fail if it is missing (install Redis's command-line
 tools, or set `STRATA_REDIS_CLI`). `scripts/compat.sh` starts a real `redis-server` and Strata on
 free ports, sends both the same raw bytes, and compares the replies byte for byte; it fails on a
-difference not listed in `scripts/compat/known-differences.tsv`. It needs `redis-server`
-(`STRATA_REDIS_SERVER` or `PATH`), so it is not part of `scripts/ci.sh`; it must pass before a
-section closes.
+difference not listed in `scripts/compat/known-differences.tsv`. It runs against both connection
+layers, and the two must answer every case the same (`scripts/compat.sh threads` runs one). It
+needs `redis-server` (`STRATA_REDIS_SERVER` or `PATH`), so it is not part of `scripts/ci.sh`; it
+must pass before a section closes.
+
+Every server test runs against both connection layers (`:server:test` for virtual threads,
+`:server:testEventLoop` for the event loop), except the classes that start no server and those
+that test one layer's own mechanism (tagged `layer-independent`, run once). `scripts/bench-fairness.sh`
+measures the event loop's fairness: a server and several clients, each in its own JVM, with flooding
+clients and one paced client (see the script's header). It measures, so it is not part of
+`scripts/ci.sh`; every number it gives is recorded in the results log.
 
 ## Troubleshooting
 

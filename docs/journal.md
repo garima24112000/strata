@@ -708,3 +708,97 @@ They still apply to the threads server only; their event-loop versions come in s
   dropped before the key is used; the same reports now list all 9 properties.
 - Regression test: none automatic; the CI output of the next run lists 9 properties for 9 run.
 - Planted or real: real (a script bug made visible by the new tag).
+
+### 2026-12-18 · Step 3.2 · One client's pipeline held the event loop for milliseconds: bytes were the wrong unit for a turn
+- Symptom: review of step 3.1 measured turns of 4 to 7 ms from one client pipelining `PING`s, and
+  about 10 ms p99 for another client's evenly paced `PING`s.
+- How found: review of step 3.1; reproduced with `scripts/bench-fairness.sh` (server and clients in
+  separate JVMs): with no budget, one flooding client gave the paced client p50 7.7 ms and p99
+  10.8 ms; eight flooding clients gave p50 47 ms and p99 71 ms.
+- Minimal reproduction: `LoopTurnBudgetTest.oneTurnAdmitsAtMostTheBudgetHoweverManyCommandsWereRead`
+  on the code of step 3.1: with the loop held while the client's bytes arrive, one turn admitted
+  2,731 commands. No timing is involved: the test counts admissions.
+- Root cause: the turn's read budget was 16 KiB, but what a turn costs is per command (decode, a
+  ticket, credits, a submit for each), and 16 KiB holds about 2,700 inline `PING`s. ADR-001 also
+  claimed the turn was bounded by the 1,024 unanswered-command limit; it is not, because the
+  executor releases replies, and so returns command credit, while the loop is still admitting. The
+  same holds on the writing side: 64 KiB holds about 9,000 `+PONG` replies, and a client that stops
+  reading and then drains got up to 9,362 replies in one turn, taking 1.15 ms at the median and
+  7.9 ms at p99 (`scripts/bench/turn-timing.patch`).
+- What was tried: command budgets of 64, 256, 1,024 and none, with 1 and with 8 flooding clients,
+  3 rounds of 10 s, the paced client sending one `PING` every 2 ms. The first trial measured
+  latency from the time each `PING` was due; once the client fell behind, that grew with the length
+  of the run (p50 of 1 s in a 3 s run), so it measured the run, not the server; latency is now
+  measured from sending, and the count of `PING`s sent shows whether the pace was kept. Then reply
+  budgets of 64, 256, 1,024 and none, with readers that pause 300 ms after every 1 MiB.
+- The numbers (medians of 3 rounds; every run is in the results log):
+
+  | Commands per turn | 1 flood: p50 / p99 | 8 floods: p50 / p99 | Flood replies/s (1 / 8) |
+  |---|---|---|---|
+  | 64 | 0.12 / 0.40 ms | 0.65 / 2.16 ms | 1.23 M / 1.29 M |
+  | 256 | 0.40 / 1.55 ms | 3.01 / 5.62 ms | 1.21 M / 1.28 M |
+  | 1,024 | 2.05 / 3.20 ms | 12.69 / 21.50 ms | 1.30 M / 1.36 M |
+  | none | 7.71 / 10.79 ms | 47.45 / 70.63 ms | 1.21 M / 1.34 M |
+
+  Reply budgets, with pausing readers: none gave p99 9.0 ms with one flood (256: 0.75 ms); 64 was
+  too few with eight floods (p50 1.05 ms against 0.63 ms at 256), because writing then only just
+  keeps pace with admission.
+  The gain was clear with one flood and with eight, unlike the review, which saw it clearly only
+  with one. Throughput was mixed: over all unpaused runs, the budget's mean flood throughput was
+  1.5% higher with one flood and 4.7% lower with eight, where the unbudgeted runs also varied less.
+  Single `PING`s of 70 to 250 ms appeared in some runs of every configuration, with and without
+  budgets; not explained yet.
+- Decision: a turn admits at most 64 commands and takes at most 256 replies (ADR-001, section 2,
+  which stays Proposed). When the command budget is used up with input left, the rest is kept
+  (copied once, then parsed in place), `OP_READ` stays off, and the connection is served again in
+  the next turn after every other ready connection, from a list only the loop touches. When the
+  reply budget is used up, `OP_WRITE` stays on.
+- Fix commit: d8b30d2 (command budget), 5c1f0dc (reply budget), the ADR-001 commits before each.
+- Regression test: `LoopTurnBudgetTest` (commands, a resumed parked command, bytes, replies, and the
+  kept input copied once), `FairnessTest` (both servers); planted bugs Q22a, Q22b and Q22c.
+- Planted or real: real (a design error in ADR-001, found in review).
+
+### 2026-12-18 · Step 3.2 · The first spin test counted the selects of a write still filling the buffers
+- Symptom: the first version of `EventLoopSpinTest.writeBlockedAndAfterItFinished` failed: "the
+  loop made 9 selects in 300 ms with nothing to do".
+- How found: the test's first run, before it was committed.
+- Minimal reproduction: count the selects in 25 ms slices from the moment the `GET` of a 4 MiB value
+  is sent to a client that reads nothing: 9 to 11 in the first slice, 0 in every later one (3 runs).
+- Root cause: the test, not the loop. The window started as soon as the `GET` was sent, while the
+  loop was still writing into the kernel's buffers on both sides, which takes a few turns; after
+  that the socket accepts nothing and the loop sleeps.
+- Fix commit: 9f9eddc (the commit that adds the test). The test now waits until the loop has made no
+  select for 50 ms before it watches; a loop that spins never settles, so the wait fails it.
+  Raising the allowance instead was rejected: it would have weakened every state's check.
+- Regression test: `EventLoopSpinTest`; planted bugs Q19 and Q20.
+- Planted or real: real (a test bug, found before commit).
+
+### 2026-12-18 · Step 3.2 · PLANTED: Q18 to Q22 for the event loop, and Q8L to Q16L
+Planted, not real; patches in `scripts/planted/`, listed in `bugs.tsv`. Q8L, Q9L, Q12L and Q16L
+use the same patches as Q8, Q9, Q12 and Q16 (they change code both layers share) and run against
+the event loop; Q10L and Q15L are new patches of `LoopConnection` that plant the same bugs as Q10
+and Q15. `scripts/planted.sh` on ea8f3a3 with these 13 bugs: all caught (a partial run; the full
+run is in the step report and the results log).
+
+| Bug | What the patch does | Must fail | Result |
+|---|---|---|---|
+| Q18 | The loop clears its wake-up flag after the drain | `LoopWakeupsTest.aSignalAndATaskAreNeverLost` | caught ("lost wake-up: the loop sleeps with work waiting after ...") |
+| Q19 | `OP_WRITE` is never switched off once on | `EventLoopSpinTest.writeBlockedAndAfterItFinished` | caught (477,636 selects in 300 ms after the write finished) |
+| Q20 | `OP_READ` stays on while parked and after end of input | `EventLoopSpinTest.parkedWithMoreInputWaiting` | caught (477,481 selects; the half-closed test also fails, 434,270) |
+| Q21 | A grant to an event-loop waiter does not run its callback | `ParkAgainstReleaseTest.globalCreditReturnedDuringAFailedRequestGivesTheWaiterItsTurn` | caught ("the waiter's callback must run once when its turn comes", expected 1, was 0) |
+| Q22a | No byte budget: a turn reads until the socket is empty | `LoopTurnBudgetTest.oneTurnReadsAtMostTheByteBudgetOfALargeRequest` | caught (114,513 bytes read in one turn, expected 16,384) |
+| Q22b | No command budget | `LoopTurnBudgetTest.oneTurnAdmitsAtMostTheBudgetHoweverManyCommandsWereRead` | caught (2,731 admitted, expected 64; the parked-command test also fails) |
+| Q22c | No reply budget | `LoopTurnBudgetTest.oneTurnWritesAtMostTheReplyBudgetHoweverManyFitIn64KiB` | caught (2,001 replies in one turn, expected 100) |
+| Q8L | Q8's patch, against the event loop | `BackpressureTest.clientThatNeverReadsDoesNotStopOthers` | caught (7 tests failed; the other client's read timed out) |
+| Q9L | Q9's patch, against the event loop | `BackpressureTest.readerStopsAtUnansweredLimit` | caught ("timed out waiting for: the reader waits at the limit") |
+| Q10L | The loop writes the protocol-error reply at once | `ConnectionEndTest.protocolErrorReplyComesAfterPendingSet` | caught ("the error waits behind the held +OK") |
+| Q12L | Q12's patch, against the event loop | `ConnectionEndTest.clientClosingWithRepliesPendingReturnsEveryCredit` | caught, but on the test's 30 s time limit (below) |
+| Q15L | The loop closes at end of input and drops the replies | `ConnectionEndTest.halfCloseStillGetsEveryReplyThenTheConnectionCloses` | caught ("the server closed the connection" before the replies) |
+| Q16L | Q16's patch, against the event loop | `BackpressureTest.repliesHeldByASlowCommitDoNotTriggerTheStallRule` | caught (the stall rule closed the connection: reset while reading) |
+
+Q12 and Q12L are caught on the test's time limit, not by its assertion: the test's own wait for
+the credits fails after 10 s, then `TestServer.close` waits 10 s more and the server's shutdown
+waits for its 10 s timeout, so the 30 s limit ends the test first and its message ("the released
+replies are discarded and every credit returns") is not shown. Q12 has failed this way in every
+full run since step 2.4 (224e558, 93dce54, 0932816); `planted.sh` counts a time-limit failure as
+a "fail". Not changed in this step: it needs a decision about `TestServer` or about the script.

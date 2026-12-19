@@ -347,3 +347,44 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Alternatives considered: stress tests only (non-deterministic); a model checker such as jcstress
   (another tool, and it does not run the real loop code with its fake selector).
 
+
+### 2026-12-18 · Step 3.2 · A reply budget too, as its own setting
+- Decision: besides the command budget, a turn takes at most `loopRepliesPerTurn` replies (256)
+  from a connection's outbound queue. Both are `ServerConfig` settings, not constants, and neither
+  is a command-line option of the production server.
+- Why: the write side had the same problem as the read side, measured (journal, step 3.2): a
+  backlog was written up to 9,362 replies per turn. Two settings let the benchmark vary each one
+  alone and let tests use small values; the production command line stays as it was, because
+  nothing yet shows that operators need to change them.
+- Alternatives considered: one number for both (64 replies per turn was measurably worse than 256);
+  constants in `EventLoop` (the benchmark would need a rebuild per value).
+
+### 2026-12-18 · Step 3.2 · Leftover work is kept on a list of the loop's own, not signalled through LoopWakeups
+- Decision: a connection whose command budget ran out goes on a list only the loop thread touches;
+  the next select is a `selectNow`, and the list is served after that turn's ready connections.
+- Why: no other thread is involved, so no wake-up flag, no `selector.wakeup()` system call and no
+  new interleaving for `LoopWakeupsTest` to model.
+- Alternatives considered: `wakeups.signal(this)` from the loop thread (correct, but a system call
+  per budget-limited turn and a cross-thread path for work that never leaves the loop).
+
+### 2026-12-18 · Step 3.2 · The fairness benchmark runs every part in its own JVM, from test code
+- Decision: `LoopFairnessBench` (test sources, never in the production jar) is the server, a
+  flooding client or the paced client; `scripts/bench-fairness.sh` starts each in its own JVM,
+  interleaves configurations within a round, and can apply a measurement patch
+  (`scripts/bench/turn-timing.patch`) in a temporary worktree.
+- Why: clients in the server's JVM share its heap, garbage collector and scheduler, which is what
+  the measurement is about; a timing patch must not be in production code or in the working tree.
+- Alternatives considered: `redis-benchmark` for the flooding clients (it reports no latency for
+  another client); timing kept in the production code (cost and clutter on the hot path).
+
+### 2026-12-18 · Step 3.2 · compat.sh compares the two layers with each other, not only with Redis
+- Decision: `scripts/compat.sh` runs against both layers; each must pass, and Strata's outcome of
+  every case (full reply bytes and how the connection ended) must be identical on both.
+- Why: two passing runs only show that the same cases differ from Redis; a difference in how they
+  differ would be missed.
+
+### 2026-12-18 · Step 3.2 · A planted bug for the reply budget as well (Q22c)
+- Decision: Q22 has three variants, one per budget: no byte budget (Q22a), no command budget
+  (Q22b), no reply budget (Q22c).
+- Why: the reply budget was added in this step, and every budget needs a bug its test is proven to
+  catch.
