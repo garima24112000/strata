@@ -1,8 +1,8 @@
-diff --git a/server/src/main/java/io/github/garima24112000/strata/server/Connection.java b/server/src/main/java/io/github/garima24112000/strata/server/Connection.java
-index c2f3017..cbc7e94 100644
---- a/server/src/main/java/io/github/garima24112000/strata/server/Connection.java
-+++ b/server/src/main/java/io/github/garima24112000/strata/server/Connection.java
-@@ -223,6 +223,11 @@ final class Connection {
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/ThreadConnection.java b/server/src/main/java/io/github/garima24112000/strata/server/ThreadConnection.java
+index 9ce3636..3f108b0 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/ThreadConnection.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/ThreadConnection.java
+@@ -182,6 +182,11 @@ final class ThreadConnection extends Connection {
       * at the connection's limits, but counted like any other.
       */
      private void admitProtocolError(RespProtocolException e, long bytes) throws InterruptedException {
