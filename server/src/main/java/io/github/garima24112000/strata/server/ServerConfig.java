@@ -26,6 +26,8 @@ import java.util.Objects;
  *     default until ADR-001 decides from step 3.3's measurements
  * @param loopCommandsPerTurn the event loop only: commands one connection may have admitted in one
  *     turn of the loop, so a client pipelining small commands cannot hold the loop (ADR-001, section 2)
+ * @param loopRepliesPerTurn the event loop only: replies one connection may have written in one turn
+ *     (besides the 64 KiB limit), so a backlog of small replies cannot hold the loop either
  */
 public record ServerConfig(
         InetAddress bind,
@@ -41,7 +43,8 @@ public record ServerConfig(
         Duration shutdownTimeout,
         int socketSendBuffer,
         Layer connectionLayer,
-        int loopCommandsPerTurn) {
+        int loopCommandsPerTurn,
+        int loopRepliesPerTurn) {
 
     /** The connection layers (ADR-001). */
     public enum Layer {
@@ -53,7 +56,9 @@ public record ServerConfig(
 
     public static final int DEFAULT_PORT = 6380;
     /** ADR-001, section 2: chosen from the measurements of step 3.2 (results log). */
-    public static final int DEFAULT_LOOP_COMMANDS_PER_TURN = 256;
+    public static final int DEFAULT_LOOP_COMMANDS_PER_TURN = 64;
+    /** ADR-001, section 2: chosen from the measurements of step 3.2 (results log). */
+    public static final int DEFAULT_LOOP_REPLIES_PER_TURN = 256;
     /** ADR-008: the largest request; the pending-write limit must be at least this. */
     public static final long MAX_REQUEST_BYTES = 128L << 20;
 
@@ -72,6 +77,7 @@ public record ServerConfig(
         positive("inboxSlots", inboxSlots);
         positive("pendingWriteBytes", pendingWriteBytes);
         positive("loopCommandsPerTurn", loopCommandsPerTurn);
+        positive("loopRepliesPerTurn", loopRepliesPerTurn);
         if (replyOverhead < 0 || socketSendBuffer < 0) {
             throw new IllegalArgumentException("replyOverhead and socketSendBuffer must not be negative");
         }
@@ -90,7 +96,8 @@ public record ServerConfig(
     public static ServerConfig defaults() {
         return new ServerConfig(loopback(), DEFAULT_PORT, 10_000, 1_024, 16L << 20, 16L << 20,
                 64, 16_384, 256L << 20, Duration.ofSeconds(60), Duration.ofSeconds(10), 0,
-                Layer.THREADS, DEFAULT_LOOP_COMMANDS_PER_TURN);
+                Layer.THREADS, DEFAULT_LOOP_COMMANDS_PER_TURN,
+                DEFAULT_LOOP_REPLIES_PER_TURN);
     }
 
     static InetAddress loopback() {
@@ -104,78 +111,84 @@ public record ServerConfig(
     public ServerConfig withBind(InetAddress v) {
         return new ServerConfig(v, port, maxConnections, maxUnansweredCommands, maxUnansweredRequestBytes, outputSoftLimit,
                 replyOverhead, inboxSlots, pendingWriteBytes, stallTime, shutdownTimeout, socketSendBuffer,
-                connectionLayer, loopCommandsPerTurn);
+                connectionLayer, loopCommandsPerTurn, loopRepliesPerTurn);
     }
 
     public ServerConfig withPort(int v) {
         return new ServerConfig(bind, v, maxConnections, maxUnansweredCommands, maxUnansweredRequestBytes, outputSoftLimit,
                 replyOverhead, inboxSlots, pendingWriteBytes, stallTime, shutdownTimeout, socketSendBuffer,
-                connectionLayer, loopCommandsPerTurn);
+                connectionLayer, loopCommandsPerTurn, loopRepliesPerTurn);
     }
 
     public ServerConfig withMaxConnections(int v) {
         return new ServerConfig(bind, port, v, maxUnansweredCommands, maxUnansweredRequestBytes, outputSoftLimit,
                 replyOverhead, inboxSlots, pendingWriteBytes, stallTime, shutdownTimeout, socketSendBuffer,
-                connectionLayer, loopCommandsPerTurn);
+                connectionLayer, loopCommandsPerTurn, loopRepliesPerTurn);
     }
 
     public ServerConfig withMaxUnansweredCommands(int v) {
         return new ServerConfig(bind, port, maxConnections, v, maxUnansweredRequestBytes, outputSoftLimit,
                 replyOverhead, inboxSlots, pendingWriteBytes, stallTime, shutdownTimeout, socketSendBuffer,
-                connectionLayer, loopCommandsPerTurn);
+                connectionLayer, loopCommandsPerTurn, loopRepliesPerTurn);
     }
 
     public ServerConfig withMaxUnansweredRequestBytes(long v) {
         return new ServerConfig(bind, port, maxConnections, maxUnansweredCommands, v, outputSoftLimit,
                 replyOverhead, inboxSlots, pendingWriteBytes, stallTime, shutdownTimeout, socketSendBuffer,
-                connectionLayer, loopCommandsPerTurn);
+                connectionLayer, loopCommandsPerTurn, loopRepliesPerTurn);
     }
 
     public ServerConfig withOutputSoftLimit(long v) {
         return new ServerConfig(bind, port, maxConnections, maxUnansweredCommands, maxUnansweredRequestBytes, v,
                 replyOverhead, inboxSlots, pendingWriteBytes, stallTime, shutdownTimeout, socketSendBuffer,
-                connectionLayer, loopCommandsPerTurn);
+                connectionLayer, loopCommandsPerTurn, loopRepliesPerTurn);
     }
 
     public ServerConfig withInboxSlots(int v) {
         return new ServerConfig(bind, port, maxConnections, maxUnansweredCommands, maxUnansweredRequestBytes, outputSoftLimit,
                 replyOverhead, v, pendingWriteBytes, stallTime, shutdownTimeout, socketSendBuffer,
-                connectionLayer, loopCommandsPerTurn);
+                connectionLayer, loopCommandsPerTurn, loopRepliesPerTurn);
     }
 
     public ServerConfig withPendingWriteBytes(long v) {
         return new ServerConfig(bind, port, maxConnections, maxUnansweredCommands, maxUnansweredRequestBytes, outputSoftLimit,
                 replyOverhead, inboxSlots, v, stallTime, shutdownTimeout, socketSendBuffer,
-                connectionLayer, loopCommandsPerTurn);
+                connectionLayer, loopCommandsPerTurn, loopRepliesPerTurn);
     }
 
     public ServerConfig withStallTime(Duration v) {
         return new ServerConfig(bind, port, maxConnections, maxUnansweredCommands, maxUnansweredRequestBytes, outputSoftLimit,
                 replyOverhead, inboxSlots, pendingWriteBytes, v, shutdownTimeout, socketSendBuffer,
-                connectionLayer, loopCommandsPerTurn);
+                connectionLayer, loopCommandsPerTurn, loopRepliesPerTurn);
     }
 
     public ServerConfig withShutdownTimeout(Duration v) {
         return new ServerConfig(bind, port, maxConnections, maxUnansweredCommands, maxUnansweredRequestBytes, outputSoftLimit,
                 replyOverhead, inboxSlots, pendingWriteBytes, stallTime, v, socketSendBuffer,
-                connectionLayer, loopCommandsPerTurn);
+                connectionLayer, loopCommandsPerTurn, loopRepliesPerTurn);
     }
 
     public ServerConfig withSocketSendBuffer(int v) {
         return new ServerConfig(bind, port, maxConnections, maxUnansweredCommands, maxUnansweredRequestBytes, outputSoftLimit,
                 replyOverhead, inboxSlots, pendingWriteBytes, stallTime, shutdownTimeout, v,
-                connectionLayer, loopCommandsPerTurn);
+                connectionLayer, loopCommandsPerTurn, loopRepliesPerTurn);
     }
 
     public ServerConfig withConnectionLayer(Layer v) {
         return new ServerConfig(bind, port, maxConnections, maxUnansweredCommands, maxUnansweredRequestBytes, outputSoftLimit,
                 replyOverhead, inboxSlots, pendingWriteBytes, stallTime, shutdownTimeout, socketSendBuffer,
-                v, loopCommandsPerTurn);
+                v, loopCommandsPerTurn, loopRepliesPerTurn);
     }
 
     public ServerConfig withLoopCommandsPerTurn(int v) {
         return new ServerConfig(bind, port, maxConnections, maxUnansweredCommands, maxUnansweredRequestBytes, outputSoftLimit,
                 replyOverhead, inboxSlots, pendingWriteBytes, stallTime, shutdownTimeout, socketSendBuffer,
-                connectionLayer, v);
+                connectionLayer, v, loopRepliesPerTurn);
+    }
+
+    public ServerConfig withLoopRepliesPerTurn(int v) {
+        return new ServerConfig(bind, port, maxConnections, maxUnansweredCommands, maxUnansweredRequestBytes, outputSoftLimit,
+                replyOverhead, inboxSlots, pendingWriteBytes, stallTime, shutdownTimeout, socketSendBuffer,
+                connectionLayer, loopCommandsPerTurn, v);
     }
 }

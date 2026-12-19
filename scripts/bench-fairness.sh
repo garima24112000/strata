@@ -8,9 +8,11 @@
 # For every round, budget and number of flooding clients: starts the server in its own JVM
 # (LoopFairnessBench server), then that many flooding clients and one paced client, each in its own
 # JVM, measuring over the same window of --seconds. A flooding client pipelines inline PINGs back to
-# back (with --flood-pause-ms, its reader stops for N ms after every 4 MiB, so replies pile up on the
+# back (with --flood-pause-ms, its reader stops for N ms after every 1 MiB, so replies pile up on the
 # server and are then written in bursts); the paced client sends one PING every --interval-us and waits for its reply. Configurations
 # are interleaved within a round, so slow drift of the machine's load spreads over all of them.
+# A budget is the commands per turn ("64", "none"), or commands and replies per turn ("64:256");
+# a budget not given keeps the server's default.
 #
 # Prints one tab-separated row per run:
 #   round budget floods flood_replies_per_s paced_count p50_us p99_us max_us load_1min

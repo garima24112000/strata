@@ -17,11 +17,12 @@ import java.util.concurrent.locks.LockSupport;
  *
  * <ul>
  *   <li>{@code server PORT BUDGET [threads|event-loop]}: the production server's settings and commit
- *       stage, with the event loop's command budget ({@code none} for no budget). Prints "ready".
+ *       stage, with the event loop's budgets: BUDGET is the commands per turn, or COMMANDS:REPLIES
+ *       for both; {@code none} for no budget; a budget not given keeps its default. Prints "ready".
  *   <li>{@code flood PORT START_MILLIS SECONDS [PAUSE_MILLIS]}: one connection; one thread writes
  *       inline {@code PING}s back to back, 10,000 per write, another reads the replies. Prints the
  *       replies read between START_MILLIS (epoch) and SECONDS later, per second. With PAUSE_MILLIS,
- *       the reader stops for that long after every 4 MiB, so replies pile up on the server and are
+ *       the reader stops for that long after every 1 MiB, so replies pile up on the server and are
  *       then written as fast as the client takes them.
  *   <li>{@code paced PORT START_MILLIS SECONDS INTERVAL_MICROS}: one connection; one inline
  *       {@code PING} at each multiple of the interval, waiting for its reply before the next (a PING
@@ -50,15 +51,23 @@ public final class LoopFairnessBench {
     }
 
     private static void server(int port, String budget, String layer) throws Exception {
+        String[] budgets = budget.split(":");
         ServerConfig config = ServerConfig.defaults().withPort(port)
                 .withConnectionLayer("threads".equals(layer) ? ServerConfig.Layer.THREADS : ServerConfig.Layer.EVENT_LOOP)
-                .withLoopCommandsPerTurn("none".equals(budget) ? Integer.MAX_VALUE : Integer.parseInt(budget));
+                .withLoopCommandsPerTurn(budgetOf(budgets[0]));
+        if (budgets.length > 1) {
+            config = config.withLoopRepliesPerTurn(budgetOf(budgets[1]));
+        }
         StrataServer server = StrataServer.start(config, new ImmediateCommitStage(), ServerLog.stderr(),
                 cause -> System.exit(1));
         Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().unstarted(server::close));
         System.out.println("ready " + server.address());
         System.out.flush();
         server.terminated().join();
+    }
+
+    private static int budgetOf(String s) {
+        return "none".equals(s) ? Integer.MAX_VALUE : Integer.parseInt(s);
     }
 
     private static Socket connect(int port) throws IOException {
@@ -104,7 +113,7 @@ public final class LoopFairnessBench {
             }
             bytes += n;
             sincePause += n;
-            if (pauseMillis > 0 && sincePause >= 4 << 20) {
+            if (pauseMillis > 0 && sincePause >= 1 << 20) {
                 sincePause = 0;
                 Thread.sleep(pauseMillis);
             }

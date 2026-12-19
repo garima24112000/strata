@@ -11,9 +11,10 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /**
- * The event loop's per-turn command budget (ADR-001, section 2): one connection gets at most
+ * The event loop's per-turn budgets (ADR-001, section 2): one connection gets at most
  * {@code loopCommandsPerTurn} commands admitted in one turn, however many fit in the bytes it read,
- * and a command resumed from parked counts. No assertion is about time: the tests count admissions.
+ * and a command resumed from parked counts; and at most {@code loopRepliesPerTurn} replies written,
+ * however many fit in 64 KiB. No assertion is about time: the tests count commands and replies.
  *
  * <p>To make the count independent of timing, the loop thread is held (a task that waits) while the
  * client writes, and the client's send buffer is small: a blocking write returns only once all but
@@ -23,11 +24,13 @@ import org.junit.jupiter.api.Test;
 @Tag("layer-independent") // the event loop only (the budget is the loop's): runs once, in :server:test
 class LoopTurnBudgetTest {
     private static final int BUDGET = 64;
+    private static final int REPLY_BUDGET = 100;
     private static final byte[] PING = "PING\r\n".getBytes(StandardCharsets.US_ASCII);
     private static final int CLIENT_SEND_BUFFER = 8 * 1024;
 
     private static TestServer server(ServerConfig config, ControllableCommitStage stage) throws IOException {
-        return new TestServer(config.withLoopCommandsPerTurn(BUDGET), stage, ReplyObserver.NONE,
+        return new TestServer(config.withLoopCommandsPerTurn(BUDGET).withLoopRepliesPerTurn(REPLY_BUDGET), stage,
+                ReplyObserver.NONE,
                 ServerConfig.Layer.EVENT_LOOP);
     }
 
@@ -129,6 +132,38 @@ class LoopTurnBudgetTest {
             }
             readPongs(c, pings);
             assertEquals(BUDGET, conn.mostAdmittedInOneTurn, "commands admitted in one turn, the resumed PING included");
+        }
+    }
+
+    /**
+     * 64 KiB holds about 9,000 "+PONG" replies. A SET held by the paused commit stage holds the
+     * replies of the PINGs behind it in the gate; with the loop held, the stage commits, so every
+     * reply is in the outbound queue at once when the loop goes on. One turn must take at most the
+     * reply budget of them.
+     */
+    @Test
+    void oneTurnWritesAtMostTheReplyBudgetHoweverManyFitIn64KiB() throws Exception {
+        int pings = 2_000;
+        ServerConfig config = ServerConfig.defaults().withMaxUnansweredCommands(1 << 20);
+        try (TestServer t = server(config, ControllableCommitStage.paused())) {
+            RespClient c = t.client();
+            LoopConnection conn = (LoopConnection) t.onlyConnection();
+            byte[] all = new byte[9 + pings * PING.length];
+            System.arraycopy("SET k v\r\n".getBytes(StandardCharsets.US_ASCII), 0, all, 0, 9);
+            System.arraycopy(repeat(PING, pings), 0, all, 9, pings * PING.length);
+            c.sendRaw(all);
+            TestServer.await("every command admitted", () -> conn.credits.snapshot().commands() == pings + 1);
+            assertEquals(0, conn.mostRepliesInOneTurn, "no reply is released before the commit");
+
+            CountDownLatch release = holdTheLoop(t);
+            t.stage.resume();
+            TestServer.await("every reply released", () -> conn.credits.snapshot().commands() == 0);
+            release.countDown();
+
+            assertEquals("+OK\r\n", c.readText());
+            readPongs(c, pings);
+            assertEquals(REPLY_BUDGET, conn.mostRepliesInOneTurn, "replies taken in one turn, though "
+                    + EventLoop.WRITE_BUDGET / "+PONG\r\n".length() + " fit in the staging buffer");
         }
     }
 }

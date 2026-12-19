@@ -41,6 +41,8 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
     private volatile boolean parkedForConnectionCredit;
     /** The most commands admitted in one turn so far (tests). */
     volatile int mostAdmittedInOneTurn;
+    /** The most replies taken from the outbound queue in one turn so far (tests). */
+    volatile int mostRepliesInOneTurn;
     /** Input bytes copied into kept input so far (tests): each byte at most once. */
     volatile long keptBytesCopied;
 
@@ -439,7 +441,10 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
 
     // ---- writing
 
-    /** Fills the shared staging buffer up to the budget and writes it once. */
+    /**
+     * Fills the shared staging buffer up to the budget (64 KiB, and at most
+     * {@link ServerConfig#loopRepliesPerTurn()} replies taken from the outbound queue) and writes it once.
+     */
     private void writeTurn() {
         ByteBuffer out = loop.staging;
         out.clear();
@@ -447,6 +452,8 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
             out.put(carry);
             carry = null;
         }
+        int replies = 0;
+        boolean replyBudgetUsedUp = false;
         while (out.hasRemaining()) {
             if (large != null) {
                 if (large.copyInto(out)) {
@@ -455,6 +462,10 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
                 continue;
             }
             if (closeAfterWritten != null) {
+                break;
+            }
+            if (replies == server.config.loopRepliesPerTurn()) {
+                replyBudgetUsedUp = true; // more may be waiting: OP_WRITE stays on, served next turn
                 break;
             }
             Reply reply = held;
@@ -466,6 +477,7 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
                 }
                 server.observer.replied(id, ((ConnectionTicket) reply.ticket()).command, reply);
             }
+            replies++;
             Result result = reply.result();
             long length = ReplyCodec.encodedLength(result);
             if (length > EventLoop.LARGE_REPLY) {
@@ -482,6 +494,9 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
                 closeAfterWritten = ((ConnectionTicket) reply.ticket()).command instanceof Command.Quit ? "QUIT"
                         : "after the protocol error reply";
             }
+        }
+        if (replies > mostRepliesInOneTurn) {
+            mostRepliesInOneTurn = replies;
         }
         boolean filled = !out.hasRemaining();
         out.flip();
@@ -518,7 +533,7 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
                 credits.writeEnded();
             }
         }
-        moreToWrite = carry != null || large != null || held != null || filled;
+        moreToWrite = carry != null || large != null || held != null || filled || replyBudgetUsedUp;
         if (closeAfterWritten != null && !moreToWrite && unwritten.isEmpty()) {
             close(closeAfterWritten);
         }
