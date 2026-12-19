@@ -159,8 +159,9 @@ is rounded **up** to whole milliseconds, so it is never 0, which `select(long)` 
 forever".
 
 **Per-turn budget (fairness).** In one turn a connection gets at most one read of 16 KiB, at most
-`loopCommandsPerTurn` commands admitted (`ServerConfig`; the value is chosen from measurements,
-below), and at most 64 KiB written. Unfinished work waits for the next turn, after every other
+`loopCommandsPerTurn` commands admitted, and at most 64 KiB written from at most
+`loopRepliesPerTurn` replies taken from its outbound queue (both in `ServerConfig`; the values are
+chosen from measurements, below). Unfinished work waits for the next turn, after every other
 ready connection has been served. A 64 MiB reply therefore takes about 1,024 turns, and every other
 ready connection is served between them.
 
@@ -193,6 +194,15 @@ Invariants and failure cases:
   `OP_READ` is switched back on and the loop sleeps in `select` as before.
 - **Closed or shut down while on the list:** closing drops the kept input and admission stop
   drops it too; the leftover service then finds nothing to do.
+
+The reply budget exists for the same reason on the writing side: 64 KiB holds about 9,000
+`+PONG` replies, and a client that stops reading for a while and then reads fast gets a backlog
+written up to 64 KiB per turn. When the budget is used up, the turn stops taking replies and
+`OP_WRITE` stays on (as when the staging buffer is filled), so the connection is served again
+when its socket is writable, after the other ready connections. A reply in progress (a large one
+copied a slice at a time, or a carried unwritten rest) is not cut by the reply budget: it is
+already bounded by the 64 KiB. If the budget is used up just as the queue empties, the next turn
+finds nothing to write and switches `OP_WRITE` off: one extra turn, not a spin.
 
 **States of one connection.** `OP_WRITE` follows the rule above in every open state.
 
