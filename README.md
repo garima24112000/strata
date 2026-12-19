@@ -7,7 +7,7 @@ client histories.
 
 ## Status
 
-Section 3, the event-loop server, in progress (Section 2 is merged). The I/O model and the rules for ordering,
+Section 3, the event-loop server, in review (Section 2 is merged). The I/O model and the rules for ordering,
 visibility and commit are decided ([ADR-002](docs/adr/002-io-model.md),
 [ADR-003](docs/adr/003-ordering-visibility-commit.md)). The `protocol` module has an incremental
 RESP2 parser and a canonical encoder ([ADR-008](docs/adr/008-resp2-parser.md)). The `engine`
@@ -15,12 +15,12 @@ module executes commands on one executor thread, holds uncommitted writes in a p
 releases each reply only after what it depends on is committed. The `server` module is a RESP2
 server for `PING`, `ECHO`, `GET`, `SET`, `DEL`, `EXISTS` and `QUIT`
 ([compatibility](docs/compatibility.md)), with every bound of ADR-002, and two connection layers
-([ADR-001](docs/adr/001-server.md), proposed): virtual threads (the default) and a NIO event loop
-(`--server event-loop`). The whole server suite runs against both; the event loop limits what one
+([ADR-001](docs/adr/001-server.md), accepted): a NIO event loop (the default) and virtual threads
+(`--server threads`). The whole server suite runs against both; the event loop limits what one
 connection gets in each turn (64 commands, 256 replies, 16 KiB read, 64 KiB written), values chosen
-from measurements in the [results log](results/results-log.md). Which layer is the default is
-decided from `redis-benchmark` measurements of both (ADR-001, section 6): the data proposes the
-event loop, not yet decided, so the default is still virtual threads. Its commit stage commits at
+from measurements in the [results log](results/results-log.md). The default was chosen from
+`redis-benchmark` measurements of both, by a rule written before they were taken (ADR-001,
+section 6); the choice compares these two implementations only. Its commit stage commits at
 once and **persists nothing**: every write is lost when the server stops. It is tested with
 `redis-cli` and Jedis, and compared byte for byte with a real `redis-server` by `scripts/compat.sh`
 (below), against both connection layers; every difference found is fixed or listed in
@@ -33,11 +33,12 @@ about performance or durability.
 ```
 ./gradlew :server:run                          # 127.0.0.1:6380
 ./gradlew :server:run --args='--port 7000'     # another port
-./gradlew :server:run --args='--server event-loop'   # the event-loop connection layer
+./gradlew :server:run --args='--server threads'      # the virtual-thread connection layer
 redis-cli -p 6380                              # in another terminal
 ```
 
-It listens on `127.0.0.1:6380` by default, so it does not clash with a local Redis on 6379. It
+It listens on `127.0.0.1:6380` by default, so it does not clash with a local Redis on 6379, and runs
+the event-loop connection layer unless `--server threads` is given; it logs which at start. It
 warns at start that nothing is persisted. `--bind ADDRESS` listens elsewhere and logs a warning:
 there is no authentication and no TLS. Stop it with Ctrl-C; replies to commands already received
 are sent first.
@@ -52,13 +53,13 @@ $ redis-cli -p 6380 set a b EX 10
 ```
 
 Bounds ([ADR-002](docs/adr/002-io-model.md), section 4, and [ADR-008](docs/adr/008-resp2-parser.md)),
-with their defaults. Only `--port` and `--bind` can be set from the command line in this version.
+with their defaults. Only `--port`, `--bind` and `--server` can be set from the command line in this version.
 
 | Bound | Default | When it is reached |
 |---|---|---|
 | Connections | 10,000 | `-ERR max number of clients reached`, then close |
 | Unanswered commands per connection | 1,024 commands and 16 MiB of request bytes | reading pauses until replies are released |
-| Unread replies per connection | 16 MiB (payload plus 64 bytes per reply) | reading pauses; if the socket then accepts less than 64 KiB of the released reply bytes in 60 s, the connection is closed (the stall rule) |
+| Unread replies per connection | 16 MiB (payload plus 64 bytes per reply) | reading pauses; if the socket then accepts no released reply bytes in 60 s (with `--server threads`: less than 64 KiB), the connection is closed (the stall rule) |
 | Commands waiting for the executor | 16,384 | reading pauses |
 | Writes waiting for their commit | 256 MiB of request bytes | write commands wait, first come first served |
 | Shutdown | 10 s | connections still open are closed |
@@ -73,6 +74,9 @@ commits and see what a failed commit does. It is test code and is not in the pro
 ./gradlew -q --console=plain :server:manualServer                   # running: commits at once
 ./gradlew -q --console=plain :server:manualServer --args='--paused' # holds every write
 ```
+
+It runs the default connection layer, the event loop; add `--server threads` to the arguments for
+the virtual-thread server. It prints the layer at start.
 
 Type one command per line: `status`, `pause`, `resume`, `release [SEQ]`, `delay MS`,
 `fail [SEQ]`, `help`, `quit`. `status` shows the stage's mode, the commit point, the last assigned
@@ -124,7 +128,9 @@ must pass before a section closes.
 
 Every server test runs against both connection layers (`:server:test` for virtual threads,
 `:server:testEventLoop` for the event loop), except the classes that start no server and those
-that test one layer's own mechanism (tagged `layer-independent`, run once). `scripts/bench-fairness.sh`
+that test one layer's own mechanism (tagged `layer-independent`, run once). Each task names its
+layer, and a test of one layer's mechanism names that layer, so no test follows the server's
+default. `scripts/bench-fairness.sh`
 measures the event loop's fairness: a server and several clients, each in its own JVM, with flooding
 clients and one paced client (see the script's header). It measures, so it is not part of
 `scripts/ci.sh`; every number it gives is recorded in the results log.
@@ -152,19 +158,28 @@ no idle step and no `redis-server`):
 scripts/bench-servers.sh --quick
 ```
 
-It ends with the summary. Compare with the results log (666a6b5 and c7458fc, the owner's 8-core Mac).
-Throughput, thousand requests/s:
+It ends with the summary. Compare with the results log (666a6b5, c7458fc and 6b342d8, the owner's
+8-core Mac). Each range below is the lowest to the highest single round of those three runs, 9
+rounds per server in all, rounded outward. Throughput, thousand requests/s:
 
 | Case | threads | event-loop |
 |---|---|---|
-| `SET`, 50 clients | 92–105 | 135–144 |
-| `GET`, 50 clients | 103–112 | 141–146 |
-| `SET`, `-P 16` | 645–703 | 683–722 |
-| `GET`, `-P 16` | 833–903 | 787–832 |
+| `SET`, 50 clients | 87–106 | 125–144 |
+| `GET`, 50 clients | 102–116 | 140–146 |
+| `SET`, `-P 16` | 644–704 | 682–722 |
+| `GET`, `-P 16` | 833–904 | 787–832 |
+
+These ranges were widened in step 3.4. The earlier ones came from the 5-round run and one 2-round
+check, and were too narrow for a 2-round check: on 6b342d8 both `SET` results with 50 clients came
+in 2–5% below them (medians; 3 of the 4 runs were flagged BUSY), and one threads `GET` round 3%
+above. A result a few percent outside these ranges, on a busy machine, is not by itself a
+regression; a whole case well outside, or "Rounds left out of the medians" not saying none, is
+worth a look. With 2 rounds the summary's "threads against event-loop" table says "not measured":
+ADR-001's rule needs at least 4.
 
 On another machine the numbers differ, but the event loop should be about a third faster than
-virtual threads with 50 clients, the two should be level pipelined, and "Rounds left out of the
-medians" should say none.
+virtual threads with 50 clients, and pipelined the two should be within about 10% of each other
+(so far the event loop has been 6–9% below virtual threads for pipelined `GET`).
 
 ## Troubleshooting
 

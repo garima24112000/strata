@@ -1,11 +1,11 @@
 # ADR-001: Server (connection handling: virtual threads or event loop)
 
 Purpose: how the connection layer is built in the second server, a NIO event loop, what it shares
-with the virtual-thread server, and (after step 3.3) which of the two is the default.
+with the virtual-thread server, and which of the two is the default (the event loop, section 6).
 
-- Status: Proposed
+- Status: Accepted (2026-12-19, approved by the owner)
 - Date: 2026-12-18
-- Step: 3.1 (design and build); 3.2 (per-turn budgets, from measurements); 3.3 (the measurements and the proposed default, section 6)
+- Step: 3.1 (design and build); 3.2 (per-turn budgets, from measurements); 3.3 (the measurements and the proposed default, section 6); 3.4 (accepted; the event loop made the default)
 
 ## Context
 
@@ -381,9 +381,11 @@ executor has stopped, the ticket is abandoned.
 
 ### 6. Choosing the server
 
-`ServerConfig.connectionLayer` is `THREADS` (default) or `EVENT_LOOP`; `Main --server threads` or
-`--server event-loop`. Nothing else reads it. The default is decided in step 3.3 from the
-measurements, and recorded here.
+`ServerConfig.connectionLayer` is `EVENT_LOOP` (the default) or `THREADS`; `Main --server event-loop`
+or `--server threads`. Nothing else reads it. The default was decided from step 3.3's measurements by
+the rule below, approved by the owner and made the default in step 3.4. The test suite never follows
+the default: `:server:test` runs it against `threads` and `:server:testEventLoop` against
+`event-loop`, each named by its Gradle task, and a test of one layer's own mechanism names its layer.
 
 #### How the default is decided (written and committed before the first measurement)
 
@@ -506,7 +508,7 @@ GC pauses per server process during the load (the full GCs the memory steps ask 
 threads 82 pauses (75–90), longest 11.4 ms (8.5–21.4), 200 ms in all; event loop 27 pauses, longest
 3.4 ms (3.3–4.5), 23 ms in all. No other full GC in either.
 
-#### Proposed default: the event loop (not yet decided)
+#### Decision: the event loop is the default
 
 Applying the rule above:
 
@@ -514,14 +516,26 @@ Applying the rule above:
    5,000 clients (+21% to +36%), and a real disadvantage in none. It wins under rule 2.
 2. Memory: with 5,000 idle connections, heap after a full GC plus thread stacks is 66.8 MiB against
    501 MiB (−87%), a real difference and more than half. It wins under rule 3.
-3. No real disadvantage elsewhere: with 50 clients it is faster (+36%, +37%), and pipelined its
-   throughput is within the spread (+6%, −6%) and its p99 for `SET` is lower. Rule 4 does not apply.
+3. No real disadvantage elsewhere: with 50 clients it is faster (+36%, +37%). Pipelined, its `SET`
+   throughput is within the spread (+6%, the ranges overlap) and its p99 for `SET` is lower. For
+   pipelined `GET` the ranges do not overlap (833–894 against 787–832 thousand/s): the threads server
+   was 6% faster there, below the 10% the rule counts as a real difference. Rule 4 does not apply.
 4. No case was client-limited under the rule's definition (all three within 10%). But with 50 and 500
    clients the event loop is within 3% of `redis-server`, which suggests one `redis-benchmark`
    thread is close to its limit there; the event loop's lead in those cases is then a lower bound.
 
-So the data proposes `event-loop` as the default. **The default stays `threads` and this ADR stays
-Proposed until the owner approves.**
+So the rule gives `event-loop`. The owner approved it on 2026-12-19, after a short check of their own
+(`scripts/bench-servers.sh --quick` on 6b342d8, 2 rounds, results log): the event loop was again
+faster with 50 clients and the threads server again faster for pipelined `GET` (899 against 821
+thousand/s, about 9%). Two rounds are fewer than the rule's four, so the rule does not apply to that
+check; it confirms the direction, not the decision. From step 3.4 `event-loop` is the default and
+`--server threads` runs the virtual-thread server; both stay under the same suite.
+
+**What this decides, and what it does not.** It compares these two implementations, as built at
+666a6b5, on one 8-core Mac. It does not show that an event loop is better than virtual threads in
+general: the argument below is that much of the gap may be the virtual-thread server's
+implementation. If that server is changed (lazy buffers, one thread per connection), the comparison
+is to be run again with the same rule.
 
 **The strongest argument against.** Most of what the numbers measure may be the virtual-thread
 server's implementation rather than its model. Its per-connection cost (two virtual threads and two
@@ -532,8 +546,9 @@ connection) without the event loop's costs: three times the code (1,009 lines in
 `EventLoop` and `LoopWakeups`, against 348 in `ThreadConnection`), a state machine per connection,
 and non-blocking credit paths with their own lost-wake-up hazards (planted Q18, Q21 and Q23 exist
 because each is easy to get wrong). And one loop thread caps all connections' encoding and socket
-calls at one core: pipelined, the threads server is level with it (`GET -P 16`: 883 against 828
-thousand/s, within the spread), which is where that cap would show first. Against that: the
+calls at one core: pipelined, the threads server is already ahead of it for `GET` (`-P 16`: 883
+against 828 thousand/s; the ranges do not overlap, so the threads server was 6% faster, below the 10%
+the rule counts as real), which is where that cap would show first. Against that: the
 event loop has no pinning risk, its fairness under a flooding client is bounded by tested budgets,
 and the comparison was made on the code as it is, which is what the rule asks.
 
@@ -602,4 +617,7 @@ the budgets' interaction (the command budget must stay well below the reply budg
   Q8, Q9, Q10, Q12, Q15 and Q16 (Q8L to Q16L).
 - `scripts/compat.sh` runs against both servers; each must pass, and Strata's outcome of every
   case must be the same on both.
+- `MainTest.theDefaultServerIsTheEventLoop`: `ServerConfig.defaults()` and `Main` with no options
+  run the event loop; `MainTest.serverOptionChoosesTheConnectionLayer`: `--server threads` still
+  runs the virtual-thread server. `TestServer` fails if its Gradle task did not name a layer.
 - The budgets' values come from `scripts/bench-fairness.sh` (section 2; results log).

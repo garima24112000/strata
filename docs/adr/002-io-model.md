@@ -5,7 +5,7 @@ what bounds every queue and buffer between them.
 
 - Status: Accepted (2026-12-18)
 - Date: 2026-12-17
-- Step: 2.1 (design only; built in steps 2.2 to 2.4, extended in Sections 3, 6, 8 and 9)
+- Step: 2.1 (design only; built in steps 2.2 to 2.4, extended in Sections 3, 6, 8 and 9); 3.4 (known limit of the reply overhead, section 4)
 
 ## Context
 
@@ -302,9 +302,9 @@ another thread's few instructions under the same lock (section 1).
 pending-write queue gives up (its connection closed, or shutdown), the next waiters are checked at
 once: otherwise credit could be free while every waiter sleeps.
 
-**The fixed overhead per reply** (64 bytes, roughly what a queued reply object costs) makes
-millions of tiny replies count: 1,000,000 `+PONG` replies count as 1,000,000 × (5 + 64) bytes,
-about 66 MiB, not 5 MiB.
+**The fixed overhead per reply** (64 bytes, meant as roughly what a queued reply object costs; it
+costs about four times that, see the known limit below) makes millions of tiny replies count:
+1,000,000 `+PONG` replies count as 1,000,000 × (5 + 64) bytes, about 66 MiB, not 5 MiB.
 
 **Pending-write credit is first come, first served.** Waiting writers form one queue. A write is
 admitted only when it is at the head of that queue and its bytes fit; a later small write never
@@ -381,6 +381,18 @@ threads. Multiplied by 10,000 connections it is far beyond any machine, so these
 other clients' progress, not total memory. Total memory is bounded by `maxmemory` over all
 accounted memory, including connection buffers, on Day 12 (plan Section 12). Until then the README
 must not claim a memory bound.
+
+**Known limit: the reply overhead understates a small reply's heap (step 3.4; work for Section 12).**
+A queued small reply is counted as 64 bytes plus its payload, but takes about 250 bytes of heap: a
+heap histogram of one flooding connection at its output limit held about 246,700 replies (`+PONG`)
+in 61 MB of live heap (results log, 4fce3ba; journal, 2026-12-19). So one connection at its output
+limit of 16 MiB counted can hold about 60 MB of heap, and there is no limit over all connections
+together. The 64 is not changed now, because it also decides how large a pipeline is accepted before
+reading stops: at 64 bytes, about 243,000 `PING`s fit under the 16 MiB; counted at their real heap
+cost, about 66,000 would. That changes which pipelining clients the output limit stops and the
+stall rule may close, which `BackpressureTest`, `JedisTest` and compatibility.md describe for 64. Section 12 (memory accounting) is to count
+queued replies at their measured cost and add a bound over all connections, and to change the
+output limit and the pipelines it accepts together, with tests.
 
 ### 5. Java 21: virtual threads and pinning
 

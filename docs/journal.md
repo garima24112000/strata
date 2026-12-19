@@ -927,3 +927,43 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Regression test: none; a benchmark observation. (`-Xlog` also rejected a file name with a colon,
   the run folder `b64:256`; the name is quoted now, 4fce3ba.)
 - Planted or real: real (a configuration interaction, not a bug in the chosen configuration).
+
+### 2026-12-19 · Step 3.4 · The README's quick-check ranges were too narrow for a 2-round check
+- Symptom: the owner's `scripts/bench-servers.sh --quick` on 6b342d8 put both `SET` results with 50
+  clients below the README's expected ranges (medians 2.0% and 4.4% below their low ends, single
+  rounds up to 7.3% below), and one threads `GET` round 3% above; 3 of its 4 runs were flagged BUSY.
+  Every other result was inside, and no case failed a check.
+- How found: comparing that run's `summary.md` (`build/bench-servers/6b342d8-20261219-015836/`) with
+  the README's table before approving ADR-001.
+- Minimal reproduction: `scripts/bench-servers.sh --quick` on a machine where another process uses
+  20–60% of a core at times; compare the summary with the README.
+- Root cause: the ranges came from one 5-round run and one 2-round check (8 cases, few rounds), so
+  they described those runs, not the spread a 2-round check has on an ordinary desktop. The servers'
+  code did not change between c7458fc and 6b342d8; the script's only change (666a6b5) is where it
+  samples other processes' CPU.
+- Fix commit: the 3.4 docs commit: the README's ranges are now the lowest to the highest single
+  round of all three runs (666a6b5, c7458fc, 6b342d8), with a note on what a result outside them means.
+- Regression test: none; a documentation range. The results log keeps the run with its BUSY flags.
+- Planted or real: real (a documentation error, not a server bug).
+
+### 2026-12-19 · Step 3.4 · Making the event loop the default would have moved tests between layers silently
+- Symptom: none seen; found by listing everything that used the default before changing it.
+  `TestServer` fell back to `threads` when `strata.test.server` was unset, `:server:test` did not set
+  it, `CompatCompare` and the `:server:compat` task fell back to `threads`, `NoPinningTest` (virtual
+  threads only) took the task's layer instead of naming it, `ManualServer` used
+  `ServerConfig.defaults()`, and `MainTest` started its warning check with the default.
+- How found: `git grep` for `ServerConfig.defaults()`, `connectionLayer`, `--server`,
+  `strata.test.server` and `compatServer` over code, scripts and docs.
+- Minimal reproduction: in 6b342d8, change only `ServerConfig.defaults()` to `EVENT_LOOP`:
+  `ManualServer` and `MainTest`'s warning check move to the event loop, and a mistyped
+  `-Dstrata.test.server` (or none) still runs every shared test against `threads`; nothing fails.
+- Root cause: two places resolved "no layer named" to a layer of their own instead of refusing.
+- Fix commit: the first 3.4 commit (before the default changed): `:server:test` names `threads`;
+  `TestServer` fails if no layer is named; `NoPinningTest` names `threads`; `CompatCompare` and
+  `:server:compat` require the layer; `ManualServer` takes `--server` and prints its layer; `MainTest`
+  starts both layers, each named. Then the default changed in a commit of its own, and the counts
+  stayed the same: 110 tests against threads (111 with the new default test) and 57 against the
+  event loop.
+- Regression test: `MainTest.theDefaultServerIsTheEventLoop`; `TestServer.taskLayer()` refuses a
+  missing or unknown layer.
+- Planted or real: real (a hazard removed before it happened).

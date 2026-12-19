@@ -418,3 +418,33 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   5,000 idle connections; no real disadvantage). `ServerConfig`'s default stays `threads` and ADR-001
   stays Proposed until the owner approves.
 - Why: see ADR-001, section 6, with the strongest argument against.
+
+### 2026-12-19 · Step 3.4 · The event loop is the default server (ADR-001 accepted)
+- Decision: `ServerConfig.defaults()` and `Main` run the event loop; `--server threads` runs the
+  virtual-thread server. ADR-001 is Accepted, approved by the owner after their own
+  `scripts/bench-servers.sh --quick` on 6b342d8. Both layers stay under the same suite.
+- Why: ADR-001's rule, written before the measurements, gives the event loop (section 6); the
+  short check agreed in direction. The decision covers these two implementations only; the argument
+  against stays in the ADR.
+- Alternatives considered: keeping `threads` until its buffers are made lazy (the strongest argument
+  against; the rule compares the code as it is).
+
+### 2026-12-19 · Step 3.4 · Tests name their connection layer; nothing follows the default
+- Decision: each Gradle test task sets `strata.test.server` (`threads` for `:server:test`,
+  `event-loop` for `:server:testEventLoop`) and `TestServer` refuses to start without it; a test of
+  one layer's own mechanism names that layer; `scripts/compat.sh`, `:server:compat` and
+  `CompatCompare` require it. Made in a commit before the default changed.
+- Why: a fallback to a layer meant that changing the production default, or a typo in a property,
+  could move tests to the other server without any test failing.
+- Alternatives considered: letting `TestServer` follow `ServerConfig.defaults()` (then the switch
+  would have moved the whole `:server:test` suite to the event loop and left threads untested).
+
+### 2026-12-19 · Step 3.4 · The 64-byte reply overhead stays until Section 12
+- Decision: ADR-002 records as a known limit that a queued small reply takes about 250 bytes of heap
+  against 64 counted, so one connection at its output limit can hold about 60 MB, with no bound over
+  all connections. The number is not changed now.
+- Why: the overhead also sets how many small replies fit under the output limit, and so which
+  pipelines are accepted before reading stops; changing it belongs with Section 12's memory
+  accounting and its bound over all connections.
+- Alternatives considered: raising it to 250 now (cuts the accepted pipeline of `PING`s from about
+  243,000 to about 66,000 without the accounting that would justify it).
