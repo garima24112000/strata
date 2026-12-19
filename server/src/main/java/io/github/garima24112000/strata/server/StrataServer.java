@@ -55,7 +55,7 @@ public final class StrataServer implements AutoCloseable {
         this.log = log;
         this.onFatal = onFatal;
         this.observer = observer;
-        this.layer = ThreadConnection.LAYER;
+        this.layer = config.connectionLayer() == ServerConfig.Layer.EVENT_LOOP ? new EventLoop(this) : ThreadConnection.LAYER;
         this.credits = new Credits(config.inboxSlots(), config.pendingWriteBytes(), config.maxConnections());
         this.executor = new CommandExecutor(stage, this::fatal);
         this.listener = ServerSocketChannel.open();
@@ -70,6 +70,7 @@ public final class StrataServer implements AutoCloseable {
                     + "authentication and no TLS, so anyone who can reach this address can read and change every key");
         }
         executor.start();
+        layer.start();
         this.acceptor = new Acceptor(listener::accept, this::accepted, log, new RealClock(), this::fatal);
     }
 
@@ -99,6 +100,11 @@ public final class StrataServer implements AutoCloseable {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /** The connection layer (tests). */
+    ConnectionLayer layer() {
+        return layer;
     }
 
     boolean isShuttingDown() {

@@ -11,6 +11,10 @@ import java.time.Duration;
  */
 interface ConnectionLayer {
 
+    /** Starts the layer's own threads, if any; called once, before the first connection. */
+    default void start() {
+    }
+
     /**
      * A connection for a channel just accepted (its connection credit already taken), not yet
      * started. If this throws, the server closes the channel and returns the credit.

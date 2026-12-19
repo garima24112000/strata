@@ -7,11 +7,13 @@ import java.net.UnknownHostException;
 import java.util.function.Consumer;
 
 /**
- * The production server: {@code ./gradlew :server:run}, or {@code --args='--port 6380 --bind 127.0.0.1'}.
+ * The production server: {@code ./gradlew :server:run}, or
+ * {@code --args='--port 6380 --bind 127.0.0.1 --server event-loop'}.
  * Listens on 127.0.0.1:6380 by default (ADR-002, section 7), so it does not clash with a local Redis.
  */
 public final class Main {
-    static final String USAGE = "usage: strata [--port N] [--bind ADDRESS]   (defaults: --port 6380 --bind 127.0.0.1)";
+    static final String USAGE = "usage: strata [--port N] [--bind ADDRESS] [--server threads|event-loop]   "
+            + "(defaults: --port 6380 --bind 127.0.0.1 --server threads)";
     static final String NOT_PERSISTED = "Strata persists nothing yet: every write is lost when the server stops "
             + "(its commit stage commits in memory only until the write-ahead log exists)";
 
@@ -38,7 +40,8 @@ public final class Main {
     static StrataServer start(ServerConfig config, ServerLog log, Consumer<Throwable> onFatal) throws IOException {
         log.warn(NOT_PERSISTED);
         StrataServer server = StrataServer.start(config, new ImmediateCommitStage(), log, onFatal);
-        log.info("Strata listening on " + server.address() + " (RESP2: PING ECHO GET SET DEL EXISTS QUIT)");
+        log.info("Strata listening on " + server.address() + " (RESP2: PING ECHO GET SET DEL EXISTS QUIT; connection layer: "
+                + config.connectionLayer().name().toLowerCase(java.util.Locale.ROOT).replace('_', '-') + ")");
         return server;
     }
 
@@ -65,6 +68,11 @@ public final class Main {
                         throw new IllegalArgumentException("unknown address: " + value);
                     }
                 }
+                case "--server" -> config = config.withConnectionLayer(switch (value) {
+                    case "threads" -> ServerConfig.Layer.THREADS;
+                    case "event-loop" -> ServerConfig.Layer.EVENT_LOOP;
+                    default -> throw new IllegalArgumentException("unknown server: " + value + " (threads or event-loop)");
+                });
                 default -> throw new IllegalArgumentException("unknown option: " + a);
             }
         }
