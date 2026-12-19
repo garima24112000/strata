@@ -21,9 +21,11 @@ import java.util.concurrent.TimeoutException;
  * {@link LoopWakeups}.
  *
  * <p>A turn is one select, then each ready connection served at most once: its tasks first, then
- * connections whose key was selected, then connections that were signalled, then those whose stall
- * deadline has passed. Within its service a connection reads at most {@link #READ_BUDGET} bytes
- * and writes at most {@link #WRITE_BUDGET} bytes (ADR-001, section 2).
+ * connections whose key was selected, then connections that were signalled, then those left over
+ * from the last turn by the command budget, then those whose stall deadline has passed. Within its
+ * service a connection reads at most {@link #READ_BUDGET} bytes, has at most
+ * {@link ServerConfig#loopCommandsPerTurn()} commands admitted and writes at most
+ * {@link #WRITE_BUDGET} bytes (ADR-001, section 2).
  */
 final class EventLoop implements ConnectionLayer {
     /** One read per connection per turn, into the shared input buffer. */
@@ -44,6 +46,9 @@ final class EventLoop implements ConnectionLayer {
     /** Connections whose stall timer may be running. Loop thread only. */
     private final Set<LoopConnection> stallWatch = new HashSet<>();
     private final Set<LoopConnection> registered = new HashSet<>();
+    /** Connections that used up their command budget with input left: served in the next turn. */
+    private List<LoopConnection> again = new ArrayList<>();
+    private List<LoopConnection> spare = new ArrayList<>();
     private volatile boolean running = true;
     /** The current turn's number; loop thread only. */
     long turn;
@@ -126,9 +131,15 @@ final class EventLoop implements ConnectionLayer {
         List<LoopWakeups.Ready> ready = new ArrayList<>();
         try {
             while (running) {
-                wakeups.await(nanosToEarliestDeadline(), tasks, ready);
+                // Work left over from the last turn: look for readiness, but do not sleep.
+                wakeups.await(again.isEmpty() ? nanosToEarliestDeadline() : 0, tasks, ready);
                 selects++;
                 turn++;
+                // Last turn's leftovers are served after this turn's ready connections; whatever
+                // this turn leaves over goes in the other list.
+                List<LoopConnection> leftOver = again;
+                again = spare;
+                spare = leftOver;
                 for (Runnable t : tasks) {
                     t.run();
                 }
@@ -150,6 +161,10 @@ final class EventLoop implements ConnectionLayer {
                     service((LoopConnection) r);
                 }
                 ready.clear();
+                for (LoopConnection c : leftOver) {
+                    service(c);
+                }
+                leftOver.clear();
                 if (!stallWatch.isEmpty()) {
                     long now = System.nanoTime();
                     for (LoopConnection c : List.copyOf(stallWatch)) {
@@ -185,6 +200,14 @@ final class EventLoop implements ConnectionLayer {
             min = Math.min(min, c.stallDeadline - now);
         }
         return min == LoopWakeups.NO_DEADLINE ? min - 1 : min;
+    }
+
+    /**
+     * Serves {@code c} in the next turn, after the connections that are ready then (ADR-001,
+     * section 2: per-turn budget). Loop thread only; the next select does not sleep.
+     */
+    void serveNextTurn(LoopConnection c) {
+        again.add(c);
     }
 
     /** Serves one connection, at most once per turn. */

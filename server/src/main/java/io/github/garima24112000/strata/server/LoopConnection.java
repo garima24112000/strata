@@ -39,6 +39,10 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
     private final CompletableFuture<Void> admissionStopped = new CompletableFuture<>();
     private final RespParser parser = RespParser.forRequests(RespLimits.defaults());
     private volatile boolean parkedForConnectionCredit;
+    /** The most commands admitted in one turn so far (tests). */
+    volatile int mostAdmittedInOneTurn;
+    /** Input bytes copied into kept input so far (tests): each byte at most once. */
+    volatile long keptBytesCopied;
 
     // Loop thread only.
     SelectionKey key;
@@ -48,9 +52,16 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
     private State state = State.READING;
     private long consumed;
     private Parked parked;
-    /** Unparsed input kept while a command is parked; otherwise null. */
+    /**
+     * Unparsed input kept while a command is parked or the turn's command budget is used up;
+     * otherwise null. Copied once from the shared input buffer, then consumed in place.
+     */
     private ByteBuffer keptInput;
     private boolean freed;
+    /** Commands admitted in the current turn, a resumed parked command included. */
+    private int admittedThisTurn;
+    /** The turn's command budget was used up with input left: served again next turn. */
+    private boolean budgetUsedUp;
 
     // Writing; loop thread only. Positions count bytes in this connection's reply stream.
     /** Bytes the socket did not take last time; written first. */
@@ -164,6 +175,8 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
         if (freed) {
             return;
         }
+        admittedThisTurn = 0;
+        budgetUsedUp = false;
         if (!isClosed()) {
             admitAndRead();
         }
@@ -178,6 +191,9 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
         }
         watchStall();
         updateInterest();
+        if (budgetUsedUp && keptInput != null && parked == null && state == State.READING) {
+            loop.serveNextTurn(this); // after every other ready connection; OP_READ stays off meanwhile
+        }
     }
 
     private void admissionStop() {
@@ -220,8 +236,8 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
             ByteBuffer kept = keptInput;
             keptInput = null;
             parse(kept);
-            if (parked != null || state != State.READING || isClosed()) {
-                return;
+            if (parked != null || keptInput != null || state != State.READING || isClosed()) {
+                return; // nothing new is read while older input is kept
             }
         }
         if (state == State.INPUT_ENDED) {
@@ -271,9 +287,17 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
         }
     }
 
-    /** Parses and admits commands from {@code in} until it is used up or a command parks. */
+    /**
+     * Parses and admits commands from {@code in} until it is used up, a command parks, or the turn's
+     * command budget is used up. What is left is kept: copied if {@code in} is the loop's shared
+     * buffer, otherwise {@code in} itself is kept, its position moved past what was parsed.
+     */
     private void parse(ByteBuffer in) {
         while (state == State.READING && parked == null && !isClosed()) {
+            if (admittedThisTurn >= server.config.loopCommandsPerTurn() && in.hasRemaining()) {
+                budgetUsedUp = true;
+                break;
+            }
             RespValue value;
             try {
                 value = parser.next(in);
@@ -294,10 +318,15 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
             }
             startAdmission(command, bytes, null);
         }
-        if (parked != null && state == State.READING && in.hasRemaining()) {
-            ByteBuffer kept = ByteBuffer.allocate(in.remaining());
-            kept.put(in).flip();
-            keptInput = kept;
+        if ((parked != null || budgetUsedUp) && state == State.READING && in.hasRemaining()) {
+            if (in == loop.input) {
+                keptBytesCopied += in.remaining();
+                ByteBuffer kept = ByteBuffer.allocate(in.remaining());
+                kept.put(in).flip();
+                keptInput = kept;
+            } else {
+                keptInput = in;
+            }
         }
     }
 
@@ -385,6 +414,9 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
                 p.request = null;
                 p.ticket.tookInbox();
             }
+        }
+        if (++admittedThisTurn > mostAdmittedInOneTurn) {
+            mostAdmittedInOneTurn = admittedThisTurn;
         }
         try {
             server.executor.submit(session, p.command, p.ticket);
