@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# The event loop's fairness measurement (ADR-001, section 2: per-turn budget).
+#
+#   scripts/bench-fairness.sh [--budgets "64 256 1024 none"] [--floods "1 8"] [--rounds 3]
+#                             [--seconds 10] [--interval-us 2000] [--layer event-loop|threads]
+#                             [--patch FILE]
+#
+# For every round, budget and number of flooding clients: starts the server in its own JVM
+# (LoopFairnessBench server), then that many flooding clients and one paced client, each in its own
+# JVM, measuring over the same window of --seconds. A flooding client pipelines inline PINGs back to
+# back; the paced client sends one PING every --interval-us and waits for its reply. Configurations
+# are interleaved within a round, so slow drift of the machine's load spreads over all of them.
+#
+# Prints one tab-separated row per run:
+#   round budget floods flood_replies_per_s paced_count p50_us p99_us max_us load_1min
+# and keeps everything in build/bench-fairness/<commit>-<time>/. With --patch (for example
+# scripts/bench/turn-timing.patch, which prints the time of each service's read and write parts to
+# the server's stderr when it stops), HEAD is checked out into a temporary worktree, the patch is
+# applied there, and the server and clients run from that build; the working tree is not touched.
+# Not part of ci.sh: it measures, and
+# its numbers depend on the machine. Every number used anywhere goes in results/results-log.md.
+set -euo pipefail
+
+budgets="64 256 1024 none"
+floods="1 8"
+rounds=3
+seconds=10
+interval_us=2000
+layer=event-loop
+patch=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --budgets) budgets=$2; shift ;;
+    --floods) floods=$2; shift ;;
+    --rounds) rounds=$2; shift ;;
+    --seconds) seconds=$2; shift ;;
+    --interval-us) interval_us=$2; shift ;;
+    --layer) layer=$2; shift ;;
+    --patch) patch=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift ;;
+    *) echo "bench-fairness: unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+commit=$(git rev-parse --short=7 HEAD)
+dirty=""; [ -z "$(git status --porcelain)" ] || dirty="-dirty"
+out="build/bench-fairness/${commit}${dirty}-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$out"
+pids=()
+worktree=""
+cleanup() {
+  for p in "${pids[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done
+  [ -z "$worktree" ] || git -C "$root" worktree remove --force "$worktree" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+build=$root
+if [ -n "$patch" ]; then
+  worktree=$(mktemp -d "${TMPDIR:-/tmp}/strata-bench.XXXXXX")
+  git worktree add -q --detach "$worktree" HEAD
+  git -C "$worktree" apply "$patch"
+  cp "$patch" "$out/"
+  build=$worktree
+fi
+(cd "$build" && ./gradlew -q :server:benchClasspath)
+cp=$(cat "$build/server/build/bench-classpath.txt")
+main=io.github.garima24112000.strata.server.LoopFairnessBench
+port=16380
+
+
+echo "commit ${commit}${dirty}; patch ${patch:-none}; layer $layer; $(sysctl -n hw.ncpu 2>/dev/null || nproc) cores; $(uname -sr)" | tee "$out/info.txt"
+printf 'round\tbudget\tfloods\tflood_replies_per_s\tpaced_count\tp50_us\tp99_us\tmax_us\tload_1min\n' | tee "$out/results.tsv"
+for round in $(seq 1 "$rounds"); do
+  for f in $floods; do
+    for b in $budgets; do
+      port=$((port + 1))
+      run="$out/r${round}-b${b}-f${f}"
+      mkdir -p "$run"
+      load=$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}' || cut -d' ' -f1 /proc/loadavg)
+      java -cp "$cp" "$main" server "$port" "$b" "$layer" >"$run/server.out" 2>"$run/server.err" &
+      server_pid=$!; pids=("$server_pid")
+      for _ in $(seq 1 100); do grep -q ready "$run/server.out" 2>/dev/null && break; sleep 0.1; done
+      grep -q ready "$run/server.out" || { echo "server did not start: $(cat "$run/server.err")" >&2; exit 1; }
+      start=$(( $(date +%s) * 1000 + 3000 ))
+      client_pids=()
+      for i in $(seq 1 "$f"); do
+        java -cp "$cp" "$main" flood "$port" "$start" "$seconds" >"$run/flood$i.out" 2>"$run/flood$i.err" &
+        client_pids+=("$!")
+      done
+      java -cp "$cp" "$main" paced "$port" "$start" "$seconds" "$interval_us" >"$run/paced.out" 2>"$run/paced.err" &
+      client_pids+=("$!")
+      pids+=("${client_pids[@]}")
+      for p in "${client_pids[@]}"; do wait "$p" || { echo "a client failed in $run" >&2; exit 1; }; done
+      kill "$server_pid"; wait "$server_pid" 2>/dev/null || true
+      total=$(cat "$run"/flood*.out | awk '{ s += $3 } END { printf "%.0f", s }')
+      paced=$(awk '{ print $3 "\t" $5 "\t" $7 "\t" $9 }' "$run/paced.out")
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$round" "$b" "$f" "$total" "$paced" "$load" | tee -a "$out/results.tsv"
+      grep '^timing' "$run/server.err" | sed "s/^/  r${round} b${b} f${f} /" | tee -a "$out/timing.txt" || true
+    done
+  done
+done
+echo "kept in $out"

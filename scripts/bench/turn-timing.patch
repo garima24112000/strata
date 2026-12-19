@@ -1,0 +1,89 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java b/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
+index a9a61c0..d639bc4 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
+@@ -58,6 +58,7 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
+      */
+     private ByteBuffer keptInput;
+     private boolean freed;
++    private int repliesThisTurn;
+     /** Commands admitted in the current turn, a resumed parked command included. */
+     private int admittedThisTurn;
+     /** The turn's command budget was used up with input left: served again next turn. */
+@@ -177,12 +178,17 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
+         }
+         admittedThisTurn = 0;
+         budgetUsedUp = false;
++        long t0 = System.nanoTime();
++        boolean wasReadable = readable || keptInput != null || parked != null;
+         if (!isClosed()) {
+             admitAndRead();
+         }
++        long t1 = System.nanoTime();
++        repliesThisTurn = 0;
+         if (!isClosed()) {
+             writeTurn();
+         }
++        TurnTiming.record(t1 - t0, System.nanoTime() - t1, repliesThisTurn, wasReadable);
+         if (isClosed()) {
+             discardAll();
+         }
+@@ -476,6 +482,7 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
+             } else {
+                 ReplyCodec.encode(result, out);
+             }
++            repliesThisTurn++;
+             queuedPosition += length;
+             unwritten.addLast(new Pending((ConnectionTicket) reply.ticket(), queuedPosition));
+             if (reply.closeConnection()) {
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/TurnTiming.java b/server/src/main/java/io/github/garima24112000/strata/server/TurnTiming.java
+new file mode 100644
+index 0000000..4f6421f
+--- /dev/null
++++ b/server/src/main/java/io/github/garima24112000/strata/server/TurnTiming.java
+@@ -0,0 +1,45 @@
++package io.github.garima24112000.strata.server;
++
++import java.util.Arrays;
++
++/** Measurement only (scripts/bench/turn-timing.patch): time per read and write part of a service. */
++final class TurnTiming {
++    private static final int MAX = 1 << 22;
++    private static final long[] READ = new long[MAX];
++    private static final long[] WRITE = new long[MAX];
++    private static final int[] REPLIES = new int[MAX];
++    private static int n;
++
++    static {
++        Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().unstarted(TurnTiming::print));
++    }
++
++    private TurnTiming() {
++    }
++
++    /** Loop thread only. Services that neither read nor wrote anything are not recorded. */
++    static void record(long readNanos, long writeNanos, int replies, boolean read) {
++        if ((read || replies > 0) && n < MAX) {
++            READ[n] = read ? readNanos : -1;
++            WRITE[n] = writeNanos;
++            REPLIES[n] = replies;
++            n++;
++        }
++    }
++
++    private static void print() {
++        int m = n;
++        long[] r = Arrays.stream(READ, 0, m).filter(x -> x >= 0).sorted().toArray();
++        long[] w = Arrays.stream(WRITE, 0, m).sorted().toArray();
++        int[] p = Arrays.stream(REPLIES, 0, m).sorted().toArray();
++        System.err.printf("timing services %d read_p50_us %.1f read_p99_us %.1f read_max_us %.1f write_p50_us %.1f "
++                + "write_p99_us %.1f write_max_us %.1f replies_p50 %d replies_p99 %d replies_max %d%n", m,
++                at(r, .5) / 1e3, at(r, .99) / 1e3, at(r, 1) / 1e3, at(w, .5) / 1e3, at(w, .99) / 1e3, at(w, 1) / 1e3,
++                p.length == 0 ? 0 : p[Math.min(p.length - 1, p.length / 2)],
++                p.length == 0 ? 0 : p[Math.min(p.length - 1, (int) (p.length * .99))], p.length == 0 ? 0 : p[p.length - 1]);
++    }
++
++    private static double at(long[] a, double q) {
++        return a.length == 0 ? 0 : a[Math.min(a.length - 1, (int) (a.length * q))];
++    }
++}

@@ -85,3 +85,18 @@ val testEventLoop = tasks.register<Test>("testEventLoop") {
 tasks.check {
     dependsOn(testEventLoop)
 }
+
+// scripts/bench-fairness.sh: writes the test runtime classpath, so the benchmark's server and
+// clients run as separate JVMs without Gradle in between.
+tasks.register("benchClasspath") {
+    group = "verification"
+    description = "Writes the classpath of LoopFairnessBench to build/bench-classpath.txt (scripts/bench-fairness.sh)."
+    val classpath = sourceSets["test"].runtimeClasspath
+    val out = layout.buildDirectory.file("bench-classpath.txt")
+    dependsOn(tasks.named("testClasses"))
+    inputs.files(classpath)
+    outputs.file(out)
+    doLast {
+        out.get().asFile.writeText(classpath.asPath)
+    }
+}
