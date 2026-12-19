@@ -41,7 +41,7 @@ new file mode 100644
 index 0000000..4f6421f
 --- /dev/null
 +++ b/server/src/main/java/io/github/garima24112000/strata/server/TurnTiming.java
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,49 @@
 +package io.github.garima24112000.strata.server;
 +
 +import java.util.Arrays;
@@ -76,6 +76,10 @@ index 0000000..4f6421f
 +        long[] r = Arrays.stream(READ, 0, m).filter(x -> x >= 0).sorted().toArray();
 +        long[] w = Arrays.stream(WRITE, 0, m).sorted().toArray();
 +        int[] p = Arrays.stream(REPLIES, 0, m).sorted().toArray();
++        long[] big = java.util.stream.IntStream.range(0, m).filter(i -> REPLIES[i] >= 4096).mapToLong(i -> WRITE[i]).sorted()
++                .toArray();
++        System.err.printf("timing big_writes %d big_write_p50_us %.1f big_write_p99_us %.1f big_write_max_us %.1f%n",
++                big.length, at(big, .5) / 1e3, at(big, .99) / 1e3, at(big, 1) / 1e3);
 +        System.err.printf("timing services %d read_p50_us %.1f read_p99_us %.1f read_max_us %.1f write_p50_us %.1f "
 +                + "write_p99_us %.1f write_max_us %.1f replies_p50 %d replies_p99 %d replies_max %d%n", m,
 +                at(r, .5) / 1e3, at(r, .99) / 1e3, at(r, 1) / 1e3, at(w, .5) / 1e3, at(w, .99) / 1e3, at(w, 1) / 1e3,
