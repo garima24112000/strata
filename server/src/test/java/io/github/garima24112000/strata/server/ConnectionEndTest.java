@@ -25,7 +25,7 @@ class ConnectionEndTest {
 
             t.stage.releaseAll();
 
-            assertTrue(t.server.awaitIdle(TestServer.LIMIT),
+            assertTrue(t.awaitIdle(),
                     "the released replies are discarded and every credit returns: " + t.server.creditSnapshot());
             assertEquals(2, (int) t.view(v -> v.committed().size()), "admitted writes still commit");
         }
@@ -96,7 +96,7 @@ class ConnectionEndTest {
             TestServer.await("the server saw end of input", conn::inputEnded);
             assertEquals(1, t.openConnections(), "open until its replies are written");
             t.stage.releaseAll();
-            assertTrue(t.server.awaitIdle(TestServer.LIMIT),
+            assertTrue(t.awaitIdle(),
                     "the replies are written (or fail) and every credit returns: " + t.server.creditSnapshot());
             assertEquals(2, (int) t.view(v -> v.committed().size()), "admitted writes still commit");
         }

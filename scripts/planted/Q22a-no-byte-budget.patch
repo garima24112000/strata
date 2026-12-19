@@ -1,0 +1,33 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java b/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
+index b8ced55..ec488ce 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
+@@ -280,6 +280,28 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
+         }
+         in.flip();
+         parse(in);
++        // PLANTED Q22a: no byte budget: read and parse until the socket has nothing more
++        while (state == State.READING && parked == null && keptInput == null && !isClosed()) {
++            in.clear();
++            try {
++                n = channel.read(in);
++            } catch (IOException e) {
++                close("read error: " + e.getMessage());
++                return;
++            }
++            if (n <= 0) {
++                if (n < 0) {
++                    endOfInput();
++                }
++                return;
++            }
++            readThisTurn += n;
++            if (readThisTurn > mostReadInOneTurn) {
++                mostReadInOneTurn = readThisTurn;
++            }
++            in.flip();
++            parse(in);
++        }
+     }
+ 
+     /**

@@ -1,0 +1,13 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java b/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
+index b8ced55..8fa215a 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
+@@ -473,7 +473,7 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
+             if (closeAfterWritten != null) {
+                 break;
+             }
+-            if (replies == server.config.loopRepliesPerTurn()) {
++            if (false && replies == server.config.loopRepliesPerTurn()) { // PLANTED Q22c
+                 replyBudgetUsedUp = true; // more may be waiting: OP_WRITE stays on, served next turn
+                 break;
+             }

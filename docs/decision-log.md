@@ -317,3 +317,134 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   half-close) was wrong (journal, step 2.4).
 - Alternatives considered: a Python or shell client for the comparison (another toolchain to keep
   working); running it in ci.sh (CI would then need redis-server installed).
+
+### 2026-12-18 · Step 3.1 · The server suite runs against both connection layers from one set of tests
+- Decision: `TestServer` reads `-Dstrata.test.server`; the Gradle task `:server:testEventLoop` runs
+  the server test classes again with `event-loop`, and `check` depends on it, so `scripts/ci.sh`
+  runs both. Classes that start no server, and `NoPinningTest` (virtual threads only), carry the tag
+  `layer-independent` (and jqwik's own tag where a class has properties) and run once. Every test
+  server checks that it runs the layer its task asked for. Tests that need one layer whatever the
+  task (`EventLoopDeathTest`) choose it themselves and are tagged to run once.
+- Why: no copied tests; one place decides which layer a test server runs.
+- Alternatives considered: running everything twice (the classes that start no server would only
+  repeat); a JUnit parameter per test (every test signature would change).
+
+### 2026-12-18 · Step 3.1 · Planted bug Q23 is made with the design it checks, not in step 3.2
+- Decision: Q23 (the loop's wait recorded after the credit lock is released) and its test are part
+  of step 3.1; the other planted bugs for the event loop come in step 3.2.
+- Why: Q23 was asked for together with the design change it checks (ADR-001, section 4), and it is
+  what shows that `ParkAgainstReleaseTest` can fail.
+
+### 2026-12-18 · Step 3.1 · Named test points in concurrent code
+- Decision: `ConnectionCredits`, `Credits` and `LoopWakeups` call `Interleaving.at(name)` at the
+  points where another thread's step matters; production code uses a no-op. Tests run another
+  thread's step on the same thread at exactly that point, so every order is checked
+  deterministically, without sleeps or repeated runs. A point is placed so that no code can come
+  between it and the action it marks (the "drained" point is inside the poll that finds the queue
+  empty; journal, step 3.1).
+- Why: the two earlier lost wake-ups were found by chance under load; an interleaving that a stress
+  test hits once in thousands of runs is checked every time this way.
+- Alternatives considered: stress tests only (non-deterministic); a model checker such as jcstress
+  (another tool, and it does not run the real loop code with its fake selector).
+
+
+### 2026-12-18 · Step 3.2 · A reply budget too, as its own setting
+- Decision: besides the command budget, a turn takes at most `loopRepliesPerTurn` replies (256)
+  from a connection's outbound queue. Both are `ServerConfig` settings, not constants, and neither
+  is a command-line option of the production server.
+- Why: the write side had the same problem as the read side, measured (journal, step 3.2): a
+  backlog was written up to 9,362 replies per turn. Two settings let the benchmark vary each one
+  alone and let tests use small values; the production command line stays as it was, because
+  nothing yet shows that operators need to change them.
+- Alternatives considered: one number for both (64 replies per turn was measurably worse than 256);
+  constants in `EventLoop` (the benchmark would need a rebuild per value).
+
+### 2026-12-18 · Step 3.2 · Leftover work is kept on a list of the loop's own, not signalled through LoopWakeups
+- Decision: a connection whose command budget ran out goes on a list only the loop thread touches;
+  the next select is a `selectNow`, and the list is served after that turn's ready connections.
+- Why: no other thread is involved, so no wake-up flag, no `selector.wakeup()` system call and no
+  new interleaving for `LoopWakeupsTest` to model.
+- Alternatives considered: `wakeups.signal(this)` from the loop thread (correct, but a system call
+  per budget-limited turn and a cross-thread path for work that never leaves the loop).
+
+### 2026-12-18 · Step 3.2 · The fairness benchmark runs every part in its own JVM, from test code
+- Decision: `LoopFairnessBench` (test sources, never in the production jar) is the server, a
+  flooding client or the paced client; `scripts/bench-fairness.sh` starts each in its own JVM,
+  interleaves configurations within a round, and can apply a measurement patch
+  (`scripts/bench/turn-timing.patch`) in a temporary worktree.
+- Why: clients in the server's JVM share its heap, garbage collector and scheduler, which is what
+  the measurement is about; a timing patch must not be in production code or in the working tree.
+- Alternatives considered: `redis-benchmark` for the flooding clients (it reports no latency for
+  another client); timing kept in the production code (cost and clutter on the hot path).
+
+### 2026-12-18 · Step 3.2 · compat.sh compares the two layers with each other, not only with Redis
+- Decision: `scripts/compat.sh` runs against both layers; each must pass, and Strata's outcome of
+  every case (full reply bytes and how the connection ended) must be identical on both.
+- Why: two passing runs only show that the same cases differ from Redis; a difference in how they
+  differ would be missed.
+
+### 2026-12-18 · Step 3.2 · A planted bug for the reply budget as well (Q22c)
+- Decision: Q22 has three variants, one per budget: no byte budget (Q22a), no command budget
+  (Q22b), no reply budget (Q22c).
+- Why: the reply budget was added in this step, and every budget needs a bug its test is proven to
+  catch.
+
+### 2026-12-19 · Step 3.3 · A "fail" planted bug must fail on its test's own check
+- Decision: `scripts/planted.sh` reports MISSED for a bug marked "fail" whose test failed only on its
+  time limit. A failure is a time limit only when the test framework's limit says so ("time limit
+  exceeded"; JUnit's "...() timed out after N"); a test's own timed wait is the test's check.
+  `TestServer.close` no longer waits a second full limit for idle after the test's own wait failed.
+- Why: a time limit shows that something hung, not that the test's assertion saw the bug. Q12's
+  message was hidden behind it for four sections.
+- Alternatives considered: raising the time limit (hides the same problem later); shortening
+  `TestServer`'s waits for every test (weakens the check of passing tests).
+
+### 2026-12-19 · Step 3.3 · How the two servers are benchmarked
+- Decision: `scripts/bench-servers.sh` runs the production server (`installDist`) and
+  `redis-server` (persistence off, as a reference) under `redis-benchmark`, in a fresh process per
+  server per round, order alternated, with a warm-up that is not counted. Same JVM flags for both
+  Strata servers (`-Xms256m -Xmx2g`, G1, native memory tracking, a GC log). Memory is RSS, heap after
+  a full GC and platform thread stacks; the idle step uses `redis-benchmark -I`. A case that fails a
+  check is reported and left out of the medians. The script refuses to start under load or swap,
+  raises only its own open-file limit, waits for local ports, and changes no system setting.
+- Why: RSS alone overstates a JVM's live memory; a fixed heap ceiling keeps the two servers'
+  footprints comparable; the decision rule needs medians and ranges over at least 5 rounds.
+- Alternatives considered: one JVM for client and server (shares the GC and the scheduler); raising
+  `kern.ipc.somaxconn` (needs sudo; recorded instead: 128).
+
+### 2026-12-19 · Step 3.3 · Proposed: the event loop as the default server (not decided)
+- Decision: none yet. The rule written in ADR-001 before the measurements gives the event loop
+  (rule 2: +21% to +36% throughput with 500 and 5,000 clients; rule 3: 87% less heap and stack at
+  5,000 idle connections; no real disadvantage). `ServerConfig`'s default stays `threads` and ADR-001
+  stays Proposed until the owner approves.
+- Why: see ADR-001, section 6, with the strongest argument against.
+
+### 2026-12-19 · Step 3.4 · The event loop is the default server (ADR-001 accepted)
+- Decision: `ServerConfig.defaults()` and `Main` run the event loop; `--server threads` runs the
+  virtual-thread server. ADR-001 is Accepted, approved by the owner after their own
+  `scripts/bench-servers.sh --quick` on 6b342d8. Both layers stay under the same suite.
+- Why: ADR-001's rule, written before the measurements, gives the event loop (section 6); the
+  short check agreed in direction. The decision covers these two implementations only; the argument
+  against stays in the ADR.
+- Alternatives considered: keeping `threads` until its buffers are made lazy (the strongest argument
+  against; the rule compares the code as it is).
+
+### 2026-12-19 · Step 3.4 · Tests name their connection layer; nothing follows the default
+- Decision: each Gradle test task sets `strata.test.server` (`threads` for `:server:test`,
+  `event-loop` for `:server:testEventLoop`) and `TestServer` refuses to start without it; a test of
+  one layer's own mechanism names that layer; `scripts/compat.sh`, `:server:compat` and
+  `CompatCompare` require it. Made in a commit before the default changed.
+- Why: a fallback to a layer meant that changing the production default, or a typo in a property,
+  could move tests to the other server without any test failing.
+- Alternatives considered: letting `TestServer` follow `ServerConfig.defaults()` (then the switch
+  would have moved the whole `:server:test` suite to the event loop and left threads untested).
+
+### 2026-12-19 · Step 3.4 · The 64-byte reply overhead stays until Section 12
+- Decision: ADR-002 records as a known limit that a queued small reply takes about 250 bytes of heap
+  against 64 counted, so one connection at its output limit can hold about 60 MB, with no bound over
+  all connections. The number is not changed now.
+- Why: the overhead also sets how many small replies fit under the output limit, and so which
+  pipelines are accepted before reading stops; changing it belongs with Section 12's memory
+  accounting and its bound over all connections.
+- Alternatives considered: raising it to 250 now (cuts the accepted pipeline of `PING`s from about
+  243,000 to about 66,000 without the accounting that would justify it).

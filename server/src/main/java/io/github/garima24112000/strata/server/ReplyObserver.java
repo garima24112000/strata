@@ -12,6 +12,6 @@ import io.github.garima24112000.strata.engine.Reply;
 public interface ReplyObserver {
     ReplyObserver NONE = (connectionId, command, reply) -> { };
 
-    /** Called on the connection's writer thread; must not block. */
+    /** Called on the connection layer's thread (the writer, or the event loop); must not block. */
     void replied(long connectionId, Command command, Reply reply);
 }

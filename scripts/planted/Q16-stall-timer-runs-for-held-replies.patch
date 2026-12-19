@@ -1,13 +1,13 @@
 diff --git a/server/src/main/java/io/github/garima24112000/strata/server/ConnectionCredits.java b/server/src/main/java/io/github/garima24112000/strata/server/ConnectionCredits.java
-index 61e4b69..56f0434 100644
+index 7b29406..0ef0a9c 100644
 --- a/server/src/main/java/io/github/garima24112000/strata/server/ConnectionCredits.java
 +++ b/server/src/main/java/io/github/garima24112000/strata/server/ConnectionCredits.java
-@@ -126,7 +126,7 @@ public final class ConnectionCredits {
-                     }
-                     // The timer runs only while released reply bytes wait on the socket. Replies
-                     // held by the gate for a commit are not the client's doing (journal, step 2.4).
--                    long writing = writingSince;
-+                    long writing = 0; // the timer runs whatever holds the replies
-                     if (writing >= 0) {
-                         long since = Math.max(Math.max(stoppedByOutputSince, writing), lastOutputProgress);
-                         long left = since + stallNanos - now;
+@@ -238,7 +238,7 @@ public final class ConnectionCredits {
+             }
+             // The timer runs only while released reply bytes wait on the socket. Replies
+             // held by the gate for a commit are not the client's doing (journal, step 2.4).
+-            long writing = writingSince;
++            long writing = 0; // the timer runs whatever holds the replies
+             if (writing >= 0) {
+                 long since = Math.max(Math.max(stoppedByOutputSince, writing), lastOutputProgress);
+                 long left = since + stallNanos - now;

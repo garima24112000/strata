@@ -606,3 +606,364 @@ because the executor fix (e1e5ce0) changed a line of the patch's context. The bu
 unchanged (the executor stops at the drain, before the commit stage closes); the patch was rebuilt
 against the new code in 0932816. Q17 had been run alone after that fix, which did not show the
 problem: only a full run checks every patch. Full run on 0932816: all 27 planted bugs caught.
+
+### 2026-12-18 · Step 3.1 · A pushed commit does not build: a staged rename went into the commit before it
+- Symptom: commit 3f76769 ("ConnectionCredits: one look at the credit under the lock") fails to
+  compile on its own: `error: warnings found and -Werror specified`. The next commit, d63c14d,
+  builds and passes the whole suite.
+- How found: building each commit of the seam refactor alone in a temporary worktree, after both
+  were pushed.
+- Minimal reproduction: `git worktree add /tmp/w 3f76769 && cd /tmp/w && ./gradlew :server:compileTestJava`.
+- Root cause: `git mv Connection.java ThreadConnection.java` staged the rename at once;
+  `git add ConnectionCredits.java && git commit` then committed everything staged, so 3f76769 has a
+  package-private class `Connection` in a file named `ThreadConnection.java`, which `-Xlint:all`
+  reports as an auxiliary class used from other files.
+- Fix commit: none; d63c14d is the first commit of the refactor that builds, and the history was
+  not rewritten because both commits were already pushed. Since then each commit of a series is
+  built alone before it is pushed.
+- Regression test: none (a process error); `scripts/ci.sh` tests only HEAD.
+- Planted or real: real (a process error).
+
+### 2026-12-18 · Step 3.1 · A new test passed for the wrong reason: a method reference matched the clock
+- Symptom: `ParkAgainstReleaseTest.theLoopIsSignalledOncePerRecordedWait` failed: the loop's listener
+  had been called once although no wait was recorded. The parameterized tests of the same class had
+  passed, including their check that the loop was signalled.
+- How found: the first run of the new class, before it was committed.
+- Minimal reproduction: `new ConnectionCredits(1, 1000, 1000, Duration.ofSeconds(60), signals::incrementAndGet)`
+  with an `AtomicInteger signals`: the counter goes up on every look, with no change of credit.
+- Root cause: `ConnectionCredits` had a package-private constructor taking a `LongSupplier` clock
+  and a new public one taking a `Runnable` listener, in the same position. `AtomicInteger::incrementAndGet`
+  returns a number, so it matched the clock, and Java chose that constructor: the counter counted
+  clock reads. The "was signalled" checks were satisfied by the clock. Production code was not
+  affected (`this::wake` returns nothing, so it matches only the listener).
+- Fix commit: the commit that adds `ParkAgainstReleaseTest` (the listener is given through a
+  factory method, `ConnectionCredits.withListener`, so no number-returning reference can be taken
+  for it). Afterwards planted bug Q23 was checked to fail the test by its intended assertion.
+- Regression test: `ParkAgainstReleaseTest`, and Q23.
+- Planted or real: real (a test bug, found before commit).
+
+### 2026-12-18 · Step 3.1 · The interleaving test missed a lost wake-up placed between two of its points
+- Symptom: with the loop's clear of `wakeupPending` moved after the drain (a bug that loses
+  wake-ups), `LoopWakeupsTest` still passed.
+- How found: checking that the new test fails on the bug it exists for, before committing it.
+- Minimal reproduction: in `LoopWakeups.await`, move `wakeupPending.set(false)` from after the select
+  to after the drain loop, before the "drained" test point.
+- Root cause: two gaps in the test. First, its model counted "the loop sleeps and only loop steps
+  are left" as an impossible order instead of a loop that sleeps forever, so the lost wake-up was
+  skipped; with that fixed, a clear moved to the very end of `await` was caught. Second, a clear
+  placed between the drain's last poll and the "drained" point fell where the test can run no
+  producer step, so that placement was still missed.
+- Fix commit: the commit that adds `LoopWakeupsTest`. A merge counts as impossible only while a
+  producer step is still to come; and the "drained" point is now inside the poll that finds the
+  queue empty (`pollReady`), so no code can come between the drain's last look and the point.
+  Checked: the clear moved right after the drain loop now fails with "lost wake-up: the loop sleeps
+  with work waiting after SELECT WORK0 ENQUEUE0 WAKE0 CLEAR DRAIN TASK1 WAKE1 SERVE SELECT".
+- Regression test: `LoopWakeupsTest`; planted bug for it in step 3.2.
+- Planted or real: real (a test bug, found before commit).
+
+### 2026-12-18 · Step 3.1 · PLANTED: Q23
+Planted, not real; patch in `scripts/planted/`, listed in `bugs.tsv`.
+
+| Bug | What the patch does | Must fail | Result |
+|---|---|---|---|
+| Q23 | The event loop's wait on its connection's credit is recorded after the lock is released | `ParkAgainstReleaseTest.connectionCreditReturnedDuringAFailedAttemptWakesTheLoop` | caught (1 test failed: "COMMAND_RELEASED AFTER_THE_LOCK_BEFORE_RETURNING: tryAcquire gave 9223372036854775807, and the loop was never signalled: it would wait forever") |
+
+`scripts/planted.sh Q23` on 735755e: caught.
+
+The seam refactor moved code that four patches change, so they no longer applied (every other patch
+was checked with `git apply --check`): Q9 and Q16 (into `ConnectionCredits.lookLocked`), Q10 and
+Q15 (into `ThreadConnection`). Each was rebuilt in step 3.1 with the same change, so the bug it
+plants means the same thing; the run that checks them is in the step report and the results log.
+They still apply to the threads server only; their event-loop versions come in step 3.2.
+
+### 2026-12-18 · Step 3.1 · A new test raced with the server's fatal callback
+- Symptom: `scripts/ci.sh --publish` on c63c980 failed
+  `LayerBugTest.aBugInTheConnectionLayerStopsTheServerAndShutdownReturns` against the event loop:
+  "the server stopped, and said why: [] ==> expected: <1> but was: <0>". It had passed in every
+  earlier run.
+- How found: the final CI run of step 3.1 (posted as local-ci=failure).
+- Minimal reproduction: 15 local runs of `LayerBugTest` and `EventLoopDeathTest` on both test
+  tasks: 3 of 15 had a failure.
+- Root cause: the tests, not the server. `StrataServer.fatal` completes `terminated()` once the
+  server has stopped and calls the `onFatal` callback afterwards (in production the callback is
+  `System.exit(1)`, which must come last). The tests read the list the callback fills as soon as
+  `terminated()` completed, so they sometimes found it still empty. `EventLoopDeathTest` made the
+  same assumption.
+- Fix commit: the commit that adds this entry. Both tests wait, without sleeping and within the
+  test limit, until the callback has reported the error, then check what it reported.
+- Regression test: the two tests; repeated runs in the step report.
+- Planted or real: real (a test bug).
+
+### 2026-12-18 · Step 3.1 · CI stopped listing the tries of a jqwik property that has a tag
+- Symptom: `scripts/ci.sh --publish` on a15cff3 passed and reported 9 jqwik properties run, but
+  listed tries for 8: `CodecTest.anyRequestDecodesWithoutThrowingAndErrorsArePrintable` was missing.
+  On d63c14d it was listed.
+- How found: reading the CI output of step 3.1 against the earlier run.
+- Minimal reproduction: `scripts/test-reports.sh tries` on that run's reports printed 8 lines.
+- Root cause: `CodecTest` got jqwik's `@Tag("layer-independent")` in step 3.1, so that it runs
+  once. jqwik then reports the property under the key `[layer-independent] CodecTest:anyRequest...`,
+  and `test-reports.sh` skips report keys that begin with `[`. Nothing failed; the listing that
+  CI must print for every property silently lost one.
+- Fix commit: the commit that adds this entry. A tag prefix in front of a `Class:method` key is
+  dropped before the key is used; the same reports now list all 9 properties.
+- Regression test: none automatic; the CI output of the next run lists 9 properties for 9 run.
+- Planted or real: real (a script bug made visible by the new tag).
+
+### 2026-12-18 · Step 3.2 · One client's pipeline held the event loop for milliseconds: bytes were the wrong unit for a turn
+- Symptom: review of step 3.1 measured turns of 4 to 7 ms from one client pipelining `PING`s, and
+  about 10 ms p99 for another client's evenly paced `PING`s.
+- How found: review of step 3.1; reproduced with `scripts/bench-fairness.sh` (server and clients in
+  separate JVMs): with no budget, one flooding client gave the paced client p50 7.7 ms and p99
+  10.8 ms; eight flooding clients gave p50 47 ms and p99 71 ms.
+- Minimal reproduction: `LoopTurnBudgetTest.oneTurnAdmitsAtMostTheBudgetHoweverManyCommandsWereRead`
+  on the code of step 3.1: with the loop held while the client's bytes arrive, one turn admitted
+  2,731 commands. No timing is involved: the test counts admissions.
+- Root cause: the turn's read budget was 16 KiB, but what a turn costs is per command (decode, a
+  ticket, credits, a submit for each), and 16 KiB holds about 2,700 inline `PING`s. ADR-001 also
+  claimed the turn was bounded by the 1,024 unanswered-command limit; it is not, because the
+  executor releases replies, and so returns command credit, while the loop is still admitting. The
+  same holds on the writing side: 64 KiB holds about 9,000 `+PONG` replies, and a client that stops
+  reading and then drains got up to 9,362 replies in one turn, taking 1.15 ms at the median and
+  7.9 ms at p99 (`scripts/bench/turn-timing.patch`).
+- What was tried: command budgets of 64, 256, 1,024 and none, with 1 and with 8 flooding clients,
+  3 rounds of 10 s, the paced client sending one `PING` every 2 ms. The first trial measured
+  latency from the time each `PING` was due; once the client fell behind, that grew with the length
+  of the run (p50 of 1 s in a 3 s run), so it measured the run, not the server; latency is now
+  measured from sending, and the count of `PING`s sent shows whether the pace was kept. Then reply
+  budgets of 64, 256, 1,024 and none, with readers that pause 300 ms after every 1 MiB.
+- The numbers (medians of 3 rounds; every run is in the results log):
+
+  | Commands per turn | 1 flood: p50 / p99 | 8 floods: p50 / p99 | Flood replies/s (1 / 8) |
+  |---|---|---|---|
+  | 64 | 0.12 / 0.40 ms | 0.65 / 2.16 ms | 1.23 M / 1.29 M |
+  | 256 | 0.40 / 1.55 ms | 3.01 / 5.62 ms | 1.21 M / 1.28 M |
+  | 1,024 | 2.05 / 3.20 ms | 12.69 / 21.50 ms | 1.30 M / 1.36 M |
+  | none | 7.71 / 10.79 ms | 47.45 / 70.63 ms | 1.21 M / 1.34 M |
+
+  Reply budgets, with pausing readers: none gave p99 9.0 ms with one flood (256: 0.75 ms); 64 was
+  too few with eight floods (p50 1.05 ms against 0.63 ms at 256), because writing then only just
+  keeps pace with admission.
+  The gain was clear with one flood and with eight, unlike the review, which saw it clearly only
+  with one. Throughput was mixed: over all unpaused runs, the budget's mean flood throughput was
+  1.5% higher with one flood and 4.7% lower with eight, where the unbudgeted runs also varied less.
+  Single `PING`s of 70 to 250 ms appeared in some runs of every configuration, with and without
+  budgets; not explained yet (the machine's load at the time is a possible cause: see the entry of
+  2026-12-19 below).
+- Decision: a turn admits at most 64 commands and takes at most 256 replies (ADR-001, section 2,
+  which stays Proposed). When the command budget is used up with input left, the rest is kept
+  (copied once, then parsed in place), `OP_READ` stays off, and the connection is served again in
+  the next turn after every other ready connection, from a list only the loop touches. When the
+  reply budget is used up, `OP_WRITE` stays on.
+- Fix commit: d8b30d2 (command budget), 5c1f0dc (reply budget), the ADR-001 commits before each.
+- Regression test: `LoopTurnBudgetTest` (commands, a resumed parked command, bytes, replies, and the
+  kept input copied once), `FairnessTest` (both servers); planted bugs Q22a, Q22b and Q22c.
+- Planted or real: real (a design error in ADR-001, found in review).
+
+### 2026-12-18 · Step 3.2 · The first spin test counted the selects of a write still filling the buffers
+- Symptom: the first version of `EventLoopSpinTest.writeBlockedAndAfterItFinished` failed: "the
+  loop made 9 selects in 300 ms with nothing to do".
+- How found: the test's first run, before it was committed.
+- Minimal reproduction: count the selects in 25 ms slices from the moment the `GET` of a 4 MiB value
+  is sent to a client that reads nothing: 9 to 11 in the first slice, 0 in every later one (3 runs).
+- Root cause: the test, not the loop. The window started as soon as the `GET` was sent, while the
+  loop was still writing into the kernel's buffers on both sides, which takes a few turns; after
+  that the socket accepts nothing and the loop sleeps.
+- Fix commit: 9f9eddc (the commit that adds the test). The test now waits until the loop has made no
+  select for 50 ms before it watches; a loop that spins never settles, so the wait fails it.
+  Raising the allowance instead was rejected: it would have weakened every state's check.
+- Regression test: `EventLoopSpinTest`; planted bugs Q19 and Q20.
+- Planted or real: real (a test bug, found before commit).
+
+### 2026-12-18 · Step 3.2 · PLANTED: Q18 to Q22 for the event loop, and Q8L to Q16L
+Planted, not real; patches in `scripts/planted/`, listed in `bugs.tsv`. Q8L, Q9L, Q12L and Q16L
+use the same patches as Q8, Q9, Q12 and Q16 (they change code both layers share) and run against
+the event loop; Q10L and Q15L are new patches of `LoopConnection` that plant the same bugs as Q10
+and Q15. `scripts/planted.sh` on ea8f3a3 with these 13 bugs: all caught (a partial run; the full
+run is in the step report and the results log).
+
+| Bug | What the patch does | Must fail | Result |
+|---|---|---|---|
+| Q18 | The loop clears its wake-up flag after the drain | `LoopWakeupsTest.aSignalAndATaskAreNeverLost` | caught ("lost wake-up: the loop sleeps with work waiting after ...") |
+| Q19 | `OP_WRITE` is never switched off once on | `EventLoopSpinTest.writeBlockedAndAfterItFinished` | caught (477,636 selects in 300 ms after the write finished) |
+| Q20 | `OP_READ` stays on while parked and after end of input | `EventLoopSpinTest.parkedWithMoreInputWaiting` | caught (477,481 selects; the half-closed test also fails, 434,270) |
+| Q21 | A grant to an event-loop waiter does not run its callback | `ParkAgainstReleaseTest.globalCreditReturnedDuringAFailedRequestGivesTheWaiterItsTurn` | caught ("the waiter's callback must run once when its turn comes", expected 1, was 0) |
+| Q22a | No byte budget: a turn reads until the socket is empty | `LoopTurnBudgetTest.oneTurnReadsAtMostTheByteBudgetOfALargeRequest` | caught (114,513 bytes read in one turn, expected 16,384) |
+| Q22b | No command budget | `LoopTurnBudgetTest.oneTurnAdmitsAtMostTheBudgetHoweverManyCommandsWereRead` | caught (2,731 admitted, expected 64; the parked-command test also fails) |
+| Q22c | No reply budget | `LoopTurnBudgetTest.oneTurnWritesAtMostTheReplyBudgetHoweverManyFitIn64KiB` | caught (2,001 replies in one turn, expected 100) |
+| Q8L | Q8's patch, against the event loop | `BackpressureTest.clientThatNeverReadsDoesNotStopOthers` | caught (7 tests failed; the other client's read timed out) |
+| Q9L | Q9's patch, against the event loop | `BackpressureTest.readerStopsAtUnansweredLimit` | caught ("timed out waiting for: the reader waits at the limit") |
+| Q10L | The loop writes the protocol-error reply at once | `ConnectionEndTest.protocolErrorReplyComesAfterPendingSet` | caught ("the error waits behind the held +OK") |
+| Q12L | Q12's patch, against the event loop | `ConnectionEndTest.clientClosingWithRepliesPendingReturnsEveryCredit` | caught, but on the test's 30 s time limit (below) |
+| Q15L | The loop closes at end of input and drops the replies | `ConnectionEndTest.halfCloseStillGetsEveryReplyThenTheConnectionCloses` | caught ("the server closed the connection" before the replies) |
+| Q16L | Q16's patch, against the event loop | `BackpressureTest.repliesHeldByASlowCommitDoNotTriggerTheStallRule` | caught (the stall rule closed the connection: reset while reading) |
+
+Q12 and Q12L are caught on the test's time limit, not by its assertion: the test's own wait for
+the credits fails after 10 s, then `TestServer.close` waits 10 s more and the server's shutdown
+waits for its 10 s timeout, so the 30 s limit ends the test first and its message ("the released
+replies are discarded and every credit returns") is not shown. Q12 has failed this way in every
+full run since step 2.4 (224e558, 93dce54, 0932816); `planted.sh` counts a time-limit failure as
+a "fail". Not changed in this step: it needs a decision about `TestServer` or about the script.
+
+### 2026-12-19 · Step 3.2 · The 70 to 250 ms PINGs: the machine's load is a possible cause, not a proven one
+- Symptom: in the fairness runs of step 3.2 (520cdf1, 5c1f0dc), single paced `PING`s took 70 to
+  250 ms in some runs of every configuration, with and without budgets.
+- Machine state during those runs: probably about 7 GB of swap in use, Docker's virtual machine at
+  about 50% CPU and `duetexpertd` at about 86% CPU. This was not recorded by the script, so it is
+  an estimate, and a possible cause of the slow `PING`s, not a proven one.
+- Clean state for comparison: after a restart, at 00:42 on 2026-12-19, swap 0, load average 1.96
+  and falling, no process above 0.3% CPU. macOS background services (`duetexpertd`,
+  `siriactionsd`, `mds_stores`, `mobileassetd`) can start again at any time: `mobileassetd` was at
+  about 80% two minutes later and quiet again before the run.
+- How measured: `scripts/bench-fairness.sh` now takes a 1 s `top` sample before the server starts
+  and one in the middle of the measuring window, keeps the busiest processes outside the benchmark,
+  and flags a run BUSY when one of them is above 20% of a core (5762bfb). Then the same run as
+  520cdf1: `--rounds 3 --seconds 10`, budgets 64, 256, 1,024 and none, 1 and 8 floods, on
+  5762bfb. Swap stayed at 0; load average 2.5 to 5.2. Note that a budget given as one number keeps
+  the default of 256 replies per turn, which 520cdf1 did not have, so only "64" (= 64:256, the
+  chosen budgets) has an earlier run with the same configuration (5c1f0dc).
+- Result (medians of 3 rounds; maxima of each round; every run is in the results log):
+
+  | Budget | Floods | p50 / p99 | Maxima | BUSY runs |
+  |---|---|---|---|---|
+  | 64:256 | 1 | 0.10 / 0.20 ms | 1, 1, 1 ms | 0 |
+  | 256 | 1 | 0.67 / 0.87 ms | 3, 56, 2 ms | 1 (the 56 ms run: `duetexpertd` 32% during it) |
+  | 1,024 | 1 | 0.78 / 1.06 ms | 99, 87, 83 ms | 2 |
+  | none | 1 | 0.79 / 1.12 ms | 82, 84, 98 ms | 1 |
+  | 64:256 | 8 | 0.60 / 0.87 ms | 28, 7, 7 ms | 0 |
+  | 256 | 8 | 4.33 / 4.95 ms | 15, 13, 12 ms | 0 |
+  | 1,024 | 8 | 4.75 / 16.47 ms | 82, 90, 108 ms | 0 |
+  | none | 8 | 4.64 / 12.71 ms | 82, 94, 77 ms | 0 |
+
+  With the chosen budgets (64:256) and one flood, no slow `PING` remained: maxima of 1 ms in 3 of
+  3 rounds, against 3 to 144 ms in the 7 runs of 64:256 at 5c1f0dc (load 4 to 5). For this
+  configuration the clean state agrees with the machine's load as the cause. With 1,024 commands
+  per turn or no command budget, `PING`s of 77 to 108 ms remained in all 12 runs, 9 of them not
+  flagged BUSY, so the machine's load does not explain those.
+- Limits: the two samples cover about 2 s of each run, so an unflagged run may still have had a
+  short burst of other work; one run, one machine. The maxima of the large budgets sit at 77 to
+  108 ms, close together, which suggests one fixed cause (a server pause such as GC, or a delay in
+  the kernel's TCP path); neither has been checked.
+- Root cause: not known at the time. Next check, not done here: run the server with GC logging and
+  compare the times of the slow `PING`s with its pauses. Done in step 3.3: for 1,024 or no command
+  budget they are server GC pauses over a reply backlog (entry below).
+- Fix commit: none (5762bfb adds the CPU samples to the benchmark).
+- Regression test: none; a benchmark observation.
+- Planted or real: real observation, not yet shown to be a bug.
+
+### 2026-12-19 · Step 3.3 · Q12 and Q12L were caught only by the time limit: the cleanup waited twice for the same thing
+- Symptom: since step 2.4, planted bugs Q12 and Q12L failed their test
+  (`ConnectionEndTest.clientClosingWithRepliesPendingReturnsEveryCredit`) on the 30 s time limit
+  ("timed out after 30 seconds"), so the test's own message was never shown; `planted.sh` counted
+  that as caught although the bug is marked "fail".
+- How found: the full planted runs (224e558 onwards); journal of step 3.2.
+- Minimal reproduction: `scripts/planted.sh Q12` on 13b1f07 (the report says `timeout`).
+- Root cause: three waits for the same leaked credit added up. The test waits 10 s for every credit
+  to come back and fails; then `TestServer.close` waits another 10 s for the same condition; then the
+  server's shutdown waits up to its 10 s timeout, 2 s more after closing the connections, and up to
+  2 s for the layer: about 34 s, past the 30 s limit, before the test's failure could be reported.
+- Fix commit: ac437b3. `TestServer.awaitIdle()` remembers a failed wait of the full limit, and
+  `close` then checks the credits at once instead of waiting again; the check itself is unchanged
+  and still fails (its error is added to the test's as suppressed). The limit was not raised and no
+  check was removed. `planted.sh` now reports MISSED for a "fail" bug whose test failed only on a
+  time limit, and `test-reports.sh` calls a failure "timeout" only when the test's time limit says
+  so ("time limit exceeded", or JUnit's "...() timed out after N"); a test's own timed wait
+  ("Read timed out", "timed out waiting for: ...") is the test's check.
+- Regression test: `scripts/planted.sh Q12 Q12L` on ac437b3: both caught on the assertion, 22.0 s
+  each. The saved reports of the last full run, judged by the new rule: only Q12 and Q12L would have
+  been MISSED (results log).
+- Planted or real: real (a test-infrastructure bug).
+
+### 2026-12-19 · Step 3.3 · netstat sometimes printed nothing, so the benchmark ran out of local ports
+- Symptom: in a trial of `scripts/bench-servers.sh`, `redis-benchmark` failed with "Could not
+  connect ... Can't assign requested address" although the script had checked that enough local
+  ports were free; the count of idle connections stayed at 0 while 5,000 were open.
+- How found: the first trial runs of the script, before it was committed.
+- Minimal reproduction: not reliable. With thousands of sockets open or in TIME_WAIT,
+  `netstat -an -p tcp` printed no line at all, not even its header, and exited 0, several times in a
+  row; a few minutes later the same command printed every socket. It happened from the script's
+  bash and from a plain `bash -c`, and not when tried from zsh at the same time; no environment
+  variable explained it.
+- Root cause: not known (netstat's, not Strata's). The script trusted an empty output as "no ports
+  in use", started the next 10,000 connections while about 11,000 were in TIME_WAIT (30 s here), and
+  ran out of the 16,384 local ports.
+- Fix commit: c7458fc (the script's first commit). The script counts sockets with the kernel's
+  `net.inet.tcp.pcbcount` (an upper bound: it includes the server's side and TIME_WAIT) and counts a
+  server's connections with `lsof` on its process. A second bug of the trials: `top | head` under
+  `pipefail` ended the script silently when `head` closed the pipe; the line limit is now in awk.
+- Regression test: none; the full run reached 5,000 idle connections in 15 of 15 server runs and no
+  case failed to connect.
+- Planted or real: real (a tooling surprise).
+
+### 2026-12-19 · Step 3.3 · The 77–108 ms PINGs with a large command budget are server GC pauses over a reply backlog
+- Symptom: with 1,024 commands per turn or no command budget (and the default 256 replies per turn),
+  single paced `PING`s of 77–108 ms in every run, also on a clean machine (entry above); never with
+  64:256, even at a higher flood rate, which argued against GC alone.
+- How found: `scripts/bench-fairness.sh --gc-log --slow-ms 20` (4fce3ba): a GC and safepoint log in
+  the server's, the flood's and the paced client's JVMs, with wall-clock times, and the send time of
+  every `PING` over 20 ms; `scripts/bench/slow-pings.py` lines them up.
+- Minimal reproduction: `scripts/bench-fairness.sh --budgets "64:256 none:256" --floods "0 1"
+  --rounds 3 --seconds 10 --gc-log --slow-ms 20`, then `python3 -I scripts/bench/slow-pings.py
+  build/bench-fairness/<run>`.
+- Result: with none:256 and one flood, 20 of 20 slow `PING`s (79–89 ms) fall inside a server
+  young-GC pause of the same length (79–88 ms, `G1 Evacuation Pause`, about 270–300 MB surviving
+  each). With 64:256 the server's pauses were at most 1.3 ms and no `PING` was slow. The client
+  JVMs had no GC pause. Without a flood, one `PING` per run took 32–40 ms: always the run's first
+  (sent at the start time), in no pause of any JVM, so it is the cold first request, not a pause.
+- Root cause: with no command budget a turn admits up to about 2,700 commands from the flood but
+  writes at most 256 of its replies, so its outbound queue grows until the output limit (16 MiB
+  counted) stops reading. A live heap histogram during such a run held about 246,700 `Reply`
+  objects (61 MB, about 250 bytes of heap per reply against 68 counted bytes); with 64:256, 2 MB.
+  Every young GC copies that backlog. The budget does not change the GC; it decides whether a
+  backlog forms. Ruled out: GC or safepoints in the client JVMs; Nagle with delayed ACK
+  (`TCP_NODELAY` is set on both ends); the machine's load (no run flagged BUSY in this check).
+- What was also measured: the reply budget alone, none:256 against none:none, one session,
+  alternating (ADR-001, section 2): p50 0.58 against 6.06 ms, but maxima of 83–88 ms against
+  7.7–13.2 ms, and flood throughput 1.19 against 1.34 M replies/s. The earlier statement that the
+  reply limit alone took p50 from 7.71 to 0.79 ms compared runs on two machine states (520cdf1 under
+  load, 5762bfb clean); in one session the factor is about ten, and it comes with these pauses.
+- Fix commit: none to the server: the chosen budgets (64:256) keep admission below writing. ADR-001
+  now says so. Open: ADR-002's 64 counted bytes per reply understate a small reply's heap cost about
+  fourfold, so a connection at its output limit can hold about 60 MB of heap.
+- Regression test: none; a benchmark observation. (`-Xlog` also rejected a file name with a colon,
+  the run folder `b64:256`; the name is quoted now, 4fce3ba.)
+- Planted or real: real (a configuration interaction, not a bug in the chosen configuration).
+
+### 2026-12-19 · Step 3.4 · The README's quick-check ranges were too narrow for a 2-round check
+- Symptom: the owner's `scripts/bench-servers.sh --quick` on 6b342d8 put both `SET` results with 50
+  clients below the README's expected ranges (medians 2.0% and 4.4% below their low ends, single
+  rounds up to 7.3% below), and one threads `GET` round 3% above; 3 of its 4 runs were flagged BUSY.
+  Every other result was inside, and no case failed a check.
+- How found: comparing that run's `summary.md` (`build/bench-servers/6b342d8-20261219-015836/`) with
+  the README's table before approving ADR-001.
+- Minimal reproduction: `scripts/bench-servers.sh --quick` on a machine where another process uses
+  20–60% of a core at times; compare the summary with the README.
+- Root cause: the ranges came from one 5-round run and one 2-round check (8 cases, few rounds), so
+  they described those runs, not the spread a 2-round check has on an ordinary desktop. The servers'
+  code did not change between c7458fc and 6b342d8; the script's only change (666a6b5) is where it
+  samples other processes' CPU.
+- Fix commit: the 3.4 docs commit: the README's ranges are now the lowest to the highest single
+  round of all three runs (666a6b5, c7458fc, 6b342d8), with a note on what a result outside them means.
+- Regression test: none; a documentation range. The results log keeps the run with its BUSY flags.
+- Planted or real: real (a documentation error, not a server bug).
+
+### 2026-12-19 · Step 3.4 · Making the event loop the default would have moved tests between layers silently
+- Symptom: none seen; found by listing everything that used the default before changing it.
+  `TestServer` fell back to `threads` when `strata.test.server` was unset, `:server:test` did not set
+  it, `CompatCompare` and the `:server:compat` task fell back to `threads`, `NoPinningTest` (virtual
+  threads only) took the task's layer instead of naming it, `ManualServer` used
+  `ServerConfig.defaults()`, and `MainTest` started its warning check with the default.
+- How found: `git grep` for `ServerConfig.defaults()`, `connectionLayer`, `--server`,
+  `strata.test.server` and `compatServer` over code, scripts and docs.
+- Minimal reproduction: in 6b342d8, change only `ServerConfig.defaults()` to `EVENT_LOOP`:
+  `ManualServer` and `MainTest`'s warning check move to the event loop, and a mistyped
+  `-Dstrata.test.server` (or none) still runs every shared test against `threads`; nothing fails.
+- Root cause: two places resolved "no layer named" to a layer of their own instead of refusing.
+- Fix commit: the first 3.4 commit (before the default changed): `:server:test` names `threads`;
+  `TestServer` fails if no layer is named; `NoPinningTest` names `threads`; `CompatCompare` and
+  `:server:compat` require the layer; `ManualServer` takes `--server` and prints its layer; `MainTest`
+  starts both layers, each named. Then the default changed in a commit of its own, and the counts
+  stayed the same: 110 tests against threads (111 with the new default test) and 57 against the
+  event loop.
+- Regression test: `MainTest.theDefaultServerIsTheEventLoop`; `TestServer.taskLayer()` refuses a
+  missing or unknown layer.
+- Planted or real: real (a hazard removed before it happened).

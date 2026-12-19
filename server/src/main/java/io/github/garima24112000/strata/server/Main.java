@@ -7,11 +7,14 @@ import java.net.UnknownHostException;
 import java.util.function.Consumer;
 
 /**
- * The production server: {@code ./gradlew :server:run}, or {@code --args='--port 6380 --bind 127.0.0.1'}.
+ * The production server: {@code ./gradlew :server:run}, or
+ * {@code --args='--port 6380 --bind 127.0.0.1 --server threads'}. The event loop is the default
+ * connection layer (ADR-001, section 6); {@code --server threads} runs the virtual-thread server.
  * Listens on 127.0.0.1:6380 by default (ADR-002, section 7), so it does not clash with a local Redis.
  */
 public final class Main {
-    static final String USAGE = "usage: strata [--port N] [--bind ADDRESS]   (defaults: --port 6380 --bind 127.0.0.1)";
+    static final String USAGE = "usage: strata [--port N] [--bind ADDRESS] [--server threads|event-loop]   "
+            + "(defaults: --port 6380 --bind 127.0.0.1 --server event-loop)";
     static final String NOT_PERSISTED = "Strata persists nothing yet: every write is lost when the server stops "
             + "(its commit stage commits in memory only until the write-ahead log exists)";
 
@@ -38,7 +41,8 @@ public final class Main {
     static StrataServer start(ServerConfig config, ServerLog log, Consumer<Throwable> onFatal) throws IOException {
         log.warn(NOT_PERSISTED);
         StrataServer server = StrataServer.start(config, new ImmediateCommitStage(), log, onFatal);
-        log.info("Strata listening on " + server.address() + " (RESP2: PING ECHO GET SET DEL EXISTS QUIT)");
+        log.info("Strata listening on " + server.address() + " (RESP2: PING ECHO GET SET DEL EXISTS QUIT; connection layer: "
+                + layerName(config.connectionLayer()) + ")");
         return server;
     }
 
@@ -65,9 +69,24 @@ public final class Main {
                         throw new IllegalArgumentException("unknown address: " + value);
                     }
                 }
+                case "--server" -> config = config.withConnectionLayer(layer(value));
                 default -> throw new IllegalArgumentException("unknown option: " + a);
             }
         }
         return config;
+    }
+
+    /** The value of {@code --server}: {@code threads} or {@code event-loop}. */
+    static ServerConfig.Layer layer(String value) {
+        return switch (value) {
+            case "threads" -> ServerConfig.Layer.THREADS;
+            case "event-loop" -> ServerConfig.Layer.EVENT_LOOP;
+            default -> throw new IllegalArgumentException("unknown server: " + value + " (threads or event-loop)");
+        };
+    }
+
+    /** The name {@code --server} takes for {@code layer}. */
+    static String layerName(ServerConfig.Layer layer) {
+        return layer == ServerConfig.Layer.EVENT_LOOP ? "event-loop" : "threads";
     }
 }

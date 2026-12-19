@@ -170,7 +170,7 @@ class BackpressureTest {
             TestServer.await("all executed; their replies are held behind the SET", () -> t.executed() == 21);
             c.send(get); // counted output is now over the limit: the reader stops before this one
             Connection conn = t.server.connections().get(0);
-            TestServer.await("the reader is stopped by the output limit", conn.credits::hasWaiter);
+            TestServer.await("the reader is stopped by the output limit", conn::waitsForConnectionCredit);
             // The scenario needs wall time: longer than the stall time while the commit is held.
             Thread.sleep(1_500);
             String[][] more = new String[19][];
@@ -210,7 +210,7 @@ class BackpressureTest {
             });
             TestServer.await("both connections registered", () -> t.server.connections().size() == 2);
             Connection conn = t.server.connections().stream().max(java.util.Comparator.comparingLong(c -> c.id)).orElseThrow();
-            TestServer.await("the greedy client's reader is stopped", conn.credits::hasWaiter);
+            TestServer.await("the greedy client's reader is stopped", conn::waitsForConnectionCredit);
 
             for (int i = 0; i < 100; i++) {
                 other.send("PING");
@@ -241,7 +241,7 @@ class BackpressureTest {
             }
             c.send(sets);
             Connection conn = t.onlyConnection();
-            TestServer.await("the reader waits at the limit", conn.credits::hasWaiter);
+            TestServer.await("the reader waits at the limit", conn::waitsForConnectionCredit);
             assertEquals(10, conn.credits.snapshot().commands());
             assertEquals(10L, (long) t.view(v -> v.lastAssigned()), "exactly the limit was admitted");
             t.stage.resume();
@@ -267,7 +267,7 @@ class BackpressureTest {
             }
             c.send(sets);
             Connection conn = t.onlyConnection();
-            TestServer.await("the reader stops at the unanswered-command limit", conn.credits::hasWaiter);
+            TestServer.await("the reader stops at the unanswered-command limit", conn::waitsForConnectionCredit);
             assertEquals(1_024L, (long) t.view(v -> v.lastAssigned()));
             t.stage.resume();
             TestServer.await("every SET admitted and executed without the client reading", () -> conn.executed.get() == 5_000);
@@ -368,7 +368,7 @@ class BackpressureTest {
                 assertTrue(n > 0, "connection ended after " + got + " of " + expected + " bytes");
                 got += n;
                 sincePause += n;
-                if (sincePause >= Connection.WRITE_PIECE) {
+                if (sincePause >= ThreadConnection.WRITE_PIECE) {
                     Thread.sleep(200); // slower than the socket, each pause shorter than the stall time
                     sincePause = 0;
                 }
@@ -388,6 +388,22 @@ class BackpressureTest {
             int size = 64 << 20;
             c.sendRaw(RespClient.command("SET".getBytes(), "big".getBytes(), new byte[size]));
             assertEquals("+OK\r\n", c.readText());
+            // Direct memory while the replies are written: a heap buffer passed whole to
+            // SocketChannel.write would be copied into a temporary direct buffer as large as the
+            // value, on every call (ADR-001, section 2). Sampled, because such a buffer can be freed
+            // again before the end.
+            java.lang.management.BufferPoolMXBean direct = java.lang.management.ManagementFactory
+                    .getPlatformMXBeans(java.lang.management.BufferPoolMXBean.class).stream()
+                    .filter(b -> b.getName().equals("direct")).findFirst().orElseThrow();
+            long before = direct.getMemoryUsed();
+            java.util.concurrent.atomic.AtomicLong peak = new java.util.concurrent.atomic.AtomicLong(before);
+            java.util.concurrent.atomic.AtomicBoolean sampling = new java.util.concurrent.atomic.AtomicBoolean(true);
+            Thread sampler = Thread.ofPlatform().daemon().start(() -> {
+                while (sampling.get()) {
+                    peak.accumulateAndGet(direct.getMemoryUsed(), Math::max);
+                    Thread.onSpinWait();
+                }
+            });
             c.send(new String[] {"GET", "big"}, new String[] {"GET", "big"}, new String[] {"GET", "big"}, new String[] {"GET", "big"});
             byte[] header = ("$" + size + "\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
             long expected = 4L * (header.length + size + 2);
@@ -399,6 +415,10 @@ class BackpressureTest {
                 assertTrue(n > 0, "connection ended after " + got + " of " + expected + " bytes");
                 got += n;
             }
+            sampling.set(false);
+            sampler.join();
+            long grew = Math.max(peak.get(), direct.getMemoryUsed()) - before;
+            assertTrue(grew < 16L << 20, "direct memory grew by " + grew + " bytes while 64 MiB replies were written");
             c.send("PING");
             assertEquals("+PONG\r\n", c.readText());
             assertTrue(!t.log.contains("stall rule"));

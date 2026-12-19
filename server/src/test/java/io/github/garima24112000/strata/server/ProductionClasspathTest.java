@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.jar.JarFile;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.Test;
  * is on the production server's runtime classpath. Gradle passes that classpath in
  * {@code strata.production.classpath}.
  */
+@Tag("layer-independent") // starts no server, or tests virtual threads only: runs once, in :server:test
 class ProductionClasspathTest {
     private static final String FIXTURE = "io/github/garima24112000/strata/engine/ControllableCommitStage.class";
 
