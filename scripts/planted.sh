@@ -12,8 +12,10 @@
 #   3. Baseline: runs each Gradle test task named in bugs.tsv on the unpatched code. Every test must
 #      pass, with none skipped or aborted; otherwise it stops.
 #   4. For each bug: resets the worktree to HEAD, applies that bug's patch alone, runs its test task,
-#      and reads the Open Test Reporting XML. The bug is "caught" only if the named test FAILED, and,
-#      for "timeout" bugs, failed on a time limit. Otherwise it is MISSED.
+#      and reads the Open Test Reporting XML. The bug is "caught" only if the named test FAILED in the
+#      way bugs.tsv says: for "timeout" bugs, on a time limit; for "fail" bugs, on the test's own
+#      check (at least once), so a "fail" bug whose test failed only on its time limit is MISSED: its
+#      message was never shown. Otherwise it is MISSED.
 #      ERROR, never "caught": the patch no longer applies, the code does not compile, no test report
 #      was written, or the run took longer than RUN_LIMIT_MINUTES (default 30).
 #   5. Prints a table (bug, result, the expected test, every test that failed) and keeps the logs and
@@ -240,11 +242,15 @@ for id in "${ids[@]}"; do
     else
       failing=$("$reports_tool" failed "$report")
       printf '%s\n' "$failing" >"$out/$id.failed.txt"
-      line=$(printf '%s\n' "$failing" | awk -F'\t' -v t="$expected" '$1 == t { print; exit }')
-      if [ -z "$line" ]; then
+      # The ways the expected test failed ("fail" and/or "timeout"; a parameterized test can fail
+      # more than once).
+      ways=$(printf '%s\n' "$failing" | awk -F'\t' -v t="$expected" '$1 == t { print $2 }' | sort -u | tr '\n' ' ')
+      if [ -z "$ways" ]; then
         result="MISSED"; detail="$expected did not fail"
-      elif [ "$how" = "timeout" ] && [ "$(printf '%s' "$line" | cut -f2)" != "timeout" ]; then
+      elif [ "$how" = "timeout" ] && [ "${ways#*timeout}" = "$ways" ]; then
         result="MISSED"; detail="$expected failed, but not on a time limit"
+      elif [ "$how" = "fail" ] && [ "${ways#*fail}" = "$ways" ]; then
+        result="MISSED"; detail="$expected failed only on its time limit, not on its own check"
       else
         result="caught"; detail="$expected ($how)"
       fi

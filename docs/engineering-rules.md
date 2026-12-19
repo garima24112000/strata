@@ -33,8 +33,10 @@ To prove that the tests catch what they claim to catch, bugs are planted on purp
 bug is a patch file in `scripts/planted/`, listed in `scripts/planted/bugs.tsv` with the test that
 must fail; it is never committed to the code. `scripts/planted.sh` checks them repeatably: in a
 temporary worktree of HEAD, the unpatched code must pass first; then each patch is applied alone
-and the module's tests are run, and the named test must FAIL (on a time limit, for a bug that
-loops forever). A compile error is not a catch, and a patch that no longer applies is an error.
+and the module's tests are run, and the named test must FAIL: on a time limit for a bug that
+loops forever, and otherwise on the test's own check (a test that failed only on its time limit
+has not shown its message, so the bug counts as MISSED). A compile error is not a catch, and a
+patch that no longer applies is an error.
 It prints a table of bug, caught or MISSED, and the test that caught it, and exits non-zero if any
 bug is missed. It is slow, so it is not part of `scripts/ci.sh`; it must pass before a section
 closes. A part of it can be run with `--module NAME` or with bug names, but only a full run counts

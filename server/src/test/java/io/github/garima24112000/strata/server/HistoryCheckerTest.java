@@ -9,9 +9,11 @@ import io.github.garima24112000.strata.engine.Result;
 import io.github.garima24112000.strata.server.HistoryChecker.Op;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /** The checker accepts valid histories and rejects the mistakes it exists to catch. */
+@Tag("layer-independent") // starts no server, or tests virtual threads only: runs once, in :server:test
 class HistoryCheckerTest {
     private static Key k(String s) {
         return Key.of(s.getBytes(StandardCharsets.UTF_8));

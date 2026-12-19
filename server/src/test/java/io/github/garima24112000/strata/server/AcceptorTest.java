@@ -9,12 +9,14 @@ import java.nio.channels.ClosedChannelException;
 import java.nio.channels.SocketChannel;
 import java.util.ArrayList;
 import java.util.List;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /**
  * ADR-002, section 8, with a fake accept source and a fake clock, so the back-off is checked
  * exactly and without real waiting.
  */
+@Tag("layer-independent") // starts no server, or tests virtual threads only: runs once, in :server:test
 class AcceptorTest {
 
     /** Time advances only by the acceptor's pauses. */

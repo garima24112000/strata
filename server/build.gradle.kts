@@ -23,6 +23,9 @@ application {
 }
 
 tasks.test {
+    // The server suite against the virtual-thread layer, named here and not taken from ServerConfig's
+    // default, so changing that default cannot change what this task covers (TestServer.taskLayer).
+    systemProperty("strata.test.server", "threads")
     // ProductionClasspathTest checks that no test fixture is on the production runtime classpath.
     val production = configurations.runtimeClasspath
     inputs.files(production).withPropertyName("productionClasspath")
@@ -46,7 +49,7 @@ tasks.register<JavaExec>("manualServer") {
 
 // scripts/compat.sh: the same raw bytes to a real redis-server and to the production server, replies
 // compared byte for byte. Needs redis-server, so it is not part of the build or ci.sh. Run:
-//   scripts/compat.sh
+//   scripts/compat.sh   (both connection layers; the task itself needs -PcompatServer=threads|event-loop)
 tasks.register<JavaExec>("compat") {
     group = "verification"
     description = "Compare replies with a real redis-server (needs -PredisServer=PATH; see scripts/compat.sh)."
@@ -56,7 +59,8 @@ tasks.register<JavaExec>("compat") {
     val mainClasses = sourceSets["main"].output.classesDirs
     val redisServer = providers.gradleProperty("redisServer")
     val known = rootProject.file("scripts/compat/known-differences.tsv")
-    val out = layout.buildDirectory.dir("compat")
+    val server = providers.gradleProperty("compatServer")
+    val out = layout.buildDirectory.dir(server.map { "compat/$it" }.orElse("compat/unnamed"))
     inputs.files(production)
     argumentProviders += CommandLineArgumentProvider {
         listOf(
@@ -64,6 +68,40 @@ tasks.register<JavaExec>("compat") {
             "--strata-classpath", (production.get().files + mainClasses.files).joinToString(File.pathSeparator) { it.absolutePath },
             "--known", known.absolutePath,
             "--out", out.get().asFile.absolutePath,
+            "--server", server.orNull ?: throw GradleException("compat needs -PcompatServer=threads|event-loop"),
         )
+    }
+}
+
+// The same server suite against the event loop (ADR-001): every class that starts a server through
+// TestServer runs again with -Dstrata.test.server=event-loop. Classes tagged "layer-independent"
+// start no server, or test one layer's own mechanism and name that layer; they run once, in :server:test.
+val testEventLoop = tasks.register<Test>("testEventLoop") {
+    group = "verification"
+    description = "Runs the server suite against the event-loop connection layer."
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    systemProperty("strata.test.server", "event-loop")
+    useJUnitPlatform {
+        excludeTags("layer-independent")
+    }
+    shouldRunAfter(tasks.test)
+}
+tasks.check {
+    dependsOn(testEventLoop)
+}
+
+// scripts/bench-fairness.sh: writes the test runtime classpath, so the benchmark's server and
+// clients run as separate JVMs without Gradle in between.
+tasks.register("benchClasspath") {
+    group = "verification"
+    description = "Writes the classpath of LoopFairnessBench to build/bench-classpath.txt (scripts/bench-fairness.sh)."
+    val classpath = sourceSets["test"].runtimeClasspath
+    val out = layout.buildDirectory.file("bench-classpath.txt")
+    dependsOn(tasks.named("testClasses"))
+    inputs.files(classpath)
+    outputs.file(out)
+    doLast {
+        out.get().asFile.writeText(classpath.asPath)
     }
 }

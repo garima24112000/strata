@@ -1,0 +1,15 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/Credits.java b/server/src/main/java/io/github/garima24112000/strata/server/Credits.java
+index d1c78e0..3ab23fa 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/Credits.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/Credits.java
+@@ -454,7 +454,9 @@ public final class Credits {
+                 queue.removeFirst();
+                 inUse += head.amount;
+                 head.granted = true;
+-                head.notifyLocked();
++                if (head.onTurn == null) { // PLANTED Q21: a grant to the event loop does not signal it
++                    head.notifyLocked();
++                }
+             }
+         }
+ 
