@@ -13,3 +13,20 @@ P7	P7-integer-accumulated-positively.patch	:protocol:test	RespProperties.encodeT
 P8	P8-payload-allocated-at-declared-length.patch	:protocol:test	AllocationTest.aDeclared64MiBBulkWithTenBytesHoldsAtMost16KiB	fail	The payload array is allocated at the declared length
 P9	P9-unfinished-line-rescanned.patch	:protocol:test	RespProperties.eachByteIsExaminedOnce	fail	An unfinished line is parsed again from its first byte on each call
 P10	P10-payload-copy-stalls-at-value-limit.patch	:protocol:test	RespProperties.parserAgreesWithTheReference	timeout	A payload copy makes no progress at the value-size limit, so the parser loops forever
+Q1	Q1-reply-sent-before-commit.patch	:engine:test	ReplyGateTest.setReplyWaitsForCommit	fail	Reply sent before commit: the gate releases a filled slot without checking its dependency
+Q2	Q2-overlay-read-without-dependency.patch	:engine:test	VisibilityTest.otherSessionsGetWaitsForCommit	fail	A read of a pending value records no dependency
+Q3	Q3-commit-point-past-failed-seq.patch	:engine:test	FailureTest.writesAtAndAfterFailedSeqGetErrors	fail	On a failure from F, the commit point is set to the last assigned seq (past F)
+Q4	Q4-replies-released-out-of-order.patch	:engine:test	ReplyGateTest.pingWaitsBehindPendingSet	fail	Any releasable slot is released, not only the head, so replies leave out of order
+Q5	Q5-overlay-kept-after-failure.patch	:engine:test	FailureTest.readOnlyReadsSeeCommittedState	fail	The overlay is not discarded after a failure
+Q6	Q6-commit-applies-latest-pending-value.patch	:engine:test	CommitOrderTest.twoPendingWritesToOneKeyCommitInSeqOrder	fail	A commit applies the key's latest pending value instead of the committed write's own
+Q7	Q7-pending-delete-not-a-pending-entry.patch	:engine:test	VisibilityTest.readOfPendingDeleteWaitsForCommit	fail	A pending delete is not a pending entry: a read of the key returns nil with no dependency
+Q11	Q11-failure-implies-unreported-commits.patch	:engine:test	FailureTest.failureBeyondTheReportedProgressStopsTheServer	fail	A failure report below the reported progress + 1 is accepted and the writes in between are treated as committed
+Q13	Q13-executor-stops-before-the-stage-closes.patch	:engine:test	ShutdownOrderTest.closeReleasesEveryHeldReplyWhenCommitsAreDelayed	fail	Shutdown in the old order: the executor stops once everything admitted has executed, before the commit stage closes
+Q12	Q12-released-skipped-for-closed-connection.patch	:server:test	ConnectionEndTest.clientClosingWithRepliesPendingReturnsEveryCredit	fail	released() returns nothing for a closed connection, so its command credit leaks
+Q14	Q14-next-waiter-not-woken.patch	:server:test	CreditsTest.whenTheHeadWaiterLeavesTheNextAreAdmittedAtOnce	fail	When the head of the pending-write queue leaves, the next waiter is not checked
+Q15	Q15-half-close-drops-replies.patch	:server:test	ConnectionEndTest.halfCloseStillGetsEveryReplyThenTheConnectionCloses	fail	End of input closes the connection at once and drops the replies of admitted commands
+Q16	Q16-stall-timer-runs-for-held-replies.patch	:server:test	BackpressureTest.repliesHeldByASlowCommitDoNotTriggerTheStallRule	fail	The stall timer runs while replies are only held by the gate for a commit
+Q8	Q8-executor-blocks-on-a-full-outbound-queue.patch	:server:test	BackpressureTest.clientThatNeverReadsDoesNotStopOthers	fail	Outbound queues get a fixed capacity and a blocking put, so the executor waits for a slow connection
+Q9	Q9-unanswered-limit-not-enforced.patch	:server:test	BackpressureTest.readerStopsAtUnansweredLimit	fail	The per-connection limit on unanswered commands is not enforced
+Q10	Q10-protocol-error-written-ahead-of-held-replies.patch	:server:test	ConnectionEndTest.protocolErrorReplyComesAfterPendingSet	fail	The protocol-error reply is written at once, ahead of held replies
+Q17	Q17-executor-wakes-on-the-park-permit-only.patch	:engine:test	ExecutorWakeupTest.aReportMadeWhileACallbackWaitsForALockIsApplied	fail	The executor parks on the thread permit alone, so a report made while a callback waits for a lock is lost

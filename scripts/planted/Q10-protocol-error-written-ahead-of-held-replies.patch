@@ -1,0 +1,16 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/Connection.java b/server/src/main/java/io/github/garima24112000/strata/server/Connection.java
+index c2f3017..cbc7e94 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/Connection.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/Connection.java
+@@ -223,6 +223,11 @@ final class Connection {
+      * at the connection's limits, but counted like any other.
+      */
+     private void admitProtocolError(RespProtocolException e, long bytes) throws InterruptedException {
++        try { // written at once, ahead of any held reply
++            channel.write(ByteBuffer.wrap(("-ERR Protocol error: " + e.reason() + "\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)));
++        } catch (IOException io) {
++            // the connection closes anyway
++        }
+         Command command = new Command.Reject("ERR Protocol error: " + e.reason(), true);
+         ConnectionTicket ticket = new ConnectionTicket(this, command);
+         credits.acquireAlways(bytes);

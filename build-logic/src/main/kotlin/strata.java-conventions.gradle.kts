@@ -60,3 +60,18 @@ val verifyModuleGraph = tasks.register<VerifyModuleGraph>("verifyModuleGraph") {
 tasks.named("check") {
     dependsOn(verifyModuleGraph)
 }
+
+// ADR-002, section 5: no monitor locks in the modules that run on, or are called from, virtual
+// threads. Main sources and test fixtures are checked; tests are not (they may use any JDK API).
+if (project.path in setOf(":protocol", ":engine", ":server")) {
+    val verifyNoMonitorLocks = tasks.register<VerifyNoMonitorLocks>("verifyNoMonitorLocks") {
+        group = "verification"
+        description = "Fails on synchronized, wait, notify or notifyAll in main sources and test fixtures (ADR-002)."
+        val sourceSets = project.extensions.getByType<SourceSetContainer>()
+        sources.from(sourceSets.matching { it.name == "main" || it.name == "testFixtures" }.map { it.java.srcDirs })
+    }
+    tasks.named("check") {
+        dependsOn(verifyNoMonitorLocks)
+    }
+}
+

@@ -2,7 +2,10 @@
 
 Purpose: the RESP2 command subset Strata supports, how each command differs from Redis, and the test for each.
 
-**Nothing is claimed yet.** No command is supported until it is listed here with a passing test.
+A command is supported only when it is listed here with a passing test. Behaviour described as
+Redis's below was compared with redis-server 8.12.2 by [scripts/compat.sh](#checked-against-redis-server-scriptscompatsh)
+unless it says otherwise; "unverified" marks what was not checked. **Nothing is persisted
+yet** (Section 2): every write is lost when the server stops.
 
 ## Entry template
 
@@ -10,42 +13,114 @@ Purpose: the RESP2 command subset Strata supports, how each command differs from
 |---|---|---|---|
 | `EXAMPLE` | Supported / Partial / Unsupported | | link |
 
-## Protocol parsing (design, not supported commands)
+## Commands (step 2.3)
+
+Names are case-insensitive. Tests run over real sockets.
+
+| Command | Status | Differences from Redis | Test |
+|---|---|---|---|
+| `PING [message]` | Supported | none known | [CommandsTest](../server/src/test/java/io/github/garima24112000/strata/server/CommandsTest.java) `pingEchoAndQuit` |
+| `ECHO message` | Supported | none known | `CommandsTest.pingEchoAndQuit` |
+| `GET key` | Supported | The reply waits until the value it read is committed (ADR-003); a read that depended on a write whose commit failed gets `-UNCERTAIN` | `CommandsTest.setGetDelExistsAnyCase`, `WorkedTimelinesSocketTest` |
+| `SET key value` | Partial | No options yet: `EX`, `PX`, `EXAT`, `PXAT`, `NX`, `XX`, `KEEPTTL` and `GET` reply `-ERR SET option ... is not supported yet` (Day 4); any other option is `-ERR syntax error`, as in Redis (compat.sh: `set-bad-option`; Redis accepts the options: `set-ex`, `set-nx`, `set-get-option`). The reply waits for the commit; a failed commit gives `-UNCERTAIN`, and writes after it `-READONLY` | `CommandsTest.errorsAreClearAndTheConnectionStaysUsable`, `WorkedTimelinesSocketTest` |
+| `DEL key [key ...]` | Supported | A key named twice is deleted once, as in Redis (compat.sh: `del-repeated-key`). A `DEL` that deletes nothing is not a write (no seq; ADR-003) | `CommandsTest.setGetDelExistsAnyCase` |
+| `EXISTS key [key ...]` | Supported | A key named twice counts twice, as in Redis (compat.sh: `exists-repeated`) | `CommandsTest.setGetDelExistsAnyCase` |
+| `QUIT` | Supported | Arguments are ignored, as in Redis. Commands pipelined after it are not executed, as in Redis (compat.sh: `quit-with-args`, `quit-then-more`) | `ConnectionEndTest.nothingAfterQuitIsExecuted` |
+
+### Errors
+
+| Case | Reply | Redis |
+|---|---|---|
+| Unknown command | `-ERR unknown command '<name>'`; with arguments, followed by `, with args beginning with: '<arg>' ...`, arguments being added while that list is under 128 characters. The name and each argument are escaped and cut at 32 bytes (ADR-008, section 9) | Same for a name and arguments of printable ASCII up to 32 bytes each, other than `'`, `"` and `\`. Redis cuts the name at 128 bytes and the arguments at 128 characters in total, and prints client bytes raw, stopping at a NUL (compat.sh: `unknown-long-arg`, `unknown-long-name`, `unknown-binary-arg`) |
+| Wrong number of arguments | `-ERR wrong number of arguments for '<command>' command` | same |
+| The commit of a write, or of a write a reply depended on, failed | `-UNCERTAIN persistence failed at seq F; ...` | no equivalent |
+| A write after such a failure | `-READONLY persistence failed at seq F; no writes are accepted until restart` | `-READONLY` exists for replicas, with another text |
+| More than 10,000 connections | `-ERR max number of clients reached`, then close | same (compat.sh: `max-clients-reached`, against `redis-server --maxclients 1`) |
+
+Tests: `CommandsTest`, `CodecTest`, `ConnectionEndTest.connectionsBeyondTheLimitAreRefused`.
+
+## Clients
+
+| Client | Version | What is tested |
+|---|---|---|
+| `redis-cli` | 8.12.2 | Each supported command, errors, piped input (`printf ... \| redis-cli`), a 500-command piped batch, every byte value through `-x` and `--no-raw`, and the worked timelines ([RedisCliTest](../server/src/test/java/io/github/garima24112000/strata/server/RedisCliTest.java), `FailureEndToEndTest`). These tests fail when `redis-cli` is missing. |
+| Jedis | 7.5.3 (test dependency) | `SET`, `GET`, `DEL`, `EXISTS`, binary values, pipelines, a pipelined `SET` then `GET` held by a commit, and both worked timelines including the failed commit, where Jedis raises the `-UNCERTAIN` and `-READONLY` errors as `JedisDataException` ([JedisTest](../server/src/test/java/io/github/garima24112000/strata/server/JedisTest.java), [FailureEndToEndTest](../server/src/test/java/io/github/garima24112000/strata/server/FailureEndToEndTest.java)). With its default settings Jedis sent nothing on connecting besides the commands it was given. |
+
+A client's read timeout covers the whole wait, the commit included: a Jedis `GET` whose reply waited
+for a commit that did not come failed with a read timeout with Jedis's default settings.
+
+## Protocol parsing
 
 These are the parser's rules from [ADR-008](adr/008-resp2-parser.md), implemented and tested in the
-`protocol` module (step 1.2). No server exists yet, so no command is supported by them; this
-section records the rules a client will meet once one does.
+`protocol` module (step 1.2); the server uses them for every connection (step 2.3).
 
 ### Request framing
 
 - Requests are RESP2 arrays of one or more bulk strings, or inline lines (below). RESP3 and
   `HELLO` are not supported.
-- `*0` and `*-1` from a client are skipped silently, as in Redis.
+- `*0` and `*-1` from a client are skipped silently, as in Redis. Any other negative count is a
+  protocol error; **Redis skips every count of 0 or below** (compat.sh: `proto-negative-multibulk`).
 - Any other element type inside a request array, or a negative bulk length (`$-1`), is a protocol
   error.
 - After any protocol error the server replies `-ERR Protocol error: <reason>` and closes the
-  connection, as Redis does. The reason never contains raw client bytes: they are escaped and at
-  most 32 are shown.
+  connection, as Redis does (compat.sh: the `proto-` cases). The reason never contains raw client
+  bytes: they are escaped and at most 32 are shown. The reason is Redis's where both detect the
+  same error; a CR not followed by LF in a header line is `expected CRLF` in Strata and a different
+  error in Redis (`proto-cr-without-lf-in-header`).
+- The two bytes after a bulk string's payload must be CR LF; otherwise it is a protocol error.
+  **Redis does not check them** and skips them (compat.sh: `proto-bulk-without-crlf`).
 
 ### Limits
 
 | Limit | Strata | Redis default | Difference |
 |---|---|---|---|
-| Bulk string length | 64 MiB | 512 MB (`proto-max-bulk-len`) | **Strata rejects values Redis accepts**: a 64 MiB to 512 MB value is a protocol error. |
+| Bulk string length | 64 MiB | 512 MB (`proto-max-bulk-len`) | **Strata rejects values Redis accepts**: a 64 MiB to 512 MB value is a protocol error (compat.sh: `proto-bulk-over-64mib`, `proto-bulk-over-512mb`). |
 | Bytes in one request | 128 MiB | 1 GB query buffer (`client-query-buffer-limit`) | Strata is stricter. |
-| Elements in one request | 1,048,576 | `INT_MAX` | Strata is stricter. |
-| Inline line | 64 KiB of content | 64 KiB (`PROTO_INLINE_MAX_SIZE`) | Same limit. CR and LF do not count. |
+| Elements in one request | 1,048,576 | `INT_MAX` | Strata is stricter: a larger count is a protocol error, where Redis waits for the elements (compat.sh: `proto-multibulk-too-long`). |
+| Inline line | 64 KiB of content | 64 KiB (`PROTO_INLINE_MAX_SIZE`) | Same limit and the same error (compat.sh: `inline-too-long`). CR and LF do not count. |
 
-Lengths and counts must be `-1`, `0`, or digits without a leading zero or `+`, as in Redis.
+Lengths and counts must be `-1`, `0`, or digits without a leading zero or `+`, as in Redis
+(compat.sh: `proto-plus-sign-length`, `proto-leading-zero-length`).
 
 ### Inline commands
 
 | Rule | Strata | Redis |
 |---|---|---|
 | Detection | first byte of a request is not `*` | same |
-| Line end | LF; a CR only directly before it | LF; an optional CR before it (other CRs unverified) |
-| Word separators | space and tab only | `sdssplitargs` (unverified: every `isspace` byte) |
-| Quotes `"` and `'` | protocol error | quoted arguments supported |
-| NUL byte | protocol error | protocol error |
-| Empty or blank line | skipped silently | skipped silently |
-| First word `POST` or `Host:` (any case) | protocol error reply, then close; inline only | connection closed without a reply, inline or array |
+| Line end | LF; a CR only directly before it; any other CR is a protocol error | LF, with an optional CR before it; a CR inside the line separates words (compat.sh: `inline-lf-only`, `inline-cr-in-middle`) |
+| Word separators | space and tab only | space, tab and CR (compat.sh: `inline-extra-spaces`, `inline-tab-separated`, `inline-cr-in-middle`); other `isspace` bytes unverified |
+| Quotes `"` and `'` | protocol error `quotes are not supported in inline requests` | quoted arguments with escapes; unbalanced quotes are `unbalanced quotes in request` (compat.sh: `inline-double-quotes`, `inline-single-quotes`, `inline-unbalanced-quotes`, `inline-quote-then-text`) |
+| NUL byte | protocol error | no reply: Redis keeps waiting for the line (compat.sh: `inline-nul`) |
+| Empty or blank line | skipped silently | skipped silently (compat.sh: `inline-empty-lines`, `inline-blank-line`) |
+| First word `POST` or `Host:` (any case) | protocol error reply, then close; inline only | connection closed without a reply, inline or array (compat.sh: `inline-post`, `inline-host`, `array-post`) |
+
+## Connection limits
+
+From [ADR-002](adr/002-io-model.md), section 4, implemented in step 2.3 (`CreditsTest`,
+`BackpressureTest`, `ListenAddressTest`).
+
+| Rule | Strata | Redis default | Difference |
+|---|---|---|---|
+| Replies not yet read by the client | The server stops reading a connection whose unread and pending replies reach 16 MiB (each reply counted as its payload plus 64 bytes). If the socket then accepts less than 64 KiB of the released reply bytes in 60 s, the connection is closed and the reason logged. Replies only waiting for a commit do not run this timer. | No limit for normal clients (`client-output-buffer-limit normal 0 0 0`): replies are buffered without bound. | **A client whose unread replies exceed about 16 MiB must read while it sends.** A client that writes a whole large pipeline before reading any reply (for example a hand-written script) can stall and be closed after 60 s. On the development Mac, 1,000,000 `PING`s sent before reading needed socket buffers of 4 MiB on both sides to finish; with the default buffers the client was closed by this rule (`BackpressureTest`). Such a client is caught when its sending blocks: its requests no longer fit in the socket buffers, so it can neither send nor read. How much the buffers take varies; on the development Mac a client once finished writing about 22 MB of requests the server had not yet read. A Jedis pipeline is read only at `sync()`: 200,000 pipelined `GET`s of a 1 KiB value, sent through a 16 KiB socket send buffer, were closed by this rule, while 1,000 pipelined commands were not (`JedisTest`). A client that has sent everything and then reads nothing for the stall time is closed the same way (`BackpressureTest`). Whether `redis-cli --pipe` reads while it sends is unverified. |
+| A client closes its side of the connection (half-close) | End of input means no more commands: every command already received is executed and its reply written, then the connection is closed. A partial command at the end is dropped. If the client stops reading, the stall rule above still applies. | Redis closes the connection when it reads end of input; replies it has already written arrive. Small replies arrived in 200 of 200 tries (`SET`, `GET`, half-close), and compat.sh finds them the same (`halfclose-set-get`, `halfclose-partial-command`). Replies larger than the socket buffers are cut (`halfclose-large-reply`: two 4 MiB `GET` replies arrived in part). | Strata writes every reply; Redis may cut large ones. |
+| Unanswered commands | The server stops reading a connection with 1,024 commands, or 16 MiB of request bytes, whose replies are not yet released; it resumes as soon as they are, without the client having to read. | No such limit. | Only slows a client down; never closes it. |
+| Listening address | `127.0.0.1` unless `bind` is set; another address logs a warning, because there is no authentication. | `bind 127.0.0.1 -::1` with protected mode. | Similar intent; no protected mode. |
+
+## Checked against redis-server (scripts/compat.sh)
+
+[scripts/compat.sh](../scripts/compat.sh) starts a real `redis-server` and the production Strata
+server on free loopback ports, sends the same raw bytes to both, and compares the replies byte for
+byte and how each connection ended (closed, open, reset). The cases are in
+[CompatCompare](../server/src/test/java/io/github/garima24112000/strata/server/CompatCompare.java):
+the supported commands, errors, inline commands, pipelines, input split byte by byte and between
+CR and LF, half-close, `QUIT`, protocol errors, and the reply to a connection beyond the limit. It
+needs `redis-server`, so it is not part of `scripts/ci.sh`; it must pass before a section closes.
+
+Every difference it finds is listed, with its reason, in
+[scripts/compat/known-differences.tsv](../scripts/compat/known-differences.tsv) and explained in
+the tables above; the script fails on a difference that is not listed and on a listed case that no
+longer differs. The last run's counts are in the [results log](../results/results-log.md).
+
+Fixed after the first run (step 2.4): the unknown-command error now omits
+`, with args beginning with:` when there are no arguments, and lists arguments while the list is
+under 128 characters instead of at most 8, as Redis does (`CommandsTest.unknownCommandErrorListsArgumentsLikeRedis`).

@@ -1,0 +1,112 @@
+package io.github.garima24112000.strata.server;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import java.io.ByteArrayOutputStream;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The real {@code redis-cli} against the server. These tests fail, not skip, when redis-cli is
+ * missing ({@link RedisCli#binary}). With its output not a terminal, redis-cli prints raw replies.
+ */
+class RedisCliTest {
+
+    private static String out(TestServer t, String... args) throws Exception {
+        RedisCli.Run r = RedisCli.run(t, args);
+        assertEquals(0, r.exit(), "exit status; stderr: " + r.err());
+        assertEquals("", r.err());
+        return r.text();
+    }
+
+    @Test
+    void supportedCommandsOneProcessEach() throws Exception {
+        try (TestServer t = new TestServer()) {
+            assertEquals("PONG\n", out(t, "PING"));
+            assertEquals("hello world\n", out(t, "ECHO", "hello world"));
+            assertEquals("OK\n", out(t, "SET", "k", "v"));
+            assertEquals("v\n", out(t, "GET", "k"));
+            assertEquals("2\n", out(t, "EXISTS", "k", "k", "missing"));
+            assertEquals("1\n", out(t, "DEL", "k", "missing"));
+            assertEquals("\n", out(t, "GET", "k"), "nil prints as an empty line in raw mode");
+            assertEquals("(nil)\n", out(t, "--no-raw", "GET", "k"));
+            assertEquals("OK\n", out(t, "QUIT"));
+        }
+    }
+
+    @Test
+    void errorsArePrintedAndTheConnectionStaysUsable() throws Exception {
+        try (TestServer t = new TestServer()) {
+            assertEquals("(error) ERR unknown command 'INCR', with args beginning with: 'k' \n", out(t, "--no-raw", "INCR", "k"));
+            assertEquals("(error) ERR wrong number of arguments for 'get' command\n", out(t, "--no-raw", "GET"));
+            assertEquals("(error) ERR SET option EX is not supported yet; only SET key value is\n",
+                    out(t, "--no-raw", "SET", "k", "v", "EX", "10"));
+        }
+    }
+
+    /** {@code printf ... | redis-cli}: commands from standard input, one per line, answered in order. */
+    @Test
+    void pipedInput() throws Exception {
+        try (TestServer t = new TestServer()) {
+            RedisCli.Run r = RedisCli.shell(t, "printf 'SET a 1\\nSET b \"two words\"\\nGET a\\nGET b\\nEXISTS a b c\\nDEL a\\nGET a\\nPING\\n' | $CLI");
+            assertEquals(0, r.exit(), r.err());
+            assertEquals("OK\nOK\n1\ntwo words\n2\n1\n\nPONG\n", r.text());
+        }
+    }
+
+    /** A larger piped batch: every reply arrives, in order. */
+    @Test
+    void pipedInputOfAThousandCommands() throws Exception {
+        try (TestServer t = new TestServer()) {
+            RedisCli.Run r = RedisCli.shell(t, "i=0; while [ $i -lt 500 ]; do printf 'SET k%d v%d\\nGET k%d\\n' $i $i $i; i=$((i+1)); done | $CLI");
+            assertEquals(0, r.exit(), r.err());
+            StringBuilder expected = new StringBuilder();
+            for (int i = 0; i < 500; i++) {
+                expected.append("OK\nv").append(i).append('\n');
+            }
+            assertEquals(expected.toString(), r.text());
+        }
+    }
+
+    /** Every byte value survives a round trip in both directions: -x reads the value from stdin. */
+    @Test
+    void binarySafeValues() throws Exception {
+        byte[] value = new byte[256 + 4];
+        for (int i = 0; i < 256; i++) {
+            value[i] = (byte) i;
+        }
+        value[256] = '\r';
+        value[257] = '\n';
+        value[258] = 0;
+        value[259] = '\r';
+        try (TestServer t = new TestServer()) {
+            RedisCli.Run set = RedisCli.run(t, value, "-x", "SET", "bin");
+            assertEquals("OK\n", set.text(), set.err());
+            try (RespClient c = t.client()) {
+                c.send("GET", "bin");
+                ByteArrayOutputStream expected = new ByteArrayOutputStream();
+                expected.write(("$" + value.length + "\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                expected.write(value);
+                expected.write("\r\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                assertEquals(expected.toString(java.nio.charset.StandardCharsets.ISO_8859_1), c.readText(), "stored exactly");
+            }
+            RedisCli.Run get = RedisCli.run(t, "GET", "bin");
+            byte[] printed = get.out();
+            byte[] withNewline = java.util.Arrays.copyOf(value, value.length + 1);
+            withNewline[value.length] = '\n';
+            assertArrayEquals(withNewline, printed, "raw output is the value's bytes and a newline");
+            try (RespClient c = t.client()) {
+                c.sendRaw(RespClient.command("SET".getBytes(), "small".getBytes(), new byte[] {0, 1, (byte) 0xff, 'a', '"', '\n'}));
+                assertEquals("+OK\r\n", c.readText());
+            }
+            assertEquals("\"\\x00\\x01\\xffa\\\"\\n\"\n", out(t, "--no-raw", "GET", "small"), "redis-cli's quoted form");
+        }
+    }
+
+    @Test
+    void aMissingRedisCliFailsTheTestInsteadOfSkippingIt() {
+        AssertionError e = org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
+                () -> RedisCli.find("/nonexistent/redis-cli", "/nonexistent", java.util.List.of(java.nio.file.Path.of("/nonexistent/2"))));
+        org.junit.jupiter.api.Assertions.assertTrue(e.getMessage().startsWith("redis-cli not found"), e.getMessage());
+    }
+}

@@ -7,14 +7,72 @@ client histories.
 
 ## Status
 
-Section 1, protocol parser, in progress. The Gradle build, its eight modules and the local CI
-script exist. The `protocol` module has an incremental RESP2 parser and a canonical encoder
-([ADR-008](docs/adr/008-resp2-parser.md)). Their tests: examples for encoding, errors and limits,
-request framing and allocation; every split of a set of short streams; and seven property tests of
-10,000 generated inputs each, which also compare the parser with a separate reference parser
-written from the ADR. Ten planted bugs are checked with `scripts/planted.sh` (below). Every test
-has a time limit. The other modules are still empty, and there is no server yet. Nothing is
-claimed about performance, durability or compatibility.
+Section 2, first server and the I/O model, in progress. The I/O model and the rules for ordering,
+visibility and commit are decided ([ADR-002](docs/adr/002-io-model.md),
+[ADR-003](docs/adr/003-ordering-visibility-commit.md)). The `protocol` module has an incremental
+RESP2 parser and a canonical encoder ([ADR-008](docs/adr/008-resp2-parser.md)). The `engine`
+module executes commands on one executor thread, holds uncommitted writes in a pending overlay, and
+releases each reply only after what it depends on is committed. The `server` module is a
+virtual-thread RESP2 server for `PING`, `ECHO`, `GET`, `SET`, `DEL`, `EXISTS` and `QUIT`
+([compatibility](docs/compatibility.md)), with every bound of ADR-002. Its commit stage commits at
+once and **persists nothing**: every write is lost when the server stops. It is tested with
+`redis-cli` and Jedis, and compared byte for byte with a real `redis-server` by `scripts/compat.sh`
+(below); every difference found is fixed or listed in compatibility.md. Planted bugs (27 so far)
+are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
+about performance or durability.
+
+## Run the server
+
+```
+./gradlew :server:run                          # 127.0.0.1:6380
+./gradlew :server:run --args='--port 7000'     # another port
+redis-cli -p 6380                              # in another terminal
+```
+
+It listens on `127.0.0.1:6380` by default, so it does not clash with a local Redis on 6379. It
+warns at start that nothing is persisted. `--bind ADDRESS` listens elsewhere and logs a warning:
+there is no authentication and no TLS. Stop it with Ctrl-C; replies to commands already received
+are sent first.
+
+```
+$ redis-cli -p 6380 set greeting hello
+OK
+$ redis-cli -p 6380 get greeting
+"hello"
+$ redis-cli -p 6380 set a b EX 10
+(error) ERR SET option EX is not supported yet; only SET key value is
+```
+
+Bounds ([ADR-002](docs/adr/002-io-model.md), section 4, and [ADR-008](docs/adr/008-resp2-parser.md)),
+with their defaults. Only `--port` and `--bind` can be set from the command line in this version.
+
+| Bound | Default | When it is reached |
+|---|---|---|
+| Connections | 10,000 | `-ERR max number of clients reached`, then close |
+| Unanswered commands per connection | 1,024 commands and 16 MiB of request bytes | reading pauses until replies are released |
+| Unread replies per connection | 16 MiB (payload plus 64 bytes per reply) | reading pauses; if the socket then accepts less than 64 KiB of the released reply bytes in 60 s, the connection is closed (the stall rule) |
+| Commands waiting for the executor | 16,384 | reading pauses |
+| Writes waiting for their commit | 256 MiB of request bytes | write commands wait, first come first served |
+| Shutdown | 10 s | connections still open are closed |
+| Bulk string / one request / inline line | 64 MiB / 128 MiB / 64 KiB | protocol error, then close |
+
+## Manual test server
+
+The same server with a commit stage you control from the terminal, to watch replies wait for
+commits and see what a failed commit does. It is test code and is not in the production jar.
+
+```
+./gradlew -q --console=plain :server:manualServer                   # running: commits at once
+./gradlew -q --console=plain :server:manualServer --args='--paused' # holds every write
+```
+
+Type one command per line: `status`, `pause`, `resume`, `release [SEQ]`, `delay MS`,
+`fail [SEQ]`, `help`, `quit`. `status` shows the stage's mode, the commit point, the last assigned
+seq, the failure point, the pending seqs, the overlay's keys with their seqs, the replies held for
+each connection, and the credits. An unknown command prints a message and changes nothing. For
+example, in the console type `pause`; then `redis-cli -p 6380 set k v` waits; `release` lets
+its `OK` through. After `fail`, held writes get `-UNCERTAIN ...` and later writes `-READONLY ...`
+until the server restarts.
 
 ## Build and test
 
@@ -45,7 +103,25 @@ command that replays it, for example:
 `scripts/planted.sh` checks that the tests catch the bugs planted in `scripts/planted/`: each patch
 is applied alone to a copy of HEAD, and the test named for it in `bugs.tsv` must fail. It prints a
 table and exits non-zero if any bug is missed. It takes one Gradle run per bug, so it is not part
-of `scripts/ci.sh`; it must pass before a section closes.
+of `scripts/ci.sh`; it must pass before a section closes. `scripts/planted.sh --module engine`
+checks one module's bugs, and `scripts/planted.sh Q2 Q5` the bugs named.
+
+The `server` tests run the real `redis-cli` and fail if it is missing (install Redis's command-line
+tools, or set `STRATA_REDIS_CLI`). `scripts/compat.sh` starts a real `redis-server` and Strata on
+free ports, sends both the same raw bytes, and compares the replies byte for byte; it fails on a
+difference not listed in `scripts/compat/known-differences.tsv`. It needs `redis-server`
+(`STRATA_REDIS_SERVER` or `PATH`), so it is not part of `scripts/ci.sh`; it must pass before a
+section closes.
+
+## Troubleshooting
+
+If a local build fails in `build-logic` (for example "Unresolved reference 'java'" or a missing
+`build-logic.kotlin_module`) while `scripts/ci.sh` passes, another Gradle daemon may be building
+the same directory. Editors can start their own, of a different Gradle version, which
+`./gradlew --stop` does not stop. Check with `lsof +D build-logic`. If the editor started it,
+disable the editor's Java or Gradle integration for this workspace (stopping the daemon is not
+enough, because the editor starts a new one), then run `./gradlew --stop` and rebuild. See the
+[journal](docs/journal.md) entry of step 2.1.
 
 ## Parser playground
 

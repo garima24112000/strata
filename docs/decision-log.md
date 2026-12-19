@@ -20,11 +20,8 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 |---|---|
 | How lists and hashes are stored in the LSM engine. | Step 5.1 |
 | What eviction means for data already in SSTables. | Step 12.1 |
-| How commit gating is tested before the WAL exists. | Step 2.1 |
 | The plan's Day 15 asks for one profiled optimization; its completion checklist asks for three. Which applies. | Step 15.2 |
 | What to cut if sections overrun. | End of Section 5 |
-| Under `everysec`, replies are sent before fsync, so a later fsync failure can affect values clients have already seen. What "no client sees a value whose write later fails" means for each durability level (ADR-003; B1, B2). | Step 2.1 |
-| The per-connection limit on unanswered commands (replies held back until commit). Capping the output buffer does not bound them (ADR-008, section 11; ADR-002, ADR-003). | Step 2.1 |
 | Whether the leader lease needs a majority to confirm each write, or only to confirm the leader (lease renewal) (ADR-006; B6). | Step 18.1 |
 
 ## Entries
@@ -200,3 +197,123 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   test views of the parser's state. Gradle supplies the JDK 21 toolchain and the classpath.
 - Alternatives considered: a separate tools module (production code); a shell script calling
   `java` directly (needs the right JDK and classpath by hand).
+
+### 2026-12-18 · Step 2.2 · Three open questions settled by ADR-002 and ADR-003
+- Decision: closed three open questions, all settled in ADRs accepted on 2026-12-18.
+  How commit gating is tested before the WAL exists: a commit-stage interface with a controllable
+  test version and a manual test server ([ADR-003](adr/003-ordering-visibility-commit.md),
+  section 8). What "no client sees a value whose write later fails" means per durability level:
+  under `always`, a write that failed to be written or synced; under `everysec`, a write that
+  failed to be written, with a failed sync treated as a durability failure of acknowledged writes
+  (ADR-003, section 5). The per-connection limit on unanswered commands: 1,024 commands and 16 MiB
+  of request bytes until the reply is released, plus a 16 MiB output limit with a stall rule
+  ([ADR-002](adr/002-io-model.md), section 4).
+- Why: each question had to be settled before the server and engine code of Section 2.
+- Alternatives considered: listed in the two ADRs.
+
+### 2026-12-18 · Step 2.2 · Test support copied into the engine module, not shared
+- Decision: the engine's tests have their own copies of the jqwik time-limit and seed hook
+  (`PropertyLimitsHook`, `TryTimeLimit`) and of `junit-platform.properties`, the same as the
+  protocol module's except for the package and the replay command (`:engine:test`).
+- Why: test sources of one module are not visible to another, and a shared test-support module
+  would be a new edge in the module graph for two small classes. Copies keep each module's tests
+  self-contained.
+- Alternatives considered: a `test-support` module; Gradle test fixtures of `protocol` used by
+  `engine` (an engine-to-protocol edge, which ADR-002 forbids even for tests in spirit).
+
+### 2026-12-18 · Step 2.2 · The monitor-lock check covers main sources and test fixtures
+- Decision: the build check for `synchronized`, `wait`, `notify` and `notifyAll` (ADR-002,
+  section 5) runs on the main sources and test fixtures of `protocol`, `engine` and `server`, and
+  not on their tests. It ignores comments, string literals and text blocks.
+- Why: test fixtures run inside the server's tests and its manual test server, on the same threads
+  as production code; tests themselves may use any JDK API to drive the code.
+- Alternatives considered: main sources only; every source set; an ArchUnit rule (a new
+  dependency).
+
+### 2026-12-18 · Step 2.2 · Partial planted-bug runs
+- Decision: `scripts/planted.sh --module NAME` checks only the bugs whose test task is in that
+  module, and bug names check only those bugs. Only a full run counts for closing a section.
+- Why: a full run takes one Gradle run per bug (protocol bugs alone took 21 to 39 minutes in
+  Section 1); while working on one module, its own bugs are what need checking.
+- Alternatives considered: a separate script per module.
+
+
+### 2026-12-18 · Step 2.3 · Server choices made while building it
+- Decision: the server is in `server` with these smaller choices:
+  - A bulk reply larger than 16 KiB is written from the value's own array (header, value, CRLF),
+    not copied into the output buffer through `RespEncoder`; smaller replies are gathered in a
+    64 KiB buffer and written together when the outbound queue is empty. Writes go out in 64 KiB
+    pieces so that the stall timer sees progress during a large reply.
+  - When a client closes its side of the connection, the server closes the connection, as Redis
+    does; replies not yet written are dropped, and its admitted commands still execute. At
+    shutdown, end of input from `shutdownInput()` does not close the connection. **Superseded in
+    step 2.4** (entry below): the "as Redis does" was never checked and is wrong.
+  - The protocol-error command's request bytes are those consumed since the previous command.
+  - Commands pipelined after `QUIT` are not read; `QUIT`'s arguments are ignored (Redis's arity).
+  - Each closed connection is logged at INFO with its reason.
+  - Log lines go through a queue to one platform thread, because `PrintStream` locks with
+    `synchronized`, which would pin connection threads (ADR-002, section 5).
+- Why: no copy of large values on connection threads; Redis's behaviour where the ADR is silent.
+- Alternatives considered: `RespEncoder` for every reply (a 64 MiB copy per large `GET`); keeping
+  a half-closed connection open to send its replies (not what Redis does).
+
+### 2026-12-18 · Step 2.3 · The pinning check records one load test, not the whole suite
+- Decision: `NoPinningTest` records JFR's `jdk.VirtualThreadPinned` in-process, with no threshold,
+  while 500 connections run commands, after a control case that pins on purpose and must be seen.
+  The other server tests are not recorded.
+- Why: one recording around a known load gives a clear failure and a stack trace; a recording
+  around the whole suite would need a JUnit launcher listener in every run, for little more
+  coverage. ADR-002, section 5 is worded to match.
+- Alternatives considered: a `LauncherSessionListener` recording the whole server suite.
+
+### 2026-12-18 · Step 2.3 · The million-command test uses 4 MiB socket buffers
+- Decision: `BackpressureTest.millionSmallRepliesAllArrive` sets 4 MiB socket buffers on the
+  server's accepted socket and on the client, so 1,000,000 `PING` replies fit in the counted 16 MiB
+  of output plus the kernel buffers. The large-reply test keeps the defaults.
+- Why: with the default buffers on the development Mac the client was closed by the stall rule
+  after 10 s (checked once, in step 2.3): the case ADR-002, section 4 describes, where a client that
+  never reads must be closed. The test then shows both outcomes, each deliberately.
+- Alternatives considered: a larger output limit in the test (would not test the default limit).
+
+### 2026-12-18 · Step 2.3 · The history checker accepts two answers for a read in read-only mode
+- Decision: when what a read touched was last written at or after the failure point F, the
+  checker accepts `-UNCERTAIN` (the read ran before the failure) or the state at F - 1 (it ran in
+  read-only mode). It never accepts a value written at or after F.
+- Why: the engine reports a read's position as the last assigned seq, which does not change in
+  read-only mode, so a read before and a read after the failure can have the same position.
+- Alternatives considered: make the engine report position F - 1 in read-only mode (ADR-003,
+  section 7 already says positions in that period mean "the state at F - 1"); left for Section 7's
+  history checker to decide.
+
+### 2026-12-18 · Step 2.4 · End of input means no more commands; replies are still written
+- Decision: when the reader sees end of input, it stops admitting commands and nothing else. Every
+  admitted command still executes and its reply is written; then the writer closes the connection.
+  A partial command at end of input is dropped. A reset or a write error still closes at once. While
+  the client is half-closed, the reader stays and applies the stall rule. ADR-002, section 6, now
+  says this.
+- Why: the step 2.3 choice (close at once, drop the replies) was recorded as Redis's behaviour but
+  was never checked. Measured: `SET` then `GET` then a half-close got complete replies 0 times in
+  200 from Strata and 200 of 200 from Redis 8.12.2 (journal, step 2.4). A client that writes its
+  commands and then half-closes, such as `printf ... | nc -N`, must get its answers.
+- Alternatives considered: closing at once (the old behaviour; loses replies); keeping the
+  connection open without the stall rule after end of input (a client that half-closes and never
+  reads would then hold its connection and its output forever).
+- Supersedes: the half-close bullet of "Server choices made while building it" (step 2.3).
+
+### 2026-12-18 · Step 2.4 · Redis behaviour is checked by comparing bytes with a real redis-server
+- Decision: `scripts/compat.sh` compares Strata's replies with a real `redis-server`'s, byte for
+  byte, over raw-socket cases; every difference is either fixed or listed in
+  `scripts/compat/known-differences.tsv` with its reason and explained in compatibility.md. It is
+  not part of `scripts/ci.sh`, because it needs `redis-server`; it must pass before a section
+  closes. The comparison tool is Java test code started through Gradle (`:server:compat`), and
+  starts Strata's production `Main` as a separate process. Claims of the form "as Redis does" in
+  code and docs now name the compat.sh case that checks them, or say "unverified".
+- Fixed from its first run: the unknown-command error omits `, with args beginning with:` when there
+  are no arguments, and lists arguments while the list is under 128 characters (Redis's loop)
+  instead of at most 8. Kept as differences: everything that ADR-008 decided (escaping and the
+  32-byte cut in error text, the stricter parsing rules and limits, no quoted inline arguments),
+  SET options (Day 4), and the cross-protocol guard's reply.
+- Why: "as Redis does" was written twice in step 2.3 without being checked, and one of them (the
+  half-close) was wrong (journal, step 2.4).
+- Alternatives considered: a Python or shell client for the comparison (another toolchain to keep
+  working); running it in ci.sh (CI would then need redis-server installed).

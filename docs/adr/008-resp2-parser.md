@@ -100,6 +100,13 @@ It does not say what a server does with malformed input.
   **unverified** in this step (widely documented, not read here).
 - Redis splits inline lines with `sdssplitargs`, which handles quotes and, as far as is known,
   treats every `isspace` byte as a separator: **unverified** (not read in this step).
+- **Checked against redis-server 8.12.2 in step 2.4** (scripts/compat.sh; the differences are in
+  [compatibility.md](../compatibility.md)). Confirmed: the protocol-error replies and closing; `*0`
+  and `*-1` skipped; `+` and leading zeros rejected; the 64 KiB inline limit; empty inline lines
+  skipped; `POST` and `Host:` closing without a reply, as arrays too. Found otherwise than read
+  above: an inline line containing a NUL got no reply at all (Redis kept waiting); every count of 0
+  or below is skipped, not only `*0` and `*-1`; the two bytes after a bulk payload are not checked;
+  space, tab and a CR inside an inline line all separate words, and quoted arguments work.
 - How Redis keeps state between reads: it keeps the unparsed bytes in a query buffer plus the
   remaining array count and current bulk length, and searches for `\r` again from the start of an
   unfinished header line on the next read. This is from reading `processMultibulkBuffer` in this
@@ -462,7 +469,8 @@ What the caller sees:
   `-ERR Protocol error: <reason>\r\n`, then close the connection. The exception provides this
   reply as an `ErrorValue`.
 - End of input in the middle of a value is not a parser error. The server asks
-  `hasPartialValue()` when the client closes, and simply closes its side. Some bytes of a command
+  `hasPartialValue()` when the client closes, and drops the partial command; it still writes the
+  replies of the commands before it, then closes (ADR-002, section 6, as corrected in step 2.4). Some bytes of a command
   were received; no part of it executed. `hasPartialValue()` is true whenever at least one byte
   of an unfinished top-level item has been consumed (an inline line included, section 5), and
   false after a failure.

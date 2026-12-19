@@ -85,6 +85,10 @@ Purpose: every bug and surprise, planted or real, with its reproduction, root ca
   that the editor dirtied. The race itself needs no fix in the repository: `scripts/ci.sh` builds
   in its own temporary worktree, so CI cannot hit it. Local runs that fail this way can simply be
   rerun once the extension is idle.
+- Correction (step 2.1): a rerun is not enough. The extension can keep its own Gradle daemon of a
+  different Gradle version running in `build-logic`, and local builds then keep failing; see the
+  step 2.1 entry "The editor's own Gradle daemon broke local builds". The fix is to disable the
+  extension for this workspace.
 - Regression test: none (environment).
 - Planted or real: real (a surprise in the environment, not a Strata bug).
 
@@ -215,3 +219,390 @@ Purpose: every bug and surprise, planted or real, with its reproduction, root ca
   try limit; the build finished instead of hanging.
 - Regression test: the tests in the table, run by `scripts/planted.sh`.
 - Planted or real: planted (not counted as real bugs).
+
+### 2026-12-17 · Step 2.1 · The editor's own Gradle daemon broke local builds
+- Symptom: after step 1.3, local builds (`./gradlew build` in the working tree) failed in
+  `build-logic` with "Unresolved reference 'java'", and after cleanups with a missing
+  `build-logic.kotlin_module`. `scripts/ci.sh` passed on the same commits.
+- How found: `lsof +D build-logic` showed lock files held open by a Gradle daemon that the
+  project's own build had not started. That daemon ran Gradle 9.7.1; the project's wrapper uses
+  9.9.4.
+- Minimal reproduction: open the repository in VS Code with the Red Hat Java extension
+  (`redhat.java`) enabled and let it import the project; then `./gradlew build` from a terminal
+  while its daemon is alive. Not reduced further.
+- Root cause: VS Code's Java extension imported the build with its own Gradle 9.7.1 daemon, which
+  compiled `build-logic` into the same `build-logic/build` directory as the 9.9.4 build. The two
+  versions overwrote each other's Kotlin DSL output. `./gradlew --stop` stops only daemons of the
+  wrapper's own version, so the 9.7.1 daemon survived every cleanup. Killing it by hand was not
+  enough either: the extension started a new one. CI was unaffected because `scripts/ci.sh` builds
+  in a fresh temporary worktree that the editor does not watch. Why the extension imported
+  `build-logic` with 9.7.1 rather than the wrapper's 9.9.4 is **not confirmed**; a 9.7.1
+  distribution in the Gradle user home, which the wrapper never downloads, shows only that
+  something other than the wrapper fetched it.
+- Fix commit: none in the repository. The Java extension is disabled for this workspace.
+- Regression test: none (environment). `scripts/ci.sh` is the build of record and was not
+  affected. A troubleshooting note is in the README.
+- Planted or real: real (environment, not a Strata bug). It also corrects the step 1.2 entry
+  above, which said a rerun is enough.
+
+### 2026-12-18 · Step 2.2 · A wrong expected position in a new engine test
+- Symptom: `VisibilityTest.otherSessionsGetWaitsForCommit` failed on its first run: "a read's
+  position is the last assigned seq when it ran ==> expected: <1> but was: <2>".
+- How found: the first run of the engine's example tests.
+- Minimal reproduction: committed `k` at seq 1; session A sends `SET k v2` (seq 2), then session B
+  sends `GET k`; B's reply has position 2.
+- Root cause: the test was wrong, not the engine. B's `GET` executes after A's `SET`, so the last
+  assigned seq when it runs is 2, and ADR-003 (section 1) defines a read's position as exactly
+  that.
+- Fix commit: fixed before the test was first committed, 8061dae (expected position 2).
+- Regression test: the same test.
+- Planted or real: real (a mistake in a test).
+
+### 2026-12-18 · Step 2.2 · PLANTED: Q1 to Q7, the ordering and visibility bugs of ADR-003
+- Symptom: each of the seven bugs listed in ADR-003, section 11 (Q1 to Q7) must make its named
+  engine test fail.
+- How found: planted on purpose. Each is a patch to `CommandExecutor` in `scripts/planted/`, listed
+  in `bugs.tsv` with the test that must fail.
+- Minimal reproduction: for example Q2: `git apply scripts/planted/Q2-overlay-read-without-dependency.patch`;
+  with the commit stage paused, session A sends `SET k v2` and session B sends `GET k`: B receives
+  `v2` before the write is committed.
+- Root cause: planted. Q1 releases a reply without checking its dependency; Q2 records no
+  dependency for a read of a pending value; Q3 moves the commit point to the last assigned seq on a
+  failure; Q4 releases any releasable reply instead of only the head; Q5 keeps the overlay after a
+  failure; Q6 commits a key's latest pending value instead of the write's own; Q7 treats a pending
+  delete as no pending entry.
+- Fix commit: none needed; the patches are never committed to the code. `scripts/planted.sh
+  --module engine` on f8362af: the unpatched baseline passed, then:
+
+  | Bug | Result | Caught by | How | Tests failed |
+  |---|---|---|---|---|
+  | Q1 | caught | `ReplyGateTest.setReplyWaitsForCommit` | fail | 20 |
+  | Q2 | caught | `VisibilityTest.otherSessionsGetWaitsForCommit` | fail | 6 |
+  | Q3 | caught | `FailureTest.writesAtAndAfterFailedSeqGetErrors` | fail | 11 |
+  | Q4 | caught | `ReplyGateTest.pingWaitsBehindPendingSet` | fail | 4 |
+  | Q5 | caught | `FailureTest.readOnlyReadsSeeCommittedState` | fail | 11 |
+  | Q6 | caught | `CommitOrderTest.twoPendingWritesToOneKeyCommitInSeqOrder` | fail | 3 |
+  | Q7 | caught | `VisibilityTest.readOfPendingDeleteWaitsForCommit` | fail | 3 |
+
+  `OrderingProperties.modelAgrees` also failed under every one of the seven.
+- Regression test: the tests in the table, run by `scripts/planted.sh`.
+- Planted or real: planted (not counted as real bugs).
+
+### 2026-12-18 · Step 2.2 · A partial planted-bug run deleted another run's results
+- Symptom: after `scripts/planted.sh --module engine` finished on f8362af, a following
+  `scripts/planted.sh --module protocol` on the same commit removed the engine run's logs and
+  reports from `build/planted/<commit>/`.
+- How found: reading the engine run's baseline report after the protocol run had started.
+- Minimal reproduction: on one commit, run `scripts/planted.sh --module engine`, then
+  `scripts/planted.sh --module protocol`; the first run's `Q1.log` is gone.
+- Root cause: the output folder was named by commit only and emptied at the start of each run.
+  That was harmless while every run checked every bug; the new partial runs made it lose results.
+- Fix commit: the commit that adds this entry (each selection writes to its own folder:
+  `build/planted/<commit>/all`, `module-NAME` or `bugs-ID-...`).
+- Regression test: none automated; checked by running two selections on one commit and finding
+  both folders.
+- Planted or real: real (test tooling).
+
+### 2026-12-18 · Step 2.2 · The module-graph check rejected the engine's test fixtures
+- Symptom: `scripts/ci.sh --publish` on 8e70a92 failed in `:engine:verifyModuleGraph`:
+  ":engine -> :engine (in 'testFixturesApi') is not in the allowed-edge table" and the same for
+  `testImplementation`. All 43 engine tests had passed.
+- How found: the step's CI run. Locally only `:engine:test` had been run, which does not run
+  `check`, so the failure was first seen in CI.
+- Minimal reproduction: apply the `java-test-fixtures` plugin to any module and run
+  `./gradlew :<module>:verifyModuleGraph`.
+- Root cause: the plugin makes the module's test fixtures depend on its own main code, and its
+  tests on its own test fixtures, as project dependencies on itself. The check treated every
+  project dependency as an edge between modules, including one from a module to itself.
+- Fix commit: the commit that adds this entry (a dependency of a module on itself is not an edge
+  between modules and is skipped; the allowed-edge table is unchanged).
+- Regression test: `scripts/ci.sh` (`check` runs `verifyModuleGraph` on every module).
+- Planted or real: real (build check, and a step skipped locally).
+
+### 2026-12-18 · Step 2.3 · A failure report could acknowledge writes no stage reported committed
+- Symptom: `CommandExecutor` accepted "failed from F" when the highest reported progress was below
+  F - 1, and moved every write up to F - 1 into committed state. With 5 writes,
+  `committedThrough(1)` then `failedFrom(4)`, writes 2 and 3 got `+OK` although no stage ever
+  reported them committed: a false success.
+- How found: review of step 2.2 (not by a test).
+- Minimal reproduction: `FailureTest.failureBeyondTheReportedProgressStopsTheServer` with a
+  `ManualCommitStage`: 5 `SET`s, `committedThrough(1)`, `failedFrom(4)`. Before the fix the
+  executor did not stop (the test timed out waiting for the fatal error) and released the writes
+  through seq 3 as successes.
+- Root cause: ADR-003, section 6 said the executor "first applies 'committed through F - 1' if it
+  has not yet". That was meant for a progress report the executor had not yet read, but the code
+  applied F - 1 whatever had been reported, so it trusted the failure report as a commit report.
+  Because the failure is read before the progress value, every progress report made before the
+  failure is visible to the executor at that point, so the reported progress must already be
+  exactly F - 1.
+- Fix commit: the commit that adds this entry (anything but progress = F - 1 is a contract
+  violation and stops the server). Step 2.2's test
+  `aFailureImpliesTheProgressBeforeItEvenIfThatReportWasNotSeen` expected the old behaviour and is
+  replaced by `failureWithNoProgressReportedBeforeItStopsTheServerUnlessItIsTheFirstSeq`.
+- Regression test: the two tests above; planted bug Q11 restores the old behaviour.
+- Planted or real: real (found in review).
+
+
+### 2026-12-18 · Step 2.3 · A call or submit racing with the executor's stop could be lost silently
+- Symptom: `CommandExecutor.enqueue` checked "still accepting", then added the item to the inbox.
+  If `close()` ran in between, the item landed behind the stop marker and was never run; if the
+  executor died in between, it landed after the final drain. A `call()` future then never
+  completed (its caller waited forever), and a `submit` that had returned normally was never
+  executed and never reported.
+- How found: review of step 2.2 (not by a test).
+- Minimal reproduction: `ExecutorStopTest`: six threads call `call()` and `submit` in a loop while
+  the executor is closed (or dies from a broken commit-stage contract). Before the fix, both tests
+  failed in each of three runs, mostly in the first round: "a call() future never completed", and
+  in the dying case 3,565 accepted submits against 386 executed and none counted.
+- Root cause: check-then-act on a volatile flag with no exclusion against the stop. A second hole
+  in the same path turned up while fixing the first: when the executor died, the item it had just
+  taken from the inbox (taken, then the control inbox was read and threw) was in neither the inbox
+  nor done, so `die` never settled it. With admission fixed, the dying test still failed in each of
+  three runs ("a call() future never completed") until the item in hand was settled too.
+- Fix commit: the commit that adds this entry. Admission and stopping now exclude each other (a
+  read-write lock: submitters share it, stopping takes it alone), so after `close()` or a death no
+  item can enter the inbox. The remaining items are always settled: on death, calls fail with
+  `IllegalStateException` and the lost submits are counted (`abandonedSubmissions()`, also added
+  to the fatal cause as a suppressed exception). A submit that is turned away throws
+  `IllegalStateException`, as before.
+- Regression test: `ExecutorStopTest` (both tests, 400 rounds each).
+- Planted or real: real (found in review).
+
+### 2026-12-18 · Step 2.3 · Design error: the planned shutdown order stopped the executor before the commit stage
+- Symptom: the shutdown order planned for the server (before any server code existed) was: the
+  executor runs everything admitted and stops, then the commit stage is closed. Commit reports
+  made while the stage closes then reach no one: held replies are never released and the
+  pending-write credit of those writes never returns. Over sockets, with a 1 ms commit delay, 4,000
+  of 4,000 replies were lost. `CommandExecutor.close()` (step 2.2) had the same shape: it stopped
+  the executor and left closing the stage to the caller, after it.
+- How found: review of the step 2.3 plan; a design error caught before the server was built.
+- Minimal reproduction: `ShutdownOrderTest.closeReleasesEveryHeldReplyWhenCommitsAreDelayed`
+  (running stage with a 1 ms delay, 4,000 `SET`s, `close()`): before the fix, 3,890 of 4,000
+  replies were released when `close()` returned. `closeWithAPausedStageFailsTheHeldWritesAndReleasesTheirErrors`:
+  the error for the write the paused stage fails at close was never released.
+- Root cause: ADR-002, section 6 lists "the executor executes everything admitted" and "the commit
+  stage commits or fails everything submitted" as separate steps, and the plan read them as "stop
+  the executor, then close the stage". But the second step produces reports that only the
+  executor can apply.
+- Fix commit: the commit that adds this entry. `CommandExecutor.close()` now does the whole
+  sequence: stop admission; execute everything admitted; close the commit stage while the
+  executor keeps applying its reports; then check that the pending log and every reply gate are
+  empty, and only then stop. A caller cannot order these steps wrongly, because it does not do them.
+- Regression test: `ShutdownOrderTest`; planted bug Q13 restores the old order.
+- Planted or real: real (found in review; design error, caught before the server was built).
+
+### 2026-12-18 · Step 2.3 · ImmediateCommitStage could stop without reporting the last record
+- Symptom (by reading, not reproduced): the stage thread read the highest submitted seq, then the
+  `closing` flag. If a `submit` and then `close()` both happened between those two reads, the
+  thread saw the old seq and `closing = true`, and stopped without reporting the last record. That
+  breaks contract 5 (everything submitted is reported) exactly when shutdown relies on it: the
+  executor now applies the stage's final reports during `close()`, and a held reply would stay
+  held, so the executor's final check would stop the server.
+- How found: review of the shutdown order (previous entry), while checking which reports a closing
+  stage still makes.
+- Minimal reproduction: none observed. `ImmediateCommitStageTest.closeReportsARecordSubmittedJustBeforeIt`
+  (20,000 short-lived stages, submit then close) passed in 5 of 5 runs before the fix; the window
+  is two adjacent volatile reads. The test stays as a regression check, not as proof.
+- Root cause: the flag that says "no more submits" was read after the value it guards.
+- Fix commit: the commit that adds this entry. The thread reads `closing` first, then the seq:
+  `close()` is called after the last `submit`, so once `closing` is seen, every submit is visible.
+- Regression test: the test above.
+- Planted or real: real (found in review; not reproduced).
+
+### 2026-12-18 · Step 2.3 · A connection's writer could sleep with released replies waiting
+- Symptom: in `ParallelClientsTest` (8 clients, random commits, one failure), a client timed out
+  waiting for a reply: 1 failing run in 15 (seed 4716375608492176387; the seed does not make the
+  race repeat). At the time, every command of connection 7 had been released by the gate
+  (count 0), but 1,102 counted output bytes were never written: its writer was parked with
+  replies in its outbound queue.
+- How found: the parallel-client test with the history checker, on its first runs (before the
+  server was committed with it).
+- Minimal reproduction: the executor releases a reply and calls `LockSupport.unpark(writer)` while
+  the writer is between "outbound queue empty" and its own `park()`, doing a blocking socket write
+  or taking a credit lock. A virtual thread's blocking socket write parks internally, and a
+  contended `ReentrantLock` parks too; either can consume the single unpark permit. The writer then
+  reaches `park()` with no permit and sleeps, though the queue is not empty. Nothing wakes it until
+  another reply is released, which never comes when the client is waiting for this one.
+- Root cause: the writer used the thread's park permit as its only wake-up signal, and the permit
+  is shared with every other park on that thread.
+- Fix commit: the commit that adds this entry. Waking the writer sets a flag before unparking; the
+  writer clears the flag before it looks at the queue and parks only while the flag is still clear,
+  so a consumed permit can no longer hide a wake-up.
+- Regression test: `ParallelClientsTest` (seed printed on failure) and
+  `WriterWakeupTest.manyRoundTripsWithRepliesReleasedFromTheCommitThread`.
+- Planted or real: real (found by the randomized test).
+
+### 2026-12-18 · Step 2.3 · PLANTED: Q11 to Q14
+Planted, not real; patches in `scripts/planted/`, listed in `bugs.tsv`.
+
+| Bug | What the patch does | Must fail | Result |
+|---|---|---|---|
+| Q11 | Accepts "failed from F" below reported progress + 1 and treats the writes in between as committed | `FailureTest.failureBeyondTheReportedProgressStopsTheServer` | caught (2 tests failed) |
+| Q12 | A ticket's `released()` returns nothing for a closed connection | `ConnectionEndTest.clientClosingWithRepliesPendingReturnsEveryCredit` | caught (1 test failed) |
+| Q13 | Shutdown in the old order: the executor stops before the commit stage closes | `ShutdownOrderTest.closeReleasesEveryHeldReplyWhenCommitsAreDelayed` | caught (4 tests failed) |
+| Q14 | The next pending-write waiter is not checked when the head leaves | `CreditsTest.whenTheHeadWaiterLeavesTheNextAreAdmittedAtOnce` | caught (1 test failed) |
+
+Q3 to Q6 and Q13 were remade for the executor with tickets (their old hunks no longer applied).
+Only `ConnectionEndTest`'s credit check catches Q12; the credit check run after every other server
+test does not, because in those tests no connection closes while its replies are still pending.
+
+### 2026-12-18 · Step 2.4 · A half-closed connection lost every reply
+- Symptom: a client that sends `SET` then `GET` and then closes only its sending side
+  (`shutdownOutput`, as `printf ... | nc -N` or a script that writes and then waits for the answer
+  does) received complete replies 0 times in 200; a real Redis gave 200 of 200. The server saw end
+  of input and closed the socket at once; the commands still executed, but their replies were
+  discarded.
+- How found: review of step 2.3. The code and the decision log said this was "as Redis does";
+  that claim had never been checked.
+- Minimal reproduction: `ConnectionEndTest.halfCloseStillGetsEveryReplyThenTheConnectionCloses`
+  (200 rounds of `SET k v`, `GET k`, `shutdownOutput()`, then read both replies and end of input).
+  Before the fix the first round already failed with "the server closed the connection".
+  `halfCloseWaitsForHeldRepliesAndDropsAPartialCommand` does the same with the `SET` held by a
+  paused commit stage and part of a second command sent before the half-close.
+- Root cause: end of input was treated as "the client is gone", not as "no more commands".
+- Fix commit: the commit that adds this entry. End of input stops admission only. Every admitted
+  command still executes and its reply is written; the writer closes the connection once the last
+  of them is written. A partial command at end of input is dropped without credit (it was never
+  admitted). A write error still closes at once, as before. While the client is half-closed, the
+  reader stays and applies the stall rule, so a client that half-closes and never reads cannot
+  hold the connection forever once its counted output reaches the limit.
+- Regression test: the two tests above and `halfCloseThenAResetEndsCleanlyWithEveryCreditBack`;
+  planted bug Q15 restores the old behaviour.
+- Planted or real: real (found in review).
+
+### 2026-12-18 · Step 2.4 · The stall rule closed a reading client whose replies waited for a commit
+- Symptom: with the output limit at 1,000 bytes and the stall time at 1 s, a client sent `SET k v`
+  and 20 `GET k` while the commit stage was paused, waited 1.5 s, sent 20 more `GET k` and read.
+  The server closed the connection ("stall rule") and the client saw a reset, although it was
+  reading and nothing was waiting for it.
+- How found: review of step 2.3.
+- Minimal reproduction: `BackpressureTest.repliesHeldByASlowCommitDoNotTriggerTheStallRule`.
+- Root cause: a reply counts as output from the moment it executes, so replies held by the reply
+  gate push the counted output over the limit and stop the reader. The stall timer then ran from
+  the moment reading stopped, whatever held the replies: a slow commit was blamed on the client.
+- Fix commit: the commit that adds this entry. The timer runs only while the writer is blocked in a
+  socket write, that is, while there are released reply bytes the socket does not accept. It starts
+  at the latest of: reading stopped by the output limit, the write began, the socket last accepted
+  bytes. When the counted output crosses the limit, a waiting reader is woken so the rule is
+  re-evaluated.
+- Regression test: the test above; planted bug Q16 restores the old timer.
+- Planted or real: real (found in review).
+
+### 2026-12-18 · Step 2.4 · The stall timer sees progress per 64 KiB piece, not per byte
+- Symptom: a new test, `BackpressureTest.stallTimerResetsOnProgress`, was first written with a
+  client that read 16 KiB every 300 ms with a stall time of 800 ms and small socket buffers. In one
+  run of the whole class the connection was closed by the stall rule after 333,227 of 413,200 reply
+  bytes; run alone, the same test passed 6 times in 6.
+- How found: writing the step 2.4 tests that ADR-002's test plan listed but step 2.3 had not built.
+- Minimal reproduction: by reading. The writer calls `outputProgress()` after each
+  `SocketChannel.write` of a piece of up to 64 KiB, and a write on a blocking channel returns only
+  when the whole piece is written. So a client that drains less than 64 KiB within one stall time
+  is closed, though the socket accepts some of its reply bytes. Whether a test hits it depends on
+  the kernel's real buffer sizes, which is why it failed only once.
+- Root cause: ADR-002 said "any reply bytes accepted by the socket reset the timer"; the code resets
+  it per completed piece. The documentation, not the client, was wrong about the granularity.
+- Fix commit: the commit that adds this entry. The rule is now stated as implemented: each piece of
+  up to 64 KiB that the socket accepts resets the timer, so a client must take at least 64 KiB of
+  its replies per stall time (60 s by default) once its writer is blocked. The test now reads
+  64 KiB at a time with pauses shorter than the stall time. Seeing every byte would need
+  non-blocking writes; not worth it for a client this slow.
+- Regression test: `BackpressureTest.stallTimerResetsOnProgress`.
+- Planted or real: real (a documentation error; found while writing a test).
+
+### 2026-12-18 · Step 2.4 · PLANTED: Q8, Q9, Q10, Q15 and Q16
+Planted, not real; patches in `scripts/planted/`, listed in `bugs.tsv`. Full `scripts/planted.sh`
+run on 224e558: all 26 planted bugs caught.
+
+| Bug | What the patch does | Must fail | Result |
+|---|---|---|---|
+| Q8 | The outbound queue gets a capacity of 16 and a blocking `put`, so the executor waits for a slow connection | `BackpressureTest.clientThatNeverReadsDoesNotStopOthers` | caught (7 tests failed; the other client's read timed out) |
+| Q9 | The per-connection limit on unanswered commands is not enforced | `BackpressureTest.readerStopsAtUnansweredLimit` | caught (3 tests failed) |
+| Q10 | The protocol-error reply is written to the socket at once, ahead of held replies | `ConnectionEndTest.protocolErrorReplyComesAfterPendingSet` | caught (3 tests failed; "the error waits behind the held +OK") |
+| Q15 | End of input closes the connection at once and drops the replies | `ConnectionEndTest.halfCloseStillGetsEveryReplyThenTheConnectionCloses` | caught (4 tests failed) |
+| Q16 | The stall timer runs while replies are only held for a commit | `BackpressureTest.repliesHeldByASlowCommitDoNotTriggerTheStallRule` | caught (2 tests failed) |
+
+The first versions of Q8 and Q10 were caught, but by the wrong assertion: Q8 failed a
+precondition of its test, and Q10's patch also skipped the executor, so its test failed waiting for
+the error command to execute. The test (Q8) and the patch (Q10) were changed so that each is
+caught by the assertion it is planted for.
+`ConnectionEndTest.clientClosingWithRepliesPendingReturnsEveryCredit` (Q12's test) now closes the
+client with a reset: after a plain close the server sees only end of input and, under the
+half-close rule, keeps the connection open for the replies. A plain-close variant was added.
+
+### 2026-12-18 · Step 2.4 · The executor could sleep with a commit report unapplied
+- Symptom: the full `./gradlew build` at 0180fe5 failed `BackpressureTest.readerStopsAtUnansweredLimit`
+  with a read timeout: after `resume()`, 23 of 25 replies arrived. A loop of the same scenario
+  failed once in 3,000 rounds (round 564, while the protocol tests loaded the machine). State at
+  that moment: the stage had reported "committed through 25", the executor's commit point was 23,
+  seqs 24 and 25 pending, 2 replies held. The diagnostic's own call into the executor woke it, and
+  the report was applied at once.
+- How found: the full build at the end of step 2.4 (the test had passed in every earlier run).
+- Minimal reproduction: `ExecutorWakeupTest.aReportMadeWhileACallbackWaitsForALockIsApplied`, which
+  fails every time before the fix: a ticket's `released()` waits for a lock the test holds; the
+  stage reports "committed through 2" while the executor waits there; the test then frees the lock.
+  The second reply is never released.
+- Root cause: the same mistake as the writer's lost wake-up (step 2.3), in the executor. The
+  executor's only wake-up signal was the thread's park permit. While it applies a report it runs
+  ticket callbacks, which take the connection's credit lock; waiting for a contended lock parks the
+  thread and consumes the permit that the next report's `unpark` left. The executor had already
+  read the progress value, so it went back to `park()` with the newer report unapplied, until some
+  other command or call arrived. Under real load other commands usually arrive; a client waiting
+  for its last replies does not send any.
+- Fix commit: the commit that adds this entry. Every wake-up (a submit, a report, a call, close)
+  sets a flag before unparking; the executor clears the flag before it looks at its inboxes and
+  parks only while the flag is still clear. The writer fix should have prompted a search for the
+  same pattern in every thread that parks; the server's other parking threads were checked now
+  (below).
+- Regression test: the test above; planted bug Q17 restores the permit-only wake-up.
+- Planted or real: real (found by the full build).
+
+### 2026-12-18 · Step 2.4 · A stall-rule test assumed kernel buffers smaller than its requests
+- Symptom: `BackpressureTest.millionLargeRepliesAreClosedByTheStallRuleWhileOthersAreServed` failed
+  the baseline of the full `scripts/planted.sh` run on d1e9101 ("expected IOException, nothing was
+  thrown"), and 3 of 12 later `:server:test` runs in fresh worktrees (1 of 6 before that).
+  It passed 10 of 10 runs alone and 12 of 12 full server suites with the Gradle daemon.
+- How found: the final planted-bug run of step 2.4.
+- Minimal reproduction: the old test, run in a fresh worktree with `--no-daemon`. With the
+  diagnostic added in 2729f5f, every failure shows the same state: all 1,000,000 `GET big` commands
+  (22,000,000 bytes) were written by the client in 1.3 to 1.8 s, while the server had executed only
+  37 or 38 of them and its reader was stopped by the output limit (counted output 17 to 29 MiB).
+  The kernel accepted every request byte without the server reading them, so the client's sending
+  ended before the 2 s stall time, and the stall rule's close came after the test had stopped
+  looking.
+- Root cause: the test, not the server. It detected the stall-rule close only through a failed
+  send, which assumes the kernel's buffers are smaller than the requests. On this Mac they
+  sometimes are not.
+- Fix commit: 01889fb. The client reads nothing until the server has logged the stall reason for
+  its connection, within the stall time plus a margin; the test waits on that log line, with no
+  sleeps, while another client keeps getting `PONG`. Reading earlier would be progress and would
+  correctly reset the stall timer. Then it reads to the end: the connection must end (end of
+  stream or reset) with fewer replies than commands sent. A send that fails is accepted too. Two
+  more tests force each path: a 16 KiB client send buffer with 1,000,000 commands (sending must
+  fail) and 1,000 commands (sending must complete). In 30 fresh-worktree runs (`--no-daemon`) on
+  23854ed all passed; the natural test's sending completed in 2 and failed in 28.
+- The other tests were checked for the same assumption:
+  - `stallTimerResetsOnProgress` needs the server's writer to block, so its replies must be larger
+    than the client's buffers. Asking for a 4 KiB receive buffer got 326,640 bytes once, and the
+    test's first fix (fewer replies) failed on it. The test now checks that its replies are at
+    least three times the client's receive buffer plus a send buffer asked for at 4 KiB (as the server's is), both as the sockets report them.
+  - `JedisTest.aPipelineStillSendingWhenItsRepliesExceedTheOutputLimitIsClosedByTheStallRule`
+    relied on Jedis still sending (it reads only at `sync()`): its about 4 MB of requests now go
+    through a 16 KiB send buffer (23854ed).
+  - `clientThatNeverReadsDoesNotStopOthers` depends on the server's counted output, not on the
+    client's sending blocking; `millionSmallRepliesAllArrive` needs the buffers to be large enough
+    (server send and client receive buffers of 4 MiB), the opposite assumption, and checks nothing that depends on
+    the kernel's choice. The other tests use the paused stage, not buffer sizes.
+- Planted or real: real (a test bug).
+
+### 2026-12-18 · Step 2.4 · PLANTED: Q17, and Q13's patch stopped applying
+Planted, not real; patch in `scripts/planted/`, listed in `bugs.tsv`.
+
+| Bug | What the patch does | Must fail | Result |
+|---|---|---|---|
+| Q17 | The executor parks once on the thread's permit, with no wake-up flag | `ExecutorWakeupTest.aReportMadeWhileACallbackWaitsForALockIsApplied` | caught ("expected 2 replies within PT5S, got 1") |
+
+The full `scripts/planted.sh` run on 93dce54 reported Q13 as an error: its patch no longer applied,
+because the executor fix (e1e5ce0) changed a line of the patch's context. The bug it plants is
+unchanged (the executor stops at the drain, before the commit stage closes); the patch was rebuilt
+against the new code in 0932816. Q17 had been run alone after that fix, which did not show the
+problem: only a full run checks every patch. Full run on 0932816: all 27 planted bugs caught.

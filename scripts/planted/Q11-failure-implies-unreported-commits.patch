@@ -1,0 +1,23 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index fbe9a39..8fa71e3 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -215,15 +215,15 @@ public final class CommandExecutor implements AutoCloseable {
+             // The failure is read before the progress value, so every progress report the stage
+             // made before the failure is visible here. The contract says F is that progress + 1;
+             // anything else would acknowledge writes no stage reported committed, or none at all.
+-            if (progress != f - 1) {
++            if (progress >= f) {
+                 throw new ContractViolation("failed from " + f + ", but the last reported progress is " + progress
+                         + " (it must be " + (f - 1) + ")");
+             }
+             if (f > lastAssigned + 1) {
+                 throw new ContractViolation("failed from " + f + ", but the last assigned seq is " + lastAssigned);
+             }
+-            if (progress > commitPoint) {
+-                advanceTo(progress);
++            if (f - 1 > commitPoint) {
++                advanceTo(f - 1);
+             }
+             fail(f);
+         } else if (failurePoint != NONE) {

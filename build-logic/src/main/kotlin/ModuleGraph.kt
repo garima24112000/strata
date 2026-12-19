@@ -56,6 +56,10 @@ abstract class VerifyModuleGraph : DefaultTask() {
         val problems = mutableListOf<String>()
         for (edge in declaredEdges.get()) {
             val (configuration, target) = edge.split(" -> ")
+            // A module's own source sets depending on each other (for example its tests on its test
+            // fixtures, which java-test-fixtures declares as a project dependency) is not an edge
+            // between modules.
+            if (target == self) continue
             val ok = target in permitted ||
                 (target == ModuleGraph.FAULTS && ModuleGraph.isTestConfiguration(configuration))
             if (!ok) problems += "$self -> $target (in '$configuration') is not in the allowed-edge table"

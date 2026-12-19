@@ -1,0 +1,33 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index a25c99e..76d106d 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -640,18 +640,18 @@ public final class CommandExecutor implements AutoCloseable {
+     /** Releases the session's gate from the head, in order, up to the first slot that must wait. */
+     private void releaseHead(Session session) {
+         boolean released = false;
+-        Session.Slot head;
+-        while ((head = session.gate.peekFirst()) != null) {
+-            Result result = releasable(head);
+-            if (result == null) {
+-                break;
++        for (java.util.Iterator<Session.Slot> it = session.gate.iterator(); it.hasNext(); ) {
++            Session.Slot slot = it.next();
++            Result result = releasable(slot);
++            if (result != null) {
++                it.remove();
++                heldSlots--;
++                session.deliver(new Reply(result, slot.seq(), slot.position(), slot.closeConnection(), slot.ticket()));
++                ticketReleased(slot.ticket());
++                released = true;
+             }
+-            session.gate.removeFirst();
+-            heldSlots--;
+-            session.deliver(new Reply(result, head.seq(), head.position(), head.closeConnection(), head.ticket()));
+-            ticketReleased(head.ticket());
+-            released = true;
+         }
++        Session.Slot head = session.gate.peekFirst();
+         if (head == null) {
+             session.queuedDependency = Session.NOT_QUEUED;
+         } else if (session.queuedDependency != head.dependency()) {

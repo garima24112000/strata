@@ -1,0 +1,14 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/Credits.java b/server/src/main/java/io/github/garima24112000/strata/server/Credits.java
+index 118ed02..d31fd3b 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/Credits.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/Credits.java
+@@ -253,9 +253,6 @@ public final class Credits {
+         private void leave(Waiter w) {
+             boolean wasHead = queue.peekFirst() == w;
+             queue.remove(w);
+-            if (wasHead) {
+-                grant();
+-            }
+         }
+ 
+         /** Admits waiters from the head while each fits. */

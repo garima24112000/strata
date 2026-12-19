@@ -1,0 +1,50 @@
+package io.github.garima24112000.strata.server;
+
+import io.github.garima24112000.strata.engine.ControllableCommitStage;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * The manual test server (ADR-003, section 8): the real server with a commit stage controlled from
+ * the terminal. Test code only, never in the production jar. Run:
+ * {@code ./gradlew -q --console=plain :server:manualServer}, then connect with
+ * {@code redis-cli -p 6380}. Options: {@code --port N} (default 6380), {@code --paused}.
+ */
+public final class ManualServer {
+    private ManualServer() {
+    }
+
+    public static void main(String[] args) throws Exception {
+        int port = ServerConfig.DEFAULT_PORT;
+        boolean paused = false;
+        for (int i = 0; i < args.length; i++) {
+            switch (args[i]) {
+                case "--port" -> port = Integer.parseInt(args[++i]);
+                case "--paused" -> paused = true;
+                default -> {
+                    System.err.println("usage: ManualServer [--port N] [--paused]");
+                    System.exit(2);
+                }
+            }
+        }
+        ControllableCommitStage stage = paused ? ControllableCommitStage.paused() : ControllableCommitStage.running();
+        ServerLog log = ServerLog.stderr();
+        log.warn("manual test server: the commit stage is controlled from this console and persists nothing");
+        StrataServer server = StrataServer.start(ServerConfig.defaults().withPort(port), stage, log,
+                cause -> System.err.println("fatal: " + cause));
+        System.out.println("listening on " + server.address() + "; connect with: redis-cli -p " + server.address().getPort());
+        System.out.println(ManualConsole.HELP);
+        ManualConsole console = new ManualConsole(stage, server, System.out);
+        BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+        String line;
+        System.out.print("> ");
+        System.out.flush();
+        while ((line = in.readLine()) != null && console.handle(line)) {
+            System.out.print("> ");
+            System.out.flush();
+        }
+        server.close();
+        System.out.println("stopped");
+    }
+}
