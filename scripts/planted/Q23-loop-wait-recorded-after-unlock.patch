@@ -1,0 +1,21 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/ConnectionCredits.java b/server/src/main/java/io/github/garima24112000/strata/server/ConnectionCredits.java
+index 7b29406..4eada89 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/ConnectionCredits.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/ConnectionCredits.java
+@@ -153,13 +153,13 @@ public final class ConnectionCredits {
+         lock.lock();
+         try {
+             look = lookLocked(bytes, admit);
+-            if (look >= 0) {
+-                loopWaiting = true; // in the same step as the failed check (ADR-001, section 4)
+-            }
+         } finally {
+             lock.unlock();
+         }
+         interleaving.at("look:unlocked");
++        if (look >= 0) {
++            loopWaiting = true; // recorded after the lock is released
++        }
+         return look;
+     }
+ 
