@@ -606,3 +606,72 @@ because the executor fix (e1e5ce0) changed a line of the patch's context. The bu
 unchanged (the executor stops at the drain, before the commit stage closes); the patch was rebuilt
 against the new code in 0932816. Q17 had been run alone after that fix, which did not show the
 problem: only a full run checks every patch. Full run on 0932816: all 27 planted bugs caught.
+
+### 2026-12-18 · Step 3.1 · A pushed commit does not build: a staged rename went into the commit before it
+- Symptom: commit 3f76769 ("ConnectionCredits: one look at the credit under the lock") fails to
+  compile on its own: `error: warnings found and -Werror specified`. The next commit, d63c14d,
+  builds and passes the whole suite.
+- How found: building each commit of the seam refactor alone in a temporary worktree, after both
+  were pushed.
+- Minimal reproduction: `git worktree add /tmp/w 3f76769 && cd /tmp/w && ./gradlew :server:compileTestJava`.
+- Root cause: `git mv Connection.java ThreadConnection.java` staged the rename at once;
+  `git add ConnectionCredits.java && git commit` then committed everything staged, so 3f76769 has a
+  package-private class `Connection` in a file named `ThreadConnection.java`, which `-Xlint:all`
+  reports as an auxiliary class used from other files.
+- Fix commit: none; d63c14d is the first commit of the refactor that builds, and the history was
+  not rewritten because both commits were already pushed. Since then each commit of a series is
+  built alone before it is pushed.
+- Regression test: none (a process error); `scripts/ci.sh` tests only HEAD.
+- Planted or real: real (a process error).
+
+### 2026-12-18 · Step 3.1 · A new test passed for the wrong reason: a method reference matched the clock
+- Symptom: `ParkAgainstReleaseTest.theLoopIsSignalledOncePerRecordedWait` failed: the loop's listener
+  had been called once although no wait was recorded. The parameterized tests of the same class had
+  passed, including their check that the loop was signalled.
+- How found: the first run of the new class, before it was committed.
+- Minimal reproduction: `new ConnectionCredits(1, 1000, 1000, Duration.ofSeconds(60), signals::incrementAndGet)`
+  with an `AtomicInteger signals`: the counter goes up on every look, with no change of credit.
+- Root cause: `ConnectionCredits` had a package-private constructor taking a `LongSupplier` clock
+  and a new public one taking a `Runnable` listener, in the same position. `AtomicInteger::incrementAndGet`
+  returns a number, so it matched the clock, and Java chose that constructor: the counter counted
+  clock reads. The "was signalled" checks were satisfied by the clock. Production code was not
+  affected (`this::wake` returns nothing, so it matches only the listener).
+- Fix commit: the commit that adds `ParkAgainstReleaseTest` (the listener is given through a
+  factory method, `ConnectionCredits.withListener`, so no number-returning reference can be taken
+  for it). Afterwards planted bug Q23 was checked to fail the test by its intended assertion.
+- Regression test: `ParkAgainstReleaseTest`, and Q23.
+- Planted or real: real (a test bug, found before commit).
+
+### 2026-12-18 · Step 3.1 · The interleaving test missed a lost wake-up placed between two of its points
+- Symptom: with the loop's clear of `wakeupPending` moved after the drain (a bug that loses
+  wake-ups), `LoopWakeupsTest` still passed.
+- How found: checking that the new test fails on the bug it exists for, before committing it.
+- Minimal reproduction: in `LoopWakeups.await`, move `wakeupPending.set(false)` from after the select
+  to after the drain loop, before the "drained" test point.
+- Root cause: two gaps in the test. First, its model counted "the loop sleeps and only loop steps
+  are left" as an impossible order instead of a loop that sleeps forever, so the lost wake-up was
+  skipped; with that fixed, a clear moved to the very end of `await` was caught. Second, a clear
+  placed between the drain's last poll and the "drained" point fell where the test can run no
+  producer step, so that placement was still missed.
+- Fix commit: the commit that adds `LoopWakeupsTest`. A merge counts as impossible only while a
+  producer step is still to come; and the "drained" point is now inside the poll that finds the
+  queue empty (`pollReady`), so no code can come between the drain's last look and the point.
+  Checked: the clear moved right after the drain loop now fails with "lost wake-up: the loop sleeps
+  with work waiting after SELECT WORK0 ENQUEUE0 WAKE0 CLEAR DRAIN TASK1 WAKE1 SERVE SELECT".
+- Regression test: `LoopWakeupsTest`; planted bug for it in step 3.2.
+- Planted or real: real (a test bug, found before commit).
+
+### 2026-12-18 · Step 3.1 · PLANTED: Q23
+Planted, not real; patch in `scripts/planted/`, listed in `bugs.tsv`.
+
+| Bug | What the patch does | Must fail | Result |
+|---|---|---|---|
+| Q23 | The event loop's wait on its connection's credit is recorded after the lock is released | `ParkAgainstReleaseTest.connectionCreditReturnedDuringAFailedAttemptWakesTheLoop` | caught (1 test failed: "COMMAND_RELEASED AFTER_THE_LOCK_BEFORE_RETURNING: tryAcquire gave 9223372036854775807, and the loop was never signalled: it would wait forever") |
+
+`scripts/planted.sh Q23` on 735755e: caught.
+
+The seam refactor moved code that four patches change, so they no longer applied (every other patch
+was checked with `git apply --check`): Q9 and Q16 (into `ConnectionCredits.lookLocked`), Q10 and
+Q15 (into `ThreadConnection`). Each was rebuilt in step 3.1 with the same change, so the bug it
+plants means the same thing; the run that checks them is in the step report and the results log.
+They still apply to the threads server only; their event-loop versions come in step 3.2.

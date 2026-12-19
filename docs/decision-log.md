@@ -317,3 +317,33 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   half-close) was wrong (journal, step 2.4).
 - Alternatives considered: a Python or shell client for the comparison (another toolchain to keep
   working); running it in ci.sh (CI would then need redis-server installed).
+
+### 2026-12-18 · Step 3.1 · The server suite runs against both connection layers from one set of tests
+- Decision: `TestServer` reads `-Dstrata.test.server`; the Gradle task `:server:testEventLoop` runs
+  the server test classes again with `event-loop`, and `check` depends on it, so `scripts/ci.sh`
+  runs both. Classes that start no server, and `NoPinningTest` (virtual threads only), carry the tag
+  `layer-independent` (and jqwik's own tag where a class has properties) and run once. Every test
+  server checks that it runs the layer its task asked for. Tests that need one layer whatever the
+  task (`EventLoopDeathTest`) choose it themselves and are tagged to run once.
+- Why: no copied tests; one place decides which layer a test server runs.
+- Alternatives considered: running everything twice (the classes that start no server would only
+  repeat); a JUnit parameter per test (every test signature would change).
+
+### 2026-12-18 · Step 3.1 · Planted bug Q23 is made with the design it checks, not in step 3.2
+- Decision: Q23 (the loop's wait recorded after the credit lock is released) and its test are part
+  of step 3.1; the other planted bugs for the event loop come in step 3.2.
+- Why: Q23 was asked for together with the design change it checks (ADR-001, section 4), and it is
+  what shows that `ParkAgainstReleaseTest` can fail.
+
+### 2026-12-18 · Step 3.1 · Named test points in concurrent code
+- Decision: `ConnectionCredits`, `Credits` and `LoopWakeups` call `Interleaving.at(name)` at the
+  points where another thread's step matters; production code uses a no-op. Tests run another
+  thread's step on the same thread at exactly that point, so every order is checked
+  deterministically, without sleeps or repeated runs. A point is placed so that no code can come
+  between it and the action it marks (the "drained" point is inside the poll that finds the queue
+  empty; journal, step 3.1).
+- Why: the two earlier lost wake-ups were found by chance under load; an interleaving that a stress
+  test hits once in thousands of runs is checked every time this way.
+- Alternatives considered: stress tests only (non-deterministic); a model checker such as jcstress
+  (another tool, and it does not run the real loop code with its fake selector).
+

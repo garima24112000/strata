@@ -295,13 +295,25 @@ measurements, and recorded here.
 
 - The whole server suite runs against both servers (`:server:test` and `:server:testEventLoop`),
   apart from the classes that start no server and `NoPinningTest` (virtual threads only).
-- `LoopWakeupsTest`: every interleaving of a producer's steps with the loop's steps, on a fake
-  selector; the select timeout rounding, including a deadline less than 1 ms away.
-- `ParkAgainstReleaseTest`: a credit returned at every point of a failed `tryAcquire` or
-  `request` (before it, between its check and its return, after it) still wakes the loop; planted
-  bug Q23.
-- `ParallelClientsTest` with the history checker, 30 runs against the loop in fresh worktrees.
-- A test that a bug on the loop stops the server and that shutdown then returns at once.
-- The large-value test checks that direct memory does not grow by a reply's size.
+- `LoopWakeupsTest`: every interleaving of two producers' steps (record the work, enqueue,
+  request the wakeup; or post a task) with two turns of the loop's real `await` (select, clear,
+  drain, serve), on a fake selector whose select sleeps until a wakeup. Each must end with all
+  work served and the loop not asleep with work waiting. A test point sits inside the poll that
+  finds the ready queue empty, so a clear moved anywhere after the drain is caught. Also the select
+  timeout's rounding, including a deadline less than 1 ms away (1 ms, never 0).
+- `ParkAgainstReleaseTest`: a credit returned (a command released, output released, the
+  connection closed; an inbox slot or pending-write bytes) before a failed `tryAcquire` or
+  `request` takes its lock, after it releases the lock but before it returns, and after it
+  returns: if the answer is "wait", the loop must have been signalled. Also: callbacks run after the
+  credit lock is released (a return, the head leaving, a connection closing, `close()`). Planted bug
+  Q23 records the wait after the lock is released.
+- `ParallelClientsTest` with the history checker, 30 runs against the loop in fresh worktrees
+  (results log).
+- `LayerBugTest` (both servers): a bug in the connection layer stops the server, and `close()`
+  then returns at once. `EventLoopDeathTest`: after the loop's thread died, a connection's
+  `stopAdmitting`, `awaitAdmissionStopped` and `close`, the layer's `stop` and the server's
+  `close` return at once.
+- `BackpressureTest.largeValuesReadNormallyAreNotCutOff` (both servers) samples direct memory while
+  four 64 MiB replies are written: it must grow by less than 16 MiB.
 - Step 3.2: the planted bugs for both servers, `EventLoopSpinTest`, `FairnessTest`, and
   `scripts/compat.sh` against both servers.

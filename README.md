@@ -7,17 +7,20 @@ client histories.
 
 ## Status
 
-Section 2, first server and the I/O model, in progress. The I/O model and the rules for ordering,
+Section 3, the event-loop server, in progress (Section 2 is merged). The I/O model and the rules for ordering,
 visibility and commit are decided ([ADR-002](docs/adr/002-io-model.md),
 [ADR-003](docs/adr/003-ordering-visibility-commit.md)). The `protocol` module has an incremental
 RESP2 parser and a canonical encoder ([ADR-008](docs/adr/008-resp2-parser.md)). The `engine`
 module executes commands on one executor thread, holds uncommitted writes in a pending overlay, and
-releases each reply only after what it depends on is committed. The `server` module is a
-virtual-thread RESP2 server for `PING`, `ECHO`, `GET`, `SET`, `DEL`, `EXISTS` and `QUIT`
-([compatibility](docs/compatibility.md)), with every bound of ADR-002. Its commit stage commits at
+releases each reply only after what it depends on is committed. The `server` module is a RESP2
+server for `PING`, `ECHO`, `GET`, `SET`, `DEL`, `EXISTS` and `QUIT`
+([compatibility](docs/compatibility.md)), with every bound of ADR-002, and two connection layers
+([ADR-001](docs/adr/001-server.md), proposed): virtual threads (the default) and a NIO event loop
+(`--server event-loop`). The whole server suite runs against both; which one is the default is
+decided in step 3.3 from measurements. Its commit stage commits at
 once and **persists nothing**: every write is lost when the server stops. It is tested with
 `redis-cli` and Jedis, and compared byte for byte with a real `redis-server` by `scripts/compat.sh`
-(below); every difference found is fixed or listed in compatibility.md. Planted bugs (27 so far)
+(below); every difference found is fixed or listed in compatibility.md. Planted bugs (28 so far)
 are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
 about performance or durability.
 
@@ -26,6 +29,7 @@ about performance or durability.
 ```
 ./gradlew :server:run                          # 127.0.0.1:6380
 ./gradlew :server:run --args='--port 7000'     # another port
+./gradlew :server:run --args='--server event-loop'   # the event-loop connection layer
 redis-cli -p 6380                              # in another terminal
 ```
 
