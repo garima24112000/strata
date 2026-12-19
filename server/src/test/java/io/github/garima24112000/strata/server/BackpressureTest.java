@@ -388,6 +388,22 @@ class BackpressureTest {
             int size = 64 << 20;
             c.sendRaw(RespClient.command("SET".getBytes(), "big".getBytes(), new byte[size]));
             assertEquals("+OK\r\n", c.readText());
+            // Direct memory while the replies are written: a heap buffer passed whole to
+            // SocketChannel.write would be copied into a temporary direct buffer as large as the
+            // value, on every call (ADR-001, section 2). Sampled, because such a buffer can be freed
+            // again before the end.
+            java.lang.management.BufferPoolMXBean direct = java.lang.management.ManagementFactory
+                    .getPlatformMXBeans(java.lang.management.BufferPoolMXBean.class).stream()
+                    .filter(b -> b.getName().equals("direct")).findFirst().orElseThrow();
+            long before = direct.getMemoryUsed();
+            java.util.concurrent.atomic.AtomicLong peak = new java.util.concurrent.atomic.AtomicLong(before);
+            java.util.concurrent.atomic.AtomicBoolean sampling = new java.util.concurrent.atomic.AtomicBoolean(true);
+            Thread sampler = Thread.ofPlatform().daemon().start(() -> {
+                while (sampling.get()) {
+                    peak.accumulateAndGet(direct.getMemoryUsed(), Math::max);
+                    Thread.onSpinWait();
+                }
+            });
             c.send(new String[] {"GET", "big"}, new String[] {"GET", "big"}, new String[] {"GET", "big"}, new String[] {"GET", "big"});
             byte[] header = ("$" + size + "\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
             long expected = 4L * (header.length + size + 2);
@@ -399,6 +415,10 @@ class BackpressureTest {
                 assertTrue(n > 0, "connection ended after " + got + " of " + expected + " bytes");
                 got += n;
             }
+            sampling.set(false);
+            sampler.join();
+            long grew = Math.max(peak.get(), direct.getMemoryUsed()) - before;
+            assertTrue(grew < 16L << 20, "direct memory grew by " + grew + " bytes while 64 MiB replies were written");
             c.send("PING");
             assertEquals("+PONG\r\n", c.readText());
             assertTrue(!t.log.contains("stall rule"));
