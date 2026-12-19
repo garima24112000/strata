@@ -67,3 +67,21 @@ tasks.register<JavaExec>("compat") {
         )
     }
 }
+
+// The same server suite against the event loop (ADR-001): every class that starts a server through
+// TestServer runs again with -Dstrata.test.server=event-loop. Classes tagged "layer-independent"
+// start no server (or test virtual threads only) and run once, in :server:test.
+val testEventLoop = tasks.register<Test>("testEventLoop") {
+    group = "verification"
+    description = "Runs the server suite against the event-loop connection layer."
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    systemProperty("strata.test.server", "event-loop")
+    useJUnitPlatform {
+        excludeTags("layer-independent")
+    }
+    shouldRunAfter(tasks.test)
+}
+tasks.check {
+    dependsOn(testEventLoop)
+}

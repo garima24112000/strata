@@ -13,9 +13,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /** Every bound of ADR-002, section 4, without sockets. Waiting readers run on virtual threads. */
+@Tag("layer-independent") // starts no server, or tests virtual threads only: runs once, in :server:test
 class CreditsTest {
     private static final Duration LONG = Duration.ofSeconds(60);
     private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();

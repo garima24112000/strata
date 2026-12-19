@@ -18,9 +18,12 @@ import java.util.List;
 import net.jqwik.api.ForAll;
 import net.jqwik.api.Property;
 import net.jqwik.api.constraints.Size;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /** CommandCodec and ReplyCodec without sockets. */
+@Tag("layer-independent")
+@net.jqwik.api.Tag("layer-independent") // jqwik reads its own tag; starts no server, or tests virtual threads only: runs once, in :server:test
 class CodecTest {
 
     private static Command decode(String... args) {

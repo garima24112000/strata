@@ -22,6 +22,13 @@ import java.util.function.Function;
  */
 final class TestServer implements AutoCloseable {
     static final Duration LIMIT = Duration.ofSeconds(10);
+    /**
+     * The connection layer every test server uses: {@code -Dstrata.test.server=event-loop} (the
+     * {@code :server:testEventLoop} task) or threads (the default, {@code :server:test}). So the
+     * same tests run against both servers (ADR-001).
+     */
+    static final ServerConfig.Layer LAYER = "event-loop".equals(System.getProperty("strata.test.server"))
+            ? ServerConfig.Layer.EVENT_LOOP : ServerConfig.Layer.THREADS;
 
     final StrataServer server;
     final ControllableCommitStage stage;
@@ -40,7 +47,10 @@ final class TestServer implements AutoCloseable {
 
     TestServer(ServerConfig config, ControllableCommitStage stage, ReplyObserver observer) throws IOException {
         this.stage = stage;
-        this.server = StrataServer.start(config.withPort(0), (CommitStage) stage, log, fatals::add, observer);
+        this.server = StrataServer.start(config.withPort(0).withConnectionLayer(LAYER), (CommitStage) stage, log, fatals::add,
+                observer);
+        assertEquals(LAYER == ServerConfig.Layer.EVENT_LOOP, server.layer() instanceof EventLoop,
+                "the test server runs the connection layer the test task asked for: " + LAYER);
     }
 
     RespClient client() throws IOException {
