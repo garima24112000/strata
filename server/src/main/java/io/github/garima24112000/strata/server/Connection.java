@@ -31,7 +31,7 @@ abstract class Connection {
         this.server = server;
         ServerConfig c = server.config;
         this.credits = new ConnectionCredits(c.maxUnansweredCommands(), c.maxUnansweredRequestBytes(), c.outputSoftLimit(),
-                c.stallTime());
+                c.stallTime(), this::wake);
         this.session = server.executor.openSession(this::wake);
     }
 

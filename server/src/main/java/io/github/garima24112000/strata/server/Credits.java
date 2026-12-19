@@ -2,6 +2,8 @@ package io.github.garima24112000.strata.server;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -16,6 +18,13 @@ import java.util.concurrent.locks.ReentrantLock;
  * queue, and if it was the head the next waiters are checked at once.
  *
  * <p>Waiting is for connection threads only. Returns never wait (the executor makes them).
+ *
+ * <p>The event loop never waits: it asks with {@link #requestInbox} or {@link #requestPendingWrite}
+ * and either gets the credit at once or joins the same queue with a callback in place of a
+ * condition (ADR-001, section 4). The check and the enqueue are one step under the lock. Callbacks
+ * of waiters whose turn has come are collected under the lock and run only after it is released,
+ * because a callback wakes the loop's selector, which can be a system call, and the executor (which
+ * returns most credit) must not make every other thread wait for it.
  */
 public final class Credits {
     private final ReentrantLock lock = new ReentrantLock();
@@ -27,6 +36,10 @@ public final class Credits {
     private int connections;
     private int registered;
     private boolean closed;
+    /** Callbacks of loop waiters whose turn came, to run after unlocking. Guarded by lock. */
+    private ArrayList<Runnable> callbacks = new ArrayList<>();
+    /** Points where tests run another thread's step; {@link Interleaving#NONE} in production. */
+    Interleaving interleaving = Interleaving.NONE;
 
     public Credits(int inboxSlots, long pendingWriteBytes, int maxConnections) {
         this.inbox = new Pool("inbox slots", inboxSlots);
@@ -147,6 +160,7 @@ public final class Credits {
         if (amount == 0) {
             return;
         }
+        List<Runnable> turns;
         lock.lock();
         try {
             if (amount < 0 || amount > pool.inUse) {
@@ -155,32 +169,192 @@ public final class Credits {
             pool.inUse -= amount;
             pool.grant();
             signalIfIdle();
+            turns = takeCallbacksLocked();
         } finally {
             lock.unlock();
         }
+        run(turns);
     }
 
     /** Wakes the waiter of a connection that just closed, so it gives up (ADR-002, section 6). */
     void wake(ConnectionCredits connection) {
+        List<Runnable> turns;
         lock.lock();
         try {
             inbox.wake(connection);
             pendingWrites.wake(connection);
+            turns = takeCallbacksLocked();
         } finally {
             lock.unlock();
         }
+        run(turns);
     }
 
     /** Shutdown: every waiter gives up, and nothing is admitted from now on. */
     public void close() {
+        List<Runnable> turns;
         lock.lock();
         try {
             closed = true;
             inbox.wakeAll();
             pendingWrites.wakeAll();
             idle.signalAll();
+            turns = takeCallbacksLocked();
         } finally {
             lock.unlock();
+        }
+        run(turns);
+    }
+
+    // ---- the event loop's path: never waits (ADR-001, section 4)
+
+    /** An inbox slot for the event loop; see {@link Request}. */
+    public Request requestInbox(ConnectionCredits connection, Runnable onTurn) {
+        return request(inbox, 1, connection, onTurn);
+    }
+
+    /** Pending-write credit for the event loop, first come, first served; see {@link Request}. */
+    public Request requestPendingWrite(long bytes, ConnectionCredits connection, Runnable onTurn) {
+        return request(pendingWrites, Math.min(bytes, pendingWrites.limit), connection, onTurn);
+    }
+
+    private Request request(Pool pool, long amount, ConnectionCredits connection, Runnable onTurn) {
+        interleaving.at("request:before");
+        Request r;
+        lock.lock();
+        try {
+            if (closed || connection.isClosed()) {
+                r = new Request(pool, amount, connection, null, false);
+            } else if (pool.queue.isEmpty() && pool.inUse + amount <= pool.limit) {
+                pool.inUse += amount;
+                r = new Request(pool, amount, connection, null, true);
+            } else {
+                Waiter w = new Waiter(amount, connection, onTurn);
+                pool.queue.addLast(w); // in the same step as the failed check
+                r = new Request(pool, amount, connection, w, false);
+            }
+        } finally {
+            lock.unlock();
+        }
+        interleaving.at("request:unlocked");
+        return r;
+    }
+
+    /** Whether the calling thread holds the credit lock (tests: callbacks must run after unlocking). */
+    boolean lockHeldByCurrentThread() {
+        return lock.isHeldByCurrentThread();
+    }
+
+    private List<Runnable> takeCallbacksLocked() {
+        if (callbacks.isEmpty()) {
+            return List.of();
+        }
+        List<Runnable> taken = callbacks;
+        callbacks = new ArrayList<>();
+        return taken;
+    }
+
+    private static void run(List<Runnable> turns) {
+        for (Runnable r : turns) {
+            r.run();
+        }
+    }
+
+    /**
+     * The event loop's ask for an inbox slot or pending-write credit. It holds the credit at once,
+     * or waits in the pool's queue; when its turn comes the callback given with it is called (after
+     * the lock is released), and the loop then calls {@link #poll}. Used by the loop thread only.
+     */
+    public final class Request {
+        /** What {@link #poll} found. */
+        public enum State {
+            /** The credit is held; from now on the caller's ticket owns it. */
+            GRANTED,
+            /** Still in the queue. */
+            WAITING,
+            /** The credits or the connection closed: nothing is held, the request is over. */
+            CLOSED,
+        }
+
+        private final Pool pool;
+        private final long amount;
+        private final ConnectionCredits connection;
+        private final Waiter waiter;
+        private final boolean grantedAtOnce;
+        private boolean done;
+
+        private Request(Pool pool, long amount, ConnectionCredits connection, Waiter waiter, boolean grantedAtOnce) {
+            this.pool = pool;
+            this.amount = amount;
+            this.connection = connection;
+            this.waiter = waiter;
+            this.grantedAtOnce = grantedAtOnce;
+        }
+
+        /** The amount asked for (and held once granted). */
+        public long amount() {
+            return amount;
+        }
+
+        /**
+         * GRANTED once (the credit is then the caller's), WAITING, or CLOSED (whatever was granted
+         * has been given back). After GRANTED or CLOSED the request is over.
+         */
+        public State poll() {
+            List<Runnable> turns;
+            State state;
+            lock.lock();
+            try {
+                if (done) {
+                    throw new IllegalStateException("the request is over");
+                }
+                if (closed || connection.isClosed()) {
+                    giveUpLocked();
+                    state = State.CLOSED;
+                } else if (grantedLocked()) {
+                    done = true;
+                    state = State.GRANTED;
+                } else {
+                    state = State.WAITING;
+                }
+                turns = takeCallbacksLocked();
+            } finally {
+                lock.unlock();
+            }
+            run(turns);
+            return state;
+        }
+
+        /** The loop gives up (its connection closed, or shutdown): nothing is held afterwards. */
+        public void cancel() {
+            List<Runnable> turns;
+            lock.lock();
+            try {
+                if (done) {
+                    return;
+                }
+                giveUpLocked();
+                turns = takeCallbacksLocked();
+            } finally {
+                lock.unlock();
+            }
+            run(turns);
+        }
+
+        private boolean grantedLocked() {
+            return grantedAtOnce || (waiter != null && waiter.granted);
+        }
+
+        /** Leaves the queue (if the head left, the next are checked at once), or gives a granted credit back. */
+        private void giveUpLocked() {
+            done = true;
+            if (grantedLocked()) {
+                pool.inUse -= amount;
+                pool.grant();
+                signalIfIdle();
+            } else if (waiter != null) {
+                pool.leave(waiter);
+            }
         }
     }
 
@@ -190,16 +364,28 @@ public final class Credits {
         }
     }
 
-    /** One waiting reader. Guarded by lock. */
+    /** One waiter: a reader on its condition, or the event loop with a callback. Guarded by lock. */
     private final class Waiter {
         final long amount;
         final ConnectionCredits connection;
-        final Condition turn = lock.newCondition();
+        final Condition turn;
+        final Runnable onTurn;
         boolean granted;
 
-        Waiter(long amount, ConnectionCredits connection) {
+        Waiter(long amount, ConnectionCredits connection, Runnable onTurn) {
             this.amount = amount;
             this.connection = connection;
+            this.onTurn = onTurn;
+            this.turn = onTurn == null ? lock.newCondition() : null;
+        }
+
+        /** Its turn came, or it must look again: a reader is signalled now, a callback runs after unlocking. */
+        void notifyLocked() {
+            if (onTurn == null) {
+                turn.signal();
+            } else {
+                callbacks.add(onTurn);
+            }
         }
     }
 
@@ -216,6 +402,7 @@ public final class Credits {
         }
 
         boolean acquire(long amount, ConnectionCredits connection) throws InterruptedException {
+            List<Runnable> turns = List.of();
             lock.lock();
             try {
                 if (closed || connection.isClosed()) {
@@ -225,7 +412,7 @@ public final class Credits {
                     inUse += amount;
                     return true;
                 }
-                Waiter w = new Waiter(amount, connection);
+                Waiter w = new Waiter(amount, connection, null);
                 queue.addLast(w);
                 try {
                     while (!w.granted && !closed && !connection.isClosed()) {
@@ -245,7 +432,9 @@ public final class Credits {
                 }
                 return w.granted;
             } finally {
+                turns = takeCallbacksLocked();
                 lock.unlock();
+                run(turns);
             }
         }
 
@@ -265,21 +454,21 @@ public final class Credits {
                 queue.removeFirst();
                 inUse += head.amount;
                 head.granted = true;
-                head.turn.signal();
+                head.notifyLocked();
             }
         }
 
         void wake(ConnectionCredits connection) {
             for (Waiter w : queue) {
                 if (w.connection == connection) {
-                    w.turn.signal();
+                    w.notifyLocked();
                 }
             }
         }
 
         void wakeAll() {
             for (Waiter w : queue) {
-                w.turn.signal();
+                w.notifyLocked();
             }
         }
     }

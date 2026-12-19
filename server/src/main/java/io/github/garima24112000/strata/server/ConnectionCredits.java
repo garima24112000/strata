@@ -13,6 +13,12 @@ import java.util.function.LongSupplier;
  *
  * <p>The reader waits here before it asks {@link Credits} for anything, and releases this lock
  * first: no thread holds both.
+ *
+ * <p>The event loop never waits here: {@link #tryAcquire} and {@link #checkEnd} look once, and when
+ * the answer is "wait" they record, under the same lock and in the same step, that the loop waits.
+ * Every change that could end the wait clears that record under the lock and, after unlocking,
+ * calls the listener, which signals the loop (ADR-001, section 4). Recording the wait after
+ * unlocking would let a change fall in between, see no waiter, and signal nobody.
  */
 public final class ConnectionCredits {
     /** Why {@link #acquire} returned. */
@@ -31,6 +37,10 @@ public final class ConnectionCredits {
     private final long outputLimit;
     private final long stallNanos;
     private final LongSupplier clock;
+    /** Signals the event loop; called after unlocking, never under the lock. May be null. */
+    private final Runnable listener;
+    /** Points where tests run another thread's step; {@link Interleaving#NONE} in production. */
+    Interleaving interleaving = Interleaving.NONE;
 
     // Guarded by lock.
     private long commands;
@@ -43,12 +53,25 @@ public final class ConnectionCredits {
     private volatile long writingSince = -1;
     /** While the reader waits on the output limit: when that wait began; otherwise -1. */
     private long stoppedByOutputSince = -1;
+    /** The event loop looked, was told to wait, and has not been signalled since. Guarded by lock. */
+    private boolean loopWaiting;
 
     public ConnectionCredits(int maxCommands, long maxRequestBytes, long outputLimit, Duration stallTime) {
-        this(maxCommands, maxRequestBytes, outputLimit, stallTime, System::nanoTime);
+        this(maxCommands, maxRequestBytes, outputLimit, stallTime, System::nanoTime, null);
+    }
+
+    /** With a listener that signals the event loop when a wait it recorded may be over. */
+    public ConnectionCredits(int maxCommands, long maxRequestBytes, long outputLimit, Duration stallTime, Runnable listener) {
+        this(maxCommands, maxRequestBytes, outputLimit, stallTime, System::nanoTime, listener);
     }
 
     ConnectionCredits(int maxCommands, long maxRequestBytes, long outputLimit, Duration stallTime, LongSupplier clock) {
+        this(maxCommands, maxRequestBytes, outputLimit, stallTime, clock, null);
+    }
+
+    ConnectionCredits(int maxCommands, long maxRequestBytes, long outputLimit, Duration stallTime, LongSupplier clock,
+            Runnable listener) {
+        this.listener = listener;
         this.maxCommands = maxCommands;
         this.maxRequestBytes = maxRequestBytes;
         this.outputLimit = outputLimit;
@@ -99,6 +122,55 @@ public final class ConnectionCredits {
      */
     public Admission awaitEnd() throws InterruptedException {
         return await(0, false);
+    }
+
+    /**
+     * The event loop's admission: one look, never waiting. Returns {@link #LOOK_ADMITTED},
+     * {@link #LOOK_CLOSED}, {@link #LOOK_STALLED}, or a wait: {@link #WAIT_UNTIMED} or the
+     * nanoseconds left until the stall rule fires. A wait is recorded under the lock, so the next
+     * change calls the listener.
+     */
+    public long tryAcquire(long bytes) {
+        return look(bytes, true);
+    }
+
+    /**
+     * The event loop, after the client ended its input: as {@link #awaitEnd}, one look. Returns
+     * {@link #LOOK_CLOSED}, {@link #LOOK_STALLED} or a wait, recorded as for {@link #tryAcquire}.
+     */
+    public long checkEnd() {
+        return look(0, false);
+    }
+
+    private long look(long bytes, boolean admit) {
+        interleaving.at("look:before");
+        long look;
+        lock.lock();
+        try {
+            look = lookLocked(bytes, admit);
+            if (look >= 0) {
+                loopWaiting = true; // in the same step as the failed check (ADR-001, section 4)
+            }
+        } finally {
+            lock.unlock();
+        }
+        interleaving.at("look:unlocked");
+        return look;
+    }
+
+    /** Takes the event loop's recorded wait, if any: true if the listener must be called after unlocking. */
+    private boolean takeLoopWaiterLocked() {
+        if (!loopWaiting) {
+            return false;
+        }
+        loopWaiting = false;
+        return listener != null;
+    }
+
+    private void signalLoop(boolean signal) {
+        if (signal) {
+            listener.run();
+        }
     }
 
     private Admission await(long bytes, boolean admit) throws InterruptedException {
@@ -195,6 +267,7 @@ public final class ConnectionCredits {
         if (count == 0 && bytes == 0) {
             return;
         }
+        boolean signal;
         lock.lock();
         try {
             if (count < 0 || bytes < 0 || count > commands || bytes > requestBytes) {
@@ -204,23 +277,28 @@ public final class ConnectionCredits {
             commands -= count;
             requestBytes -= bytes;
             changed.signalAll();
+            signal = takeLoopWaiterLocked();
         } finally {
             lock.unlock();
         }
+        signalLoop(signal);
     }
 
     /** A reply's slot was filled: its output bytes count from now. */
     public void addOutput(long bytes) {
+        boolean signal = false;
         lock.lock();
         try {
             boolean crossed = output < outputLimit && output + bytes >= outputLimit;
             output += bytes;
             if (crossed) {
                 changed.signalAll(); // a waiting reader starts applying the stall rule
+                signal = takeLoopWaiterLocked();
             }
         } finally {
             lock.unlock();
         }
+        signalLoop(signal);
     }
 
     /** A reply's bytes were written (or discarded): its output bytes come back. */
@@ -228,6 +306,7 @@ public final class ConnectionCredits {
         if (bytes == 0) {
             return;
         }
+        boolean signal;
         lock.lock();
         try {
             if (bytes < 0 || bytes > output) {
@@ -235,20 +314,25 @@ public final class ConnectionCredits {
             }
             output -= bytes;
             changed.signalAll();
+            signal = takeLoopWaiterLocked();
         } finally {
             lock.unlock();
         }
+        signalLoop(signal);
     }
 
     /** The writer starts a socket write of released reply bytes: the stall timer may run. */
     public void writeStarted() {
+        boolean signal;
         lock.lock();
         try {
             writingSince = clock.getAsLong();
             changed.signalAll();
+            signal = takeLoopWaiterLocked();
         } finally {
             lock.unlock();
         }
+        signalLoop(signal);
     }
 
     /** The write finished (or failed): nothing released waits on the socket. */
@@ -263,12 +347,15 @@ public final class ConnectionCredits {
 
     /** The connection closed: a waiting reader gives up. */
     public void close() {
+        boolean signal;
         lock.lock();
         try {
             closed = true;
             changed.signalAll();
+            signal = takeLoopWaiterLocked();
         } finally {
             lock.unlock();
         }
+        signalLoop(signal);
     }
 }
