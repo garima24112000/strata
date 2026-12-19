@@ -12,3 +12,13 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.launcher)
     testRuntimeOnly(libs.junit.platform.reporting)
 }
+
+// The executor's cost per command (step 4.1). Not a test and not in ci.sh; numbers go to the
+// results log.
+tasks.register<JavaExec>("executorCostBench") {
+    description = "Times the executor per command with a full inbox (no network)."
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass = "io.github.garima24112000.strata.engine.ExecutorCostBench"
+    maxHeapSize = "4g"
+    jvmArgs("-Xms4g", "-XX:+UseG1GC")
+}
