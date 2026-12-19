@@ -362,6 +362,59 @@ executor has stopped, the ticket is abandoned.
 `--server event-loop`. Nothing else reads it. The default is decided in step 3.3 from the
 measurements, and recorded here.
 
+#### How the default is decided (written and committed before the first measurement)
+
+**What is measured** (`scripts/bench-servers.sh`): `redis-benchmark` against each server, in a fresh
+server process per server per round, at least 5 rounds, the servers alternated within each round.
+Cases: `SET` and `GET` with 50, 500 and 5,000 clients; `SET` and `GET` pipelined (`-P 16`, 50
+clients). Per case: throughput, p50, p99 and max, as the median and range over the rounds. Memory
+per server: RSS, heap used after a full GC, and thread stacks (native memory tracking), at start,
+with 5,000 idle connections, and after the load. The real `redis-server` is measured the same way
+as a reference, not as a target; it takes no part in the rule.
+
+**What counts as a real difference.** For one case and one metric, the two servers differ only if
+both hold: their ranges over the rounds do not overlap, and their medians differ by at least
+10% for throughput, 25% for p99 (latencies are near the client's resolution and the tail is noisy),
+or 20% for memory. Anything else is "no difference shown". A round with errors (a failed
+connection, an error reply, fewer requests completed than asked) is reported and left out of the
+medians, never averaged in; a case with fewer than 4 clean rounds for either server is "not
+measured". If both servers and `redis-server` are within 10% of each other in a case, the client
+(one `redis-benchmark` thread, on the same machine) is the limit there, and the case counts as no
+difference.
+
+**The rule.**
+
+1. `threads` stays the default unless the event loop wins, because it is the simpler server
+   (straight-line code against a state machine per connection, section 2).
+2. The event loop wins on **many connections** if, in the four cases with 500 and 5,000 clients
+   (`SET` and `GET`), it has a real advantage in throughput or p99 in at least two, and a real
+   disadvantage in none.
+3. The event loop wins on **memory** if, with 5,000 idle connections, its heap after a full GC plus
+   thread stacks is smaller by a real difference and by at least half. A smaller gap does not
+   count: the virtual-thread server's per-connection buffers (80 KiB, allocated at connect) could
+   be made lazy without changing its model, which would close a smaller gap.
+4. Even if it wins under 2 or 3, the event loop does not become the default if it has a real
+   disadvantage in throughput or p99 in any other case (50 clients, or pipelined). Then `threads`
+   stays, and the trade is written down here.
+5. A tie on the numbers keeps `threads`.
+
+**What else is weighed, and how.** These do not override the numbers. They are written next to
+the decision, and the strongest argument against it is stated:
+
+- Code complexity: the lines and states of each connection layer (`ThreadConnection` against
+  `LoopConnection`, `EventLoop`, `LoopWakeups` and the non-blocking credit paths).
+- Pinning: virtual threads in Java 21 pin their carrier in `synchronized` blocks and native frames.
+  Strata uses no `synchronized` and `NoPinningTest` checks the connection threads, but a future
+  library or JDK path could pin; the event loop has no such risk.
+- Slow clients: both servers pass `FairnessTest`; the loop's turns are bounded by budgets that are
+  tested, the virtual-thread server relies on the scheduler. The stall rule sees progress per byte
+  in the loop, per 64 KiB piece in the threads server (section 2).
+
+**Known limits of the method.** `redis-benchmark` sends a client's next request only after the reply,
+so it understates waiting time (coordinated omission): its p99 is the p99 of requests it managed to
+send, not of a fixed arrival rate. Client and server share the machine's 8 cores. Strata saves
+nothing to disk yet; `redis-server` runs with persistence off for the same reason.
+
 ## Consequences
 
 - Easier: one connection layer can be compared with the other on exactly the same engine, codec,
