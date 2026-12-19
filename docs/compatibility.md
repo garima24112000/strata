@@ -121,6 +121,11 @@ Every difference it finds is listed, with its reason, in
 the tables above; the script fails on a difference that is not listed and on a listed case that no
 longer differs. The last run's counts are in the [results log](../results/results-log.md).
 
+It runs against both connection layers (`--server threads` and `--server event-loop`, ADR-001), one
+after the other. Each run must pass on its own, and Strata's outcome of every case (its reply bytes
+and how the connection ended) must be identical on the two layers, so everything in this document
+holds for both.
+
 Fixed after the first run (step 2.4): the unknown-command error now omits
 `, with args beginning with:` when there are no arguments, and lists arguments while the list is
 under 128 characters instead of at most 8, as Redis does (`CommandsTest.unknownCommandErrorListsArgumentsLikeRedis`).

@@ -46,7 +46,7 @@ tasks.register<JavaExec>("manualServer") {
 
 // scripts/compat.sh: the same raw bytes to a real redis-server and to the production server, replies
 // compared byte for byte. Needs redis-server, so it is not part of the build or ci.sh. Run:
-//   scripts/compat.sh
+//   scripts/compat.sh   (both connection layers; -PcompatServer=threads|event-loop runs one)
 tasks.register<JavaExec>("compat") {
     group = "verification"
     description = "Compare replies with a real redis-server (needs -PredisServer=PATH; see scripts/compat.sh)."
@@ -56,7 +56,8 @@ tasks.register<JavaExec>("compat") {
     val mainClasses = sourceSets["main"].output.classesDirs
     val redisServer = providers.gradleProperty("redisServer")
     val known = rootProject.file("scripts/compat/known-differences.tsv")
-    val out = layout.buildDirectory.dir("compat")
+    val server = providers.gradleProperty("compatServer").orElse("threads")
+    val out = layout.buildDirectory.dir(server.map { "compat/$it" })
     inputs.files(production)
     argumentProviders += CommandLineArgumentProvider {
         listOf(
@@ -64,6 +65,7 @@ tasks.register<JavaExec>("compat") {
             "--strata-classpath", (production.get().files + mainClasses.files).joinToString(File.pathSeparator) { it.absolutePath },
             "--known", known.absolutePath,
             "--out", out.get().asFile.absolutePath,
+            "--server", server.get(),
         )
     }
 }

@@ -26,7 +26,10 @@ import java.util.concurrent.TimeUnit;
  * (each one documented in docs/compatibility.md); an unlisted difference, or a listed one that no
  * longer differs, fails the run.
  *
- * <p>Arguments: {@code --redis-server PATH --strata-classpath CP --known FILE --out DIR}.
+ * <p>Arguments: {@code --redis-server PATH --strata-classpath CP --known FILE --out DIR
+ * [--server threads|event-loop]}. Strata's outcome of every case (its full reply bytes, escaped, and
+ * how the connection ended) is also written to {@code DIR/strata-outcomes.txt}, so that
+ * scripts/compat.sh can check that both connection layers answered every case the same.
  */
 public final class CompatCompare {
     /** Replies are read until the connection ends or no byte arrives for this long. */
@@ -349,6 +352,12 @@ public final class CompatCompare {
             opts.put(args[i], args[i + 1]);
         }
         String redisServer = opts.get("--redis-server");
+        String server = opts.getOrDefault("--server", "threads");
+        ServerConfig.Layer layer = switch (server) {
+            case "threads" -> ServerConfig.Layer.THREADS;
+            case "event-loop" -> ServerConfig.Layer.EVENT_LOOP;
+            default -> throw new IllegalArgumentException("--server threads or event-loop: " + server);
+        };
         String classpath = opts.get("--strata-classpath");
         Path knownFile = Path.of(opts.get("--known"));
         Path outDir = Path.of(opts.get("--out"));
@@ -370,14 +379,16 @@ public final class CompatCompare {
                     .redirectErrorStream(true).redirectOutput(outDir.resolve("redis-server.log").toFile()).start();
             String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
             strata = new ProcessBuilder(java, "-cp", classpath, "io.github.garima24112000.strata.server.Main", "--port",
-                    String.valueOf(strataPort))
+                    String.valueOf(strataPort), "--server", server)
                     .redirectErrorStream(true).redirectOutput(outDir.resolve("strata.log").toFile()).start();
             InetSocketAddress redisAddress = new InetSocketAddress("127.0.0.1", redisPort);
             InetSocketAddress strataAddress = new InetSocketAddress("127.0.0.1", strataPort);
             awaitListening(redisAddress, redis, "redis-server");
             awaitListening(strataAddress, strata, "Strata");
             List<Result> results = new ArrayList<>(runCases(redisAddress, strataAddress));
-            results.add(maxClients(redisServer, outDir));
+            results.add(maxClients(redisServer, outDir, layer));
+            writeOutcomes(results, outDir.resolve("strata-outcomes.txt"));
+            System.out.println("compat: Strata's connection layer: " + server);
             status = compare(results, known);
         } finally {
             stop(strata);
@@ -406,7 +417,7 @@ public final class CompatCompare {
      * The reply to a connection beyond the limit: a second redis-server with {@code --maxclients 1}
      * against a Strata server (in this process) with a limit of 1 connection.
      */
-    static Result maxClients(String redisServer, Path outDir) throws Exception {
+    static Result maxClients(String redisServer, Path outDir, ServerConfig.Layer layer) throws Exception {
         int port = freePort();
         Process redis = new ProcessBuilder(redisServer, "--port", String.valueOf(port), "--bind", "127.0.0.1", "--save", "",
                 "--appendonly", "no", "--maxclients", "1")
@@ -416,7 +427,7 @@ public final class CompatCompare {
             awaitListening(address, redis, "redis-server --maxclients 1");
             Outcome r = beyondTheLimit(address);
             try (TestServer t = new TestServer(ServerConfig.defaults().withMaxConnections(1),
-                    io.github.garima24112000.strata.engine.ControllableCommitStage.running())) {
+                    io.github.garima24112000.strata.engine.ControllableCommitStage.running(), ReplyObserver.NONE, layer)) {
                 return new Result("errors", "max-clients-reached", r, beyondTheLimit(t.server.address()));
             }
         } finally {
@@ -437,6 +448,16 @@ public final class CompatCompare {
             // on either server, depending on timing.
             return run(address, new Case("max-clients-reached", "errors", List.of()));
         }
+    }
+
+    /** One line per case: its name, Strata's full reply bytes (escaped, never cut) and how it ended. */
+    private static void writeOutcomes(List<Result> results, Path file) throws IOException {
+        StringBuilder b = new StringBuilder();
+        for (Result r : results) {
+            b.append(r.name()).append('\t').append(java.util.HexFormat.of().formatHex(r.strata().replies())).append('\t')
+                    .append(r.strata().end()).append('\n');
+        }
+        Files.writeString(file, b.toString());
     }
 
     private static int compare(List<Result> results, Map<String, String> known) {
