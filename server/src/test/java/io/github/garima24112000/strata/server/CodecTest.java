@@ -46,6 +46,65 @@ class CodecTest {
     }
 
     @Test
+    void countersAndMgetDecode() {
+        assertEquals(new Command.Incr(io.github.garima24112000.strata.engine.Key.of("k".getBytes()), 1), decode("incr", "k"));
+        assertEquals(new Command.Incr(io.github.garima24112000.strata.engine.Key.of("k".getBytes()), -1), decode("DECR", "k"));
+        assertEquals(new Command.Incr(io.github.garima24112000.strata.engine.Key.of("k".getBytes()), Long.MIN_VALUE),
+                decode("INCRBY", "k", "-9223372036854775808"));
+        assertTrue(decode("INCR", "k").writeClass());
+        assertTrue(!decode("MGET", "a", "b", "a").writeClass());
+        assertEquals(3, ((Command.Mget) decode("MGET", "a", "b", "a")).keys().size());
+        assertEquals(new Command.Reject("ERR value is not an integer or out of range", false), decode("INCRBY", "k", "+1"));
+        assertEquals(new Command.Reject("ERR unknown command 'DECRBY', with args beginning with: 'k' '1' ", false),
+                decode("DECRBY", "k", "1"));
+    }
+
+    /** ADR-009, section 6: a counter's write credit covers its widest result and a kept expiry. */
+    @Test
+    void aCountersWriteCreditCoversWhatItCanStage() {
+        Command incr = decode("INCR", "k");
+        assertEquals(1 + 20 + 8, CommandCodec.writeCredit(incr, 7));
+        assertEquals(100, CommandCodec.writeCredit(incr, 100));
+    }
+
+    /**
+     * ADR-009, section 7a: an array reply written through the cursor, into buffers of any size and
+     * with any large-value threshold (the large values written apart, as the threads writer does),
+     * is byte for byte the protocol encoder's encoding, and its length is encodedLength.
+     */
+    @Property(tries = 2_000)
+    void anArrayStreamedInPiecesIsTheProtocolEncoding(
+            @ForAll @Size(max = 30) List<@net.jqwik.api.constraints.WithNull(0.2) @Size(max = 300) byte[]> elements,
+            @ForAll @net.jqwik.api.constraints.IntRange(min = 1, max = 700) int bufferSize,
+            @ForAll @net.jqwik.api.constraints.IntRange(min = 0, max = 400) int largeBody) {
+        Result.Array array = new Result.Array(elements.toArray(byte[][]::new));
+        byte[] want = RespEncoder.encode(ReplyCodec.toResp(array));
+        assertEquals(want.length, ReplyCodec.encodedLength(array));
+        assertEquals(want.length, ReplyCodec.payloadLength(array), "an array counts its encoded length");
+        java.io.ByteArrayOutputStream got = new java.io.ByteArrayOutputStream();
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(bufferSize);
+        ReplyCodec.Cursor cursor = new ReplyCodec.Cursor(array);
+        int rounds = 0;
+        while (true) {
+            boolean done = cursor.copyInto(buffer, largeBody);
+            got.write(buffer.array(), 0, buffer.position());
+            buffer.clear();
+            if (done) {
+                break;
+            }
+            byte[] body = cursor.largeBodyNext(largeBody);
+            if (body != null) {
+                assertTrue(body.length > largeBody);
+                got.writeBytes(body);
+            }
+            assertTrue(++rounds < 1_000_000, "the cursor makes progress");
+        }
+        assertTrue(cursor.done());
+        assertArrayEquals(want, got.toByteArray());
+        assertArrayEquals(want, ReplyCodec.encode(array));
+    }
+
+    @Test
     void replyEncodingMatchesTheProtocolEncoder() {
         List<Result> results = List.of(Result.OK, Result.PONG, Result.NIL, new Result.Int(-42), new Result.Err("ERR x"),
                 new Result.Bulk("a\r\nb".getBytes(StandardCharsets.ISO_8859_1)), new Result.Bulk(new byte[20_000]));

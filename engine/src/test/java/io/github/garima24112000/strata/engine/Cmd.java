@@ -70,6 +70,39 @@ final class Cmd {
         return new Command.Exists(Arrays.stream(keys).map(Cmd::key).toList());
     }
 
+    static Command incr(String key) {
+        return new Command.Incr(key(key), 1);
+    }
+
+    static Command decr(String key) {
+        return new Command.Incr(key(key), -1);
+    }
+
+    static Command incrby(String key, long by) {
+        return new Command.Incr(key(key), by);
+    }
+
+    static Command mget(String... keys) {
+        return new Command.Mget(Arrays.stream(keys).map(Cmd::key).toList());
+    }
+
+    /** An array reply; a null string is a nil element. */
+    static Result array(String... values) {
+        byte[][] elements = new byte[values.length][];
+        for (int i = 0; i < values.length; i++) {
+            elements[i] = values[i] == null ? null : bytes(values[i]);
+        }
+        return new Result.Array(elements);
+    }
+
+    static Result notAnInteger() {
+        return new Result.Err("ERR value is not an integer or out of range");
+    }
+
+    static Result overflow() {
+        return new Result.Err("ERR increment or decrement would overflow");
+    }
+
     static Command ping() {
         return new Command.Ping(null);
     }

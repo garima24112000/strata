@@ -82,6 +82,24 @@ public final class CommandCodec {
         if (is(name, "EXISTS")) {
             return n >= 1 ? new Command.Exists(keys(args)) : arity("exists");
         }
+        if (is(name, "INCR")) {
+            return n == 1 ? new Command.Incr(Key.of(args.get(1)), 1) : arity("incr");
+        }
+        if (is(name, "DECR")) {
+            return n == 1 ? new Command.Incr(Key.of(args.get(1)), -1) : arity("decr");
+        }
+        if (is(name, "INCRBY")) {
+            if (n != 2) {
+                return arity("incrby");
+            }
+            // The increment is checked before the stored value, as in Redis (ADR-009, section 6).
+            return StrictInteger.isValid(args.get(2))
+                    ? new Command.Incr(Key.of(args.get(1)), StrictInteger.parse(args.get(2)))
+                    : new Command.Reject(NOT_AN_INTEGER, false);
+        }
+        if (is(name, "MGET")) {
+            return n >= 1 ? new Command.Mget(keys(args)) : arity("mget");
+        }
         if (is(name, "QUIT")) {
             return new Command.Quit(); // Redis ignores QUIT's arguments
         }

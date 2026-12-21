@@ -73,8 +73,11 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
     // Writing; loop thread only. Positions count bytes in this connection's reply stream.
     /** Bytes the socket did not take last time; written first. */
     private byte[] carry;
-    /** A long reply being copied a slice at a time. */
-    private Large large;
+    /**
+     * A long reply being copied into the staging buffer a slice at a time; an array element by
+     * element (ADR-009, section 7a), so no buffer is sized by the reply.
+     */
+    private ReplyCodec.Cursor large;
     /** A reply taken from the outbound queue that did not fit in the staging buffer. */
     private Reply held;
     /** Replies whose bytes are not all written yet, with the stream position of their last byte. */
@@ -107,38 +110,6 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
         }
     }
 
-    /** A long reply as up to three arrays, copied into the staging buffer a slice at a time. */
-    private static final class Large {
-        final byte[][] parts;
-        int part;
-        int offset;
-
-        Large(byte[]... parts) {
-            this.parts = parts;
-        }
-
-        static Large of(Result result) {
-            if (result instanceof Result.Bulk b) {
-                return new Large(ReplyCodec.bulkHeader(b.value().length), b.value(), new byte[] {'\r', '\n'});
-            }
-            return new Large(ReplyCodec.encode(result));
-        }
-
-        /** Copies as much as fits; true when the whole reply has been copied. */
-        boolean copyInto(ByteBuffer out) {
-            while (part < parts.length && out.hasRemaining()) {
-                byte[] p = parts[part];
-                int n = Math.min(out.remaining(), p.length - offset);
-                out.put(p, offset, n);
-                offset += n;
-                if (offset == p.length) {
-                    part++;
-                    offset = 0;
-                }
-            }
-            return part == parts.length;
-        }
-    }
 
     LoopConnection(long id, SocketChannel channel, StrataServer server, EventLoop loop) {
         super(id, channel, server);
@@ -492,7 +463,7 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
             Result result = reply.result();
             long length = ReplyCodec.encodedLength(result);
             if (length > EventLoop.LARGE_REPLY) {
-                large = Large.of(result);
+                large = new ReplyCodec.Cursor(result);
             } else if (length > out.remaining()) {
                 held = reply; // next turn
                 break;

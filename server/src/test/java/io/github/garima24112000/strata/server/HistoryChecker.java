@@ -4,6 +4,8 @@ import io.github.garima24112000.strata.engine.Command;
 import io.github.garima24112000.strata.engine.Expiry;
 import io.github.garima24112000.strata.engine.Key;
 import io.github.garima24112000.strata.engine.Result;
+import io.github.garima24112000.strata.engine.StrictInteger;
+import io.github.garima24112000.strata.protocol.ArrayValue;
 import io.github.garima24112000.strata.protocol.BulkString;
 import io.github.garima24112000.strata.protocol.ErrorValue;
 import io.github.garima24112000.strata.protocol.IntegerValue;
@@ -41,11 +43,14 @@ import java.util.TreeMap;
  *       before it at its time; a write at or after F gets {@code -UNCERTAIN}; a write-class command
  *       without a seq got {@code -READONLY} (only after a failure), or the model says it changes
  *       nothing at its (p, t) ({@code NX}/{@code XX} not met, absent key, nothing to persist, an
- *       expiry out of range);
+ *       expiry out of range, a counter whose value is not an integer or whose result overflows);
+ *       conversely a write with a seq must change something;
+ *   <li>a counter's result is computed from the value at its own position and time, and its new
+ *       value keeps that value's expiry;
  *   <li>a read at (p, t) returns the state at (p, t); if a key it consulted was last written at or
  *       after F (whether or not that write has expired by t), it may only be {@code -UNCERTAIN} or
  *       the state at (F - 1, t) (a read served in read-only mode): never a value, or an absence,
- *       produced by a write at or after F.
+ *       produced by a write at or after F. An {@code MGET} is one read of all its keys at one (p, t).
  * </ul>
  */
 final class HistoryChecker {
@@ -204,6 +209,24 @@ final class HistoryChecker {
                     });
                 }
             }
+            case Command.Incr c -> {
+                if (op.seq() != 0) {
+                    allowed.addAll(write(op, incr(states.get((int) op.seq() - 1), c, op.time())));
+                } else {
+                    noSeq(op, allowed, List.of(c.key()), (state, t) -> {
+                        Result r = incr(state, c, t);
+                        return r instanceof Result.Err ? r : null; // without a seq it must have failed
+                    });
+                }
+            }
+            case Command.Mget m -> allowed.addAll(read(op, m.keys(), (state, t) -> {
+                byte[][] values = new byte[m.keys().size()][];
+                for (int i = 0; i < values.length; i++) {
+                    Entry e = live(state, m.keys().get(i), t);
+                    values[i] = e == null ? null : e.value();
+                }
+                return new Result.Array(values);
+            }));
             case Command.Get g -> allowed.addAll(read(op, List.of(g.key()), (state, t) -> {
                 Entry e = live(state, g.key(), t);
                 return e == null ? Result.NIL : new Result.Bulk(e.value());
@@ -324,6 +347,26 @@ final class HistoryChecker {
         return e != null && Expiry.live(e.at(), t) ? e : null;
     }
 
+    static final String NOT_AN_INTEGER = "ERR value is not an integer or out of range";
+    static final String OVERFLOW = "ERR increment or decrement would overflow";
+
+    /** A counter's reply on {@code state} at {@code t}: the new value, or the error (ADR-009, section 6). */
+    private static Result incr(Map<Key, Entry> state, Command.Incr c, long t) {
+        Entry e = live(state, c.key(), t);
+        long current = 0;
+        if (e != null) {
+            if (!StrictInteger.isValid(e.value())) {
+                return new Result.Err(NOT_AN_INTEGER);
+            }
+            current = StrictInteger.parse(e.value());
+        }
+        try {
+            return new Result.Int(Math.addExact(current, c.by()));
+        } catch (ArithmeticException overflow) {
+            return new Result.Err(OVERFLOW);
+        }
+    }
+
     private static boolean inRange(long amount, Command.TimeUnit unit, long now) {
         long ms = amount;
         if (unit == Command.TimeUnit.SECONDS) {
@@ -364,6 +407,7 @@ final class HistoryChecker {
                 yield e == null || e.at() == Expiry.NONE ? "nothing to persist" : null;
             }
             case Command.Del d -> d.keys().stream().anyMatch(k -> live(state, k, t) != null) ? null : "no key is present";
+            case Command.Incr c -> incr(state, c, t) instanceof Result.Err err ? "the counter fails: " + err.text() : null;
             default -> null;
         };
     }
@@ -374,6 +418,7 @@ final class HistoryChecker {
             case Command.Set s -> List.of(s.key());
             case Command.Expire x -> List.of(x.key());
             case Command.Persist p -> List.of(p.key());
+            case Command.Incr c -> List.of(c.key());
             case Command.Del d -> d.keys().stream().distinct().filter(k -> live(state, k, w.time()) != null).toList();
             default -> throw new IllegalArgumentException("not a write: " + w.command());
         };
@@ -400,6 +445,12 @@ final class HistoryChecker {
                     state.put(p.key(), new Entry(e.value(), Expiry.NONE));
                 }
             }
+            case Command.Incr c -> {
+                Entry e = live(state, c.key(), w.time());
+                long value = ((Result.Int) incr(state, c, w.time())).value();
+                state.put(c.key(), new Entry(Long.toString(value).getBytes(StandardCharsets.US_ASCII),
+                        e == null ? Expiry.NONE : e.at())); // the expiry is kept
+            }
             default -> throw new IllegalArgumentException("not a write: " + w.command());
         }
     }
@@ -412,6 +463,18 @@ final class HistoryChecker {
             case BulkString b -> new Result.Bulk(b.toByteArray());
             case NullBulkString n -> Result.NIL;
             case IntegerValue i -> new Result.Int(i.value());
+            case ArrayValue a -> {
+                byte[][] values = new byte[a.size()][];
+                for (int i = 0; i < values.length; i++) {
+                    RespValue element = a.elements().get(i);
+                    values[i] = switch (element) {
+                        case BulkString b -> b.toByteArray();
+                        case NullBulkString n -> null;
+                        default -> throw new IllegalArgumentException("unexpected array element " + element);
+                    };
+                }
+                yield new Result.Array(values);
+            }
             default -> throw new IllegalArgumentException("unexpected reply " + v);
         };
     }
@@ -427,6 +490,8 @@ final class HistoryChecker {
             case Command.Expire x -> (x.unit() == Command.TimeUnit.SECONDS ? "EXPIRE " : "PEXPIRE ") + x.key() + " " + x.amount();
             case Command.Persist p -> "PERSIST " + p.key();
             case Command.Ttl t -> (t.unit() == Command.TimeUnit.SECONDS ? "TTL " : "PTTL ") + t.key();
+            case Command.Incr i -> "INCRBY " + i.key() + " " + i.by();
+            case Command.Mget m -> "MGET " + m.keys();
             case Command.Ping p -> "PING";
             case Command.Echo e -> "ECHO";
             case Command.Quit q -> "QUIT";

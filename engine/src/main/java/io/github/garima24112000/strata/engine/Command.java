@@ -131,6 +131,44 @@ public sealed interface Command {
         }
     }
 
+    /**
+     * {@code INCR key} (by 1), {@code DECR key} (by -1) or {@code INCRBY key increment} (ADR-009,
+     * section 6). The stored value must be a strict integer; the result may not overflow; an absent
+     * key counts as 0; an existing expiry is kept.
+     */
+    record Incr(Key key, long by) implements Command {
+        /** The most digits a 64-bit integer takes, with its sign: {@code -9223372036854775808}. */
+        public static final int MOST_DIGITS = 20;
+
+        public Incr {
+            Objects.requireNonNull(key, "key");
+        }
+
+        @Override
+        public boolean writeClass() {
+            return true;
+        }
+
+        /** Key, the longest result and an expiry kept from the old value (ADR-009, section 6). */
+        @Override
+        public long mostStagedBytes() {
+            return key.length() + (long) MOST_DIGITS + Long.BYTES;
+        }
+    }
+
+    /**
+     * {@code MGET key [key ...]}: each key's value or nil, at one time; a key named twice appears
+     * twice (ADR-009, section 7).
+     */
+    record Mget(List<Key> keys) implements Command {
+        public Mget {
+            keys = List.copyOf(keys);
+            if (keys.isEmpty()) {
+                throw new IllegalArgumentException("MGET needs at least one key");
+            }
+        }
+    }
+
     /** {@code TTL key} (seconds) or {@code PTTL key} (milliseconds). */
     record Ttl(Key key, TimeUnit unit) implements Command {
         public Ttl {

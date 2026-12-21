@@ -201,6 +201,9 @@ class OrderingProperties {
             case Result.Nil n -> "$nil";
             case Result.Int i -> ":" + i.value();
             case Result.Err e -> "-" + e.text();
+            case Result.Array a -> java.util.Arrays.stream(a.values())
+                    .map(v -> v == null ? "$nil" : "$" + new String(v, StandardCharsets.UTF_8))
+                    .collect(java.util.stream.Collectors.joining(",", "*[", "]"));
         };
         return new OrderingModel.Out(text, r.seq(), r.position());
     }

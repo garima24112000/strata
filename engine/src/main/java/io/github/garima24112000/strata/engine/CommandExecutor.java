@@ -67,6 +67,8 @@ public final class CommandExecutor implements AutoCloseable {
     static final String UNCERTAIN_DEPENDENT = "UNCERTAIN persistence failed at seq %d; this reply depended on a write at or after it";
     static final String READ_ONLY = "READONLY persistence failed at seq %d; no writes are accepted until restart";
     static final String INVALID_EXPIRE = "ERR invalid expire time in '%s' command";
+    static final String NOT_AN_INTEGER = "ERR value is not an integer or out of range";
+    static final String OVERFLOW = "ERR increment or decrement would overflow";
     /** A clock reading this far below the floor is logged as a backwards jump (ADR-009, section 1). */
     static final long JUMP_MILLIS = 1000;
 
@@ -727,6 +729,7 @@ public final class CommandExecutor implements AutoCloseable {
                 yield read(l.value() == null ? Result.NIL : new Result.Bulk(l.value()), l.dependency());
             }
             case Command.Ttl t -> ttl(t);
+            case Command.Mget m -> mget(m.keys());
             case Command.Exists x -> {
                 long count = 0;
                 long dependency = NONE;
@@ -741,6 +744,7 @@ public final class CommandExecutor implements AutoCloseable {
             case Command.Del d -> failurePoint != NONE ? rejected() : delete(d.keys());
             case Command.Expire x -> failurePoint != NONE ? rejected() : expire(x);
             case Command.Persist p -> failurePoint != NONE ? rejected() : persist(p);
+            case Command.Incr c -> failurePoint != NONE ? rejected() : incr(c);
         };
         if (slot.seq() != NONE) {
             pendingTickets.addLast(ticket); // write() added the record; the two deques stay in step
@@ -791,6 +795,46 @@ public final class CommandExecutor implements AutoCloseable {
             return read(new Result.Int(0), l.dependency());
         }
         return write(List.of(new Effect.Expire(p.key(), Expiry.NONE)), new Result.Int(1));
+    }
+
+    /**
+     * ADR-009, section 6. A value that is not a strict integer, or a result that overflows, is an
+     * error that changes nothing: no seq, and a read of the entry it consulted (section 2c), because
+     * the error is a fact about that value. The new value keeps the old one's expiry.
+     */
+    private Session.Slot incr(Command.Incr c) {
+        Lookup l = lookup(c.key());
+        long current = 0;
+        if (l.value() != null) {
+            if (!StrictInteger.isValid(l.value())) {
+                return read(new Result.Err(NOT_AN_INTEGER), l.dependency());
+            }
+            current = StrictInteger.parse(l.value());
+        }
+        long result;
+        try {
+            result = Math.addExact(current, c.by());
+        } catch (ArithmeticException overflow) {
+            return read(new Result.Err(OVERFLOW), l.dependency());
+        }
+        byte[] digits = Long.toString(result).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        long at = l.value() == null ? Expiry.NONE : l.at();
+        return write(List.of(new Effect.Put(c.key(), digits, at)), new Result.Int(result));
+    }
+
+    /**
+     * ADR-009, section 7: every key at the same time; the elements are the stored arrays (no copy);
+     * the dependency is the highest seq among the overlay entries consulted.
+     */
+    private Session.Slot mget(List<Key> keys) {
+        byte[][] values = new byte[keys.size()][];
+        long dependency = NONE;
+        for (int i = 0; i < values.length; i++) {
+            Lookup l = lookup(keys.get(i));
+            values[i] = l.value();
+            dependency = Math.max(dependency, l.dependency());
+        }
+        return read(new Result.Array(values), dependency);
     }
 
     /** ADR-009, section 5: PTTL is at - now; TTL rounds half up to seconds. */

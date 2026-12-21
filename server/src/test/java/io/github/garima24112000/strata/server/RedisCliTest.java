@@ -37,7 +37,8 @@ class RedisCliTest {
     @Test
     void errorsArePrintedAndTheConnectionStaysUsable() throws Exception {
         try (TestServer t = new TestServer()) {
-            assertEquals("(error) ERR unknown command 'INCR', with args beginning with: 'k' \n", out(t, "--no-raw", "INCR", "k"));
+            assertEquals("(error) ERR unknown command 'DECRBY', with args beginning with: 'k' '1' \n",
+                    out(t, "--no-raw", "DECRBY", "k", "1"));
             assertEquals("(error) ERR wrong number of arguments for 'get' command\n", out(t, "--no-raw", "GET"));
             assertEquals("(error) ERR SET option KEEPTTL is not supported\n",
                     out(t, "--no-raw", "SET", "k", "v", "KEEPTTL"));
