@@ -202,7 +202,7 @@ request) holds up a `PING` on another connection: `EXISTS`, `MGET`, `MSET` (524,
 both connection layers and a real `redis-server` (persistence off), each as its own process. It
 takes about 2 minutes, needs `redis-server`, and writes everything to
 `build/bench-multikey/<commit>-<time>/`. A run where another process used more than 20% of a core
-is flagged BUSY. Compare with the results log (c1894df).
+is flagged BUSY. Compare with the results log (dc0098a; cb96c47 for `MSET`).
 
 ```
 scripts/bench-multikey.sh
