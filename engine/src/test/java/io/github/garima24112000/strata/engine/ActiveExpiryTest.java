@@ -212,8 +212,9 @@ class ActiveExpiryTest {
      * the keys held level off at about V · 8 / (32 - 8) expired above V live. The executor is given
      * every command before it runs any; the clock moves 1 ms per reading, so time is counted in
      * commands. V = 10,000 (TTL 10,000 ms). The count is every key the executor holds: the volatile
-     * set (committed) plus the overlay (pending). The bound is 1.5 · V = 15,000 against about 13,333
-     * expected. Planted E20: one slice per 100 commands.
+     * set (committed) plus the overlay (pending). The bound is 14,000 against about 13,333 expected
+     * (the run is deterministic and holds 13,364 and 13,360; results log, 2026-12-20), so a
+     * regression of about 5% is caught. Planted E20: one slice per 100 commands.
      *
      * <p>Commits are part of the inbox too: the stage is paused, and after every 64 commands a call
      * on the executor releases everything submitted so far, so writes stay pending for at most 64
@@ -258,8 +259,9 @@ class ActiveExpiryTest {
             int second = at300k.get(30, TimeUnit.SECONDS)[0];
             StoreView.ExpiryStats stats = h.expiryStats();
             String context = "held after 100,000 commands: " + first + ", after 300,000: " + second + "; " + stats;
-            assertTrue(first <= v * 3 / 2, context);
-            assertTrue(second <= v * 3 / 2, context);
+            int bound = 14_000;
+            assertTrue(first <= bound, context);
+            assertTrue(second <= bound, context);
             assertTrue(second - first <= 1_024, context);
             assertEquals(List.of(), h.fatals);
             System.out.println("expiredKeysHeldLevelOffUnderSteadyCreation: " + context);
