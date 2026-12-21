@@ -1,0 +1,12 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/ReplyCodec.java b/server/src/main/java/io/github/garima24112000/strata/server/ReplyCodec.java
+index bc3b666..a1c1ad8 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/ReplyCodec.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/ReplyCodec.java
+@@ -215,7 +215,6 @@ public final class ReplyCodec {
+             byte[] value = body;
+             body = null;
+             bodyIsCurrent = false;
+-            crlfDue = true;
+             return value;
+         }
+ 

@@ -67,3 +67,5 @@ E16	E16-counter-credit-request-bytes-only.patch	:server:test	CounterCommandsTest
 E16L	E16-counter-credit-request-bytes-only.patch	:server:testEventLoop	CounterCommandsTest.anIncrementThatGrowsItsValueNeverReturnsMoreThanItTook	fail	E16 against the event loop
 E23	E23-array-reply-in-one-buffer.patch	:server:test	MgetCommandsTest.aReplyAboveTwoGiBIsStreamed	fail	An array reply is encoded into one buffer sized by the whole reply
 E23L	E23-array-reply-in-one-buffer.patch	:server:testEventLoop	MgetCommandsTest.aReplyAboveTwoGiBIsStreamed	fail	E23 against the event loop
+E25	E25-array-output-counts-values-only.patch	:server:test	CodecTest.anArrayCountsItsWholeEncodedLengthAsALong	fail	An array reply's counted output is the sum of its values' lengths, as an int: nils count nothing and a reply above 2 GiB wraps
+E26	E26-large-element-without-crlf.patch	:server:test	MgetCommandsTest.mixedElementsCrossBufferBoundariesInOrder	fail	The threads writer sends a large array element straight from its array but drops the CRLF after it
