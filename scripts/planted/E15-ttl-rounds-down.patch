@@ -1,0 +1,13 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 122e628..ed2bed5 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -803,7 +803,7 @@ public final class CommandExecutor implements AutoCloseable {
+             reply = -1;
+         } else {
+             long ms = l.at() - now;
+-            reply = t.unit() == Command.TimeUnit.MILLISECONDS ? ms : (ms + 500) / 1000;
++            reply = t.unit() == Command.TimeUnit.MILLISECONDS ? ms : ms / 1000;
+         }
+         return read(new Result.Int(reply), l.dependency());
+     }

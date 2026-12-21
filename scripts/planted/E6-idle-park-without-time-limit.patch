@@ -1,0 +1,13 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 122e628..70d4fd7 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -442,7 +442,7 @@ public final class CommandExecutor implements AutoCloseable {
+      * deadline passes: the permit alone is never trusted (journal, step 2.4; ADR-009, section 4).
+      */
+     private void idle() {
+-        if (committed.volatileCount() == 0 || slicesBlocked) {
++        if (true) { // always an untimed park
+             while (!wakeRequested.get()) {
+                 LockSupport.park(this);
+             }

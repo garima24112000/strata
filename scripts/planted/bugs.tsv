@@ -44,3 +44,18 @@ Q10L	Q10L-protocol-error-written-ahead-of-held-replies.patch	:server:testEventLo
 Q12L	Q12-released-skipped-for-closed-connection.patch	:server:testEventLoop	ConnectionEndTest.clientClosingWithRepliesPendingReturnsEveryCredit	fail	Q12 against the event loop: released() returns nothing for a closed connection, so its command credit leaks
 Q15L	Q15L-half-close-drops-replies.patch	:server:testEventLoop	ConnectionEndTest.halfCloseStillGetsEveryReplyThenTheConnectionCloses	fail	The event loop closes the connection at end of input and drops the replies of admitted commands
 Q16L	Q16-stall-timer-runs-for-held-replies.patch	:server:testEventLoop	BackpressureTest.repliesHeldByASlowCommitDoNotTriggerTheStallRule	fail	Q16 against the event loop: the stall timer runs while replies are only held by the gate for a commit
+E1	E1-expired-pending-read-without-dependency.patch	:engine:test	ExpiryVisibilityTest.readOfAnExpiredPendingValueDependsOnItsWrite	fail	A read of an expired pending entry records no dependency: nil is released before the write it depends on commits
+E2	E2-clock-read-per-key-lookup.patch	:engine:test	ClockTest.oneCommandSeesOneTime	fail	The clock is read once per key lookup instead of once per command
+E4	E4-plain-set-keeps-the-ttl.patch	:engine:test	SetOptionsTest.plainSetClearsTheTtl	fail	A plain SET keeps the key's existing expiry
+E5	E5-slice-without-budget.patch	:engine:test	ActiveExpiryTest.oneSliceExaminesAtMostTheBudget	fail	Active expiry has no budget: a slice keeps sampling while its samples are expired
+E6	E6-idle-park-without-time-limit.patch	:engine:test	ActiveExpiryTest.anIdleExecutorRemovesExpiredKeys	fail	The idle executor parks with no time limit even when keys can expire
+E7	E7-no-clock-floor.patch	:engine:test	ClockTest.aKeySeenExpiredStaysExpiredWhenTheClockGoesBack	fail	No floor: the executor uses the raw clock reading
+E11	E11-cleanup-ignores-the-overlay.patch	:engine:test	ActiveExpiryTest.aKeyWithAPendingWriteIsNeverRemoved	fail	Cleanup removes an expired committed entry even when its key has an overlay entry
+E12	E12-expire-stores-relative-time.patch	:engine:test	ExpireTest.expiryIsStoredAsAnAbsoluteTime	fail	EXPIRE stores the relative time in its Expire effect
+E15	E15-ttl-rounds-down.patch	:engine:test	TtlTest.ttlRoundsToTheNearestSecondLikeRedis	fail	TTL rounds down instead of to the nearest second
+E17	E17-set-nx-sees-an-expired-pending-entry.patch	:engine:test	ExpiryVisibilityTest.setNxOnAnExpiredPendingValueSets	fail	SET NX treats an expired pending entry as present
+E18	E18-commit-skips-an-expired-put.patch	:engine:test	ActiveExpiryTest.commitApplicationIgnoresTheClock	fail	Commit application skips a Put whose expiry has passed
+E20	E20-slice-interval-100.patch	:engine:test	ActiveExpiryTest.expiredKeysHeldLevelOffUnderSteadyCreation	fail	The slice interval under load is back at 100 commands, so expired keys grow without bound
+E21	E21-timed-park-trusts-the-permit.patch	:engine:test	ExecutorWakeupTest.aReportMadeWhileACallbackWaitsForALockIsAppliedDuringATimedPark	fail	The timed park waits on the permit until its deadline without checking the wake-up flag, so a report made while a callback waits for a lock is lost
+E22	E22-removal-ignores-the-pending-head-time.patch	:engine:test	ActiveExpiryTest.anExpiredEntryOlderThanAPendingRecordIsKept	fail	The leader removes an expired entry without comparing its expiry with the time of the pending log's head
+E24	E24-slices-run-while-blocked.patch	:engine:test	ActiveExpiryTest.noSlicesWhileEveryExpiredKeyIsBlocked	fail	Slices keep running while every expired key found is blocked

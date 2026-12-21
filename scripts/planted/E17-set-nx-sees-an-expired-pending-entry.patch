@@ -1,0 +1,14 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 122e628..48c3352 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -762,7 +762,8 @@ public final class CommandExecutor implements AutoCloseable {
+         }
+         if (s.condition() != Command.Condition.ALWAYS) {
+             Lookup l = lookup(s.key());
+-            boolean present = l.value() != null;
++            StoreView.PendingEntry pending = overlay.get(s.key());
++            boolean present = l.value() != null || (pending != null && pending.value() != null);
+             if (present == (s.condition() == Command.Condition.NX)) {
+                 return read(Result.NIL, l.dependency()); // changes nothing: a read of what it consulted
+             }

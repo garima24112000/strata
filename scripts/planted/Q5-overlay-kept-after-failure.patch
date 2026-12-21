@@ -1,12 +1,12 @@
 diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-index a25c99e..e42eed7 100644
+index 122e628..fbebb78 100644
 --- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
 +++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-@@ -621,7 +621,6 @@ public final class CommandExecutor implements AutoCloseable {
+@@ -954,7 +954,6 @@ public final class CommandExecutor implements AutoCloseable {
          while ((t = pendingTickets.pollFirst()) != null) {
              ticketSettled(t); // discarded: its pending-write credit returns at once (ADR-003, section 6)
          }
 -        overlay.clear();
+         slicesBlocked = false;
          releaseWaiting();
      }
- 

@@ -1,0 +1,14 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 122e628..b9b8394 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -521,9 +521,6 @@ public final class CommandExecutor implements AutoCloseable {
+      * expiry. Records not yet executed will have times of at least now, which is past the expiry.
+      */
+     private boolean removable(ExpiringValue e) {
+-        if (overlay.containsKey(e.key)) {
+-            return false;
+-        }
+         CommitRecord head = pendingLog.peekFirst();
+         return head == null || head.time() > e.at;
+     }

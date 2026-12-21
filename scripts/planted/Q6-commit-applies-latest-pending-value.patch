@@ -1,21 +1,15 @@
 diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-index a25c99e..10468f4 100644
+index 122e628..7753a96 100644
 --- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
 +++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-@@ -598,12 +598,13 @@ public final class CommandExecutor implements AutoCloseable {
+@@ -934,8 +934,9 @@ public final class CommandExecutor implements AutoCloseable {
              pendingLog.removeFirst();
              ticketSettled(pendingTickets.removeFirst());
              for (Effect e : head.effects()) {
--                if (e.isDelete()) {
-+                StoreView.PendingEntry latest = overlay.get(e.key());
-+                byte[] value = latest != null ? latest.value() : e.value();
-+                if (value == null) {
-                     committed.remove(e.key());
-                 } else {
--                    committed.put(e.key(), e.value());
-+                    committed.put(e.key(), value);
-                 }
--                StoreView.PendingEntry latest = overlay.get(e.key());
+-                committed.apply(e); // never consults the clock (E-1)
+                 StoreView.PendingEntry latest = overlay.get(e.key());
++                committed.apply(latest == null ? e
++                        : latest.value() == null ? new Effect.Delete(e.key()) : new Effect.Put(e.key(), latest.value(), latest.at()));
                  if (latest != null && latest.seq() == head.seq()) {
                      overlay.remove(e.key()); // a later pending write to the key keeps it in the overlay
                  }
