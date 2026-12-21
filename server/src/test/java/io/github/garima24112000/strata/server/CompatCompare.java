@@ -52,7 +52,15 @@ public final class CompatCompare {
     private record HalfClose() implements Step {
     }
 
-    private record Case(String name, String group, List<Step> steps) {
+    /**
+     * One case. Integer replies within [rangeLow, rangeHigh] are compared by range, not by value
+     * (ADR-009, section 10: a PTTL depends on the milliseconds that passed); an empty range (low
+     * above high) compares every byte.
+     */
+    private record Case(String name, String group, List<Step> steps, long rangeLow, long rangeHigh) {
+        Case(String name, String group, List<Step> steps) {
+            this(name, group, steps, 1, 0);
+        }
     }
 
     /** What one server did: the reply bytes and how the connection ended. */
@@ -94,6 +102,31 @@ public final class CompatCompare {
 
     private static Case steps(String group, String name, Step... steps) {
         return new Case(name, group, List.of(steps));
+    }
+
+    /** As {@link #send}; integer replies within [low, high] are compared by range (ADR-009, section 10). */
+    private static Case ranged(String group, String name, long low, long high, byte[]... parts) {
+        return new Case(name, group, List.of(new Send(concat(parts))), low, high);
+    }
+
+    private static final java.util.regex.Pattern INTEGER_REPLY = java.util.regex.Pattern.compile(":(-?[0-9]+)\r\n");
+
+    /** Replaces each integer reply within the case's range by {@code :in[low,high]}; other bytes are kept. */
+    static Outcome normalized(Case c, Outcome o) {
+        if (c.rangeLow() > c.rangeHigh()) {
+            return o;
+        }
+        String text = new String(o.replies(), StandardCharsets.ISO_8859_1);
+        java.util.regex.Matcher m = INTEGER_REPLY.matcher(text);
+        StringBuilder out = new StringBuilder();
+        while (m.find()) {
+            long v = Long.parseLong(m.group(1));
+            String replacement = v >= c.rangeLow() && v <= c.rangeHigh()
+                    ? ":in[" + c.rangeLow() + "," + c.rangeHigh() + "]\r\n" : m.group();
+            m.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(replacement));
+        }
+        m.appendTail(out);
+        return new Outcome(out.toString().getBytes(StandardCharsets.ISO_8859_1), o.end());
     }
 
     /** Sends {@code bytes} one byte at a time with a short pause between bytes. */
@@ -147,10 +180,12 @@ public final class CompatCompare {
         c.add(send("errors", "arity-echo", cmd("ECHO"), cmd("ECHO", "a", "b")));
         c.add(send("errors", "arity-ping", cmd("PING", "a", "b")));
         c.add(send("errors", "set-bad-option", cmd("SET", "e1", "v", "FOO")));
-        c.add(send("errors", "set-ex", cmd("SET", "e2", "v", "EX", "100")));
-        c.add(send("errors", "set-nx", cmd("SET", "e3", "v", "NX")));
+        c.add(send("expiry", "set-ex", cmd("SET", "e2", "v", "EX", "100")));
+        c.add(send("expiry", "set-nx", cmd("SET", "e3", "v", "NX")));
         c.add(send("errors", "set-get-option", cmd("SET", "e4", "v", "GET")));
         c.add(send("errors", "error-then-more", cmd("GET"), cmd("PING")));
+
+        expiryCases(c);
 
         // Inline commands
         c.add(send("inline", "inline-ping", raw("PING\r\n")));
@@ -225,6 +260,69 @@ public final class CompatCompare {
         c.add(send("protocol-errors", "proto-error-after-pipeline", cmd("SET", "x2", "v"), cmd("GET", "x2"), raw("*1\r\n$-1\r\n"),
                 cmd("PING")));
         return c;
+    }
+
+    /**
+     * ADR-009, sections 5 and 10: the rows of the SET, EXPIRE, TTL and PERSIST tables that do not
+     * depend on time, TTLs only where rounding absorbs the delay (well under 200 ms here), PTTL by
+     * range, expiries that must have happened after a 50 ms pause, overflow far from the
+     * time-dependent boundary, and the options Strata refuses (listed differences).
+     */
+    private static void expiryCases(List<Case> c) {
+        String g = "expiry";
+        c.add(send(g, "set-ex-then-ttl", cmd("SET", "t1", "v", "EX", "1000"), cmd("TTL", "t1")));
+        c.add(send(g, "set-px-then-ttl-rounds", cmd("SET", "t2", "v", "PX", "1700"), cmd("TTL", "t2"),
+                cmd("SET", "t2b", "v", "PX", "2300"), cmd("TTL", "t2b")));
+        c.add(ranged(g, "set-px-then-pttl", 99_000, 100_000, cmd("SET", "t3", "v", "PX", "100000"), cmd("PTTL", "t3")));
+        c.add(send(g, "plain-set-clears-ttl", cmd("SET", "t4", "v", "EX", "100"), cmd("SET", "t4", "v2"), cmd("TTL", "t4")));
+        c.add(send(g, "set-xx-clears-ttl", cmd("SET", "t5", "v", "EX", "100"), cmd("SET", "t5", "v2", "XX"), cmd("TTL", "t5"),
+                cmd("GET", "t5")));
+        c.add(send(g, "set-nx-on-live-key", cmd("SET", "t6", "v"), cmd("SET", "t6", "w", "NX"), cmd("GET", "t6")));
+        c.add(send(g, "set-xx-on-absent-key", cmd("SET", "t7", "v", "XX"), cmd("EXISTS", "t7")));
+        c.add(send(g, "set-options-any-order-any-case", cmd("SET", "t8", "v", "NX", "EX", "10"), cmd("TTL", "t8"),
+                cmd("SET", "t8b", "v", "ex", "10", "nx"), cmd("TTL", "t8b"), cmd("SET", "t8c", "v", "Px", "10000", "xX")));
+        c.add(send(g, "set-repeated-options", cmd("SET", "t9", "v", "NX", "NX"), cmd("SET", "t9", "v", "XX", "XX"),
+                cmd("SET", "t9b", "v", "EX", "10", "EX", "20"), cmd("TTL", "t9b")));
+        c.add(steps(g, "set-nx-on-expired-key", new Send(cmd("SET", "t10", "v", "PX", "1")), new Pause(50),
+                new Send(concat(cmd("SET", "t10", "w", "NX"), cmd("TTL", "t10"), cmd("GET", "t10")))));
+        c.add(steps(g, "expired-key-is-gone", new Send(cmd("SET", "t11", "v", "PX", "1")), new Pause(50),
+                new Send(concat(cmd("GET", "t11"), cmd("EXISTS", "t11"), cmd("TTL", "t11"), cmd("PTTL", "t11")))));
+        c.add(send(g, "ttl-absent-and-no-expiry", cmd("TTL", "t12"), cmd("PTTL", "t12"), cmd("SET", "t12", "v"), cmd("TTL", "t12"),
+                cmd("PTTL", "t12")));
+        c.add(send(g, "expire-live-and-absent", cmd("SET", "t13", "v"), cmd("EXPIRE", "t13", "100"), cmd("TTL", "t13"),
+                cmd("EXPIRE", "t13-absent", "100"), cmd("PEXPIRE", "t13", "2700"), cmd("TTL", "t13")));
+        c.add(send(g, "expire-replaces-ttl", cmd("SET", "t14", "v", "EX", "100"), cmd("EXPIRE", "t14", "500"), cmd("TTL", "t14")));
+        c.add(send(g, "expire-zero-or-negative-deletes", cmd("SET", "t15a", "v"), cmd("EXPIRE", "t15a", "0"), cmd("EXISTS", "t15a"),
+                cmd("SET", "t15b", "v"), cmd("EXPIRE", "t15b", "-5"), cmd("GET", "t15b"), cmd("SET", "t15c", "v"),
+                cmd("PEXPIRE", "t15c", "0"), cmd("EXISTS", "t15c")));
+        c.add(send(g, "expire-most-negative-accepted", cmd("SET", "t16a", "v"), cmd("EXPIRE", "t16a", "-9223372036854775"),
+                cmd("EXISTS", "t16a"), cmd("SET", "t16b", "v"), cmd("PEXPIRE", "t16b", "-9223372036854775808"),
+                cmd("EXISTS", "t16b")));
+        c.add(send(g, "persist", cmd("SET", "t17", "v", "EX", "100"), cmd("PERSIST", "t17"), cmd("TTL", "t17"),
+                cmd("PERSIST", "t17"), cmd("PERSIST", "t17-absent")));
+        c.add(send(g, "get-keeps-ttl", cmd("SET", "t18", "v", "EX", "100"), cmd("GET", "t18"), cmd("TTL", "t18")));
+        c.add(send(g, "set-large-ex-accepted", cmd("SET", "t19", "v", "EX", "9223370000000"), cmd("EXISTS", "t19")));
+        // Errors, in Redis's order of checks.
+        c.add(send(g, "set-syntax-errors", cmd("SET", "t20", "v", "NX", "XX"), cmd("SET", "t20", "v", "EX", "10", "PX", "10"),
+                cmd("SET", "t20", "v", "EX"), cmd("SET", "t20", "v", "PX"), cmd("SET", "t20", "v", "EX", "abc", "NX", "XX"),
+                cmd("SET", "t20", "v", "EX", "0", "FOO"), cmd("EXISTS", "t20")));
+        c.add(send(g, "set-not-an-integer", cmd("SET", "t21", "v", "EX", "abc"), cmd("SET", "t21", "v", "EX", "1.5"),
+                cmd("SET", "t21", "v", "EX", "+10"), cmd("SET", "t21", "v", "EX", "010"), cmd("SET", "t21", "v", "EX", " 10"),
+                cmd("SET", "t21", "v", "EX", "-0"), cmd("SET", "t21", "v", "PX", "9223372036854775808"), cmd("EXISTS", "t21")));
+        c.add(send(g, "set-invalid-expire-time", cmd("SET", "t22", "v", "EX", "0"), cmd("SET", "t22", "v", "EX", "-1"),
+                cmd("SET", "t22", "v", "PX", "0"), cmd("SET", "t22", "v", "EX", "9223372036854775"),
+                cmd("SET", "t22", "v", "PX", "9223372036854775807"), cmd("EXISTS", "t22")));
+        c.add(send(g, "expire-errors", cmd("SET", "t23", "v"), cmd("EXPIRE", "t23-absent", "abc"), cmd("EXPIRE", "t23", "007"),
+                cmd("EXPIRE", "t23-absent", "10", "FOO"), cmd("EXPIRE", "t23", "1", "2", "3"),
+                cmd("EXPIRE", "t23", "9223372036854775"), cmd("EXPIRE", "t23", "-9223372036854776"),
+                cmd("EXPIRE", "t23", "-9223372036854775808"), cmd("PEXPIRE", "t23", "9223372036854775807"), cmd("TTL", "t23")));
+        c.add(send(g, "expiry-arity", cmd("EXPIRE", "t24"), cmd("PEXPIRE", "t24"), cmd("TTL"), cmd("TTL", "a", "b"), cmd("PTTL"),
+                cmd("PERSIST"), cmd("PERSIST", "a", "b")));
+        // Refused on purpose (listed differences).
+        c.add(send(g, "set-keepttl", cmd("SET", "t25", "v", "KEEPTTL")));
+        c.add(send(g, "set-exat-pxat", cmd("SET", "t26", "v", "EXAT", "9999999999"), cmd("SET", "t26", "v", "PXAT", "9999999999999")));
+        c.add(send(g, "expire-nx-xx-gt-lt", cmd("SET", "t27", "v"), cmd("EXPIRE", "t27", "10", "NX"),
+                cmd("PEXPIRE", "t27", "10", "gt"), cmd("EXPIRE", "t27", "10", "XX", "LT")));
     }
 
     // ---- running
@@ -404,7 +502,7 @@ public final class CompatCompare {
             if (!names.add(c.name())) {
                 throw new IllegalStateException("duplicate case name " + c.name());
             }
-            results.add(new Result(c.group(), c.name(), run(redis, c), run(strata, c)));
+            results.add(new Result(c.group(), c.name(), normalized(c, run(redis, c)), normalized(c, run(strata, c))));
         }
         return results;
     }

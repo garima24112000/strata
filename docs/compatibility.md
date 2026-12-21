@@ -13,7 +13,7 @@ yet** (Section 2): every write is lost when the server stops.
 |---|---|---|---|
 | `EXAMPLE` | Supported / Partial / Unsupported | | link |
 
-## Commands (step 2.3)
+## Commands (steps 2.3 and 4.1)
 
 Names are case-insensitive. Tests run over real sockets.
 
@@ -22,7 +22,10 @@ Names are case-insensitive. Tests run over real sockets.
 | `PING [message]` | Supported | none known | [CommandsTest](../server/src/test/java/io/github/garima24112000/strata/server/CommandsTest.java) `pingEchoAndQuit` |
 | `ECHO message` | Supported | none known | `CommandsTest.pingEchoAndQuit` |
 | `GET key` | Supported | The reply waits until the value it read is committed (ADR-003); a read that depended on a write whose commit failed gets `-UNCERTAIN` | `CommandsTest.setGetDelExistsAnyCase`, `WorkedTimelinesSocketTest` |
-| `SET key value` | Partial | No options yet: `EX`, `PX`, `EXAT`, `PXAT`, `NX`, `XX`, `KEEPTTL` and `GET` reply `-ERR SET option ... is not supported yet` (Day 4); any other option is `-ERR syntax error`, as in Redis (compat.sh: `set-bad-option`; Redis accepts the options: `set-ex`, `set-nx`, `set-get-option`). The reply waits for the commit; a failed commit gives `-UNCERTAIN`, and writes after it `-READONLY` | `CommandsTest.errorsAreClearAndTheConnectionStaysUsable`, `WorkedTimelinesSocketTest` |
+| `SET key value [NX \| XX] [EX s \| PX ms]` | Partial | Options as in Redis: any order, any case, a repeated option accepted (the last time wins), the same order of checks and the same errors (compat.sh: `set-options-any-order-any-case`, `set-repeated-options`, `set-syntax-errors`, `set-not-an-integer`, `set-invalid-expire-time`). `KEEPTTL`, `GET`, `EXAT` and `PXAT` are refused by name after Redis's own syntax checks: `-ERR SET option KEEPTTL is not supported` (listed: `set-keepttl`, `set-get-option`, `set-exat-pxat`). A plain `SET` and `SET ... XX` clear an existing TTL, as in Redis. `NX` or `XX` not met: nil, and not a write (no seq; ADR-009, section 2c). The reply waits for the commit; a failed commit gives `-UNCERTAIN`, and writes after it `-READONLY` | [SetOptionsTest](../engine/src/test/java/io/github/garima24112000/strata/engine/SetOptionsTest.java), [ExpiryCommandsTest](../server/src/test/java/io/github/garima24112000/strata/server/ExpiryCommandsTest.java), `WorkedTimelinesSocketTest` |
+| `EXPIRE key seconds`, `PEXPIRE key ms` | Partial | As in Redis: `:1` for a live key, `:0` for an absent one (not a write); a time at or before now deletes the key; the same range and integer errors in the same order (compat.sh: `expire-live-and-absent`, `expire-zero-or-negative-deletes`, `expire-most-negative-accepted`, `expire-errors`). The options `NX`, `XX`, `GT`, `LT` are refused by name: `-ERR EXPIRE option NX is not supported` (listed: `expire-nx-xx-gt-lt`) | [ExpireTest](../engine/src/test/java/io/github/garima24112000/strata/engine/ExpireTest.java), `ExpiryCommandsTest` |
+| `TTL key`, `PTTL key` | Supported | `-2` absent or expired, `-1` no expiry; `PTTL` is the milliseconds left (0 in a key's last millisecond); `TTL` rounds to the nearest second, half up, as Redis does (compat.sh: `set-ex-then-ttl`, `set-px-then-ttl-rounds`, `set-px-then-pttl` by range, `ttl-absent-and-no-expiry`) | [TtlTest](../engine/src/test/java/io/github/garima24112000/strata/engine/TtlTest.java), `ExpiryCommandsTest` |
+| `PERSIST key` | Supported | `:1` if the key is live with an expiry, else `:0` (not a write) (compat.sh: `persist`) | [PersistTest](../engine/src/test/java/io/github/garima24112000/strata/engine/PersistTest.java), `ExpiryCommandsTest` |
 | `DEL key [key ...]` | Supported | A key named twice is deleted once, as in Redis (compat.sh: `del-repeated-key`). A `DEL` that deletes nothing is not a write (no seq; ADR-003) | `CommandsTest.setGetDelExistsAnyCase` |
 | `EXISTS key [key ...]` | Supported | A key named twice counts twice, as in Redis (compat.sh: `exists-repeated`) | `CommandsTest.setGetDelExistsAnyCase` |
 | `QUIT` | Supported | Arguments are ignored, as in Redis. Commands pipelined after it are not executed, as in Redis (compat.sh: `quit-with-args`, `quit-then-more`) | `ConnectionEndTest.nothingAfterQuitIsExecuted` |
@@ -38,6 +41,22 @@ Names are case-insensitive. Tests run over real sockets.
 | More than 10,000 connections | `-ERR max number of clients reached`, then close | same (compat.sh: `max-clients-reached`, against `redis-server --maxclients 1`) |
 
 Tests: `CommandsTest`, `CodecTest`, `ConnectionEndTest.connectionsBeyondTheLimitAreRefused`.
+
+## Expiry (step 4.1, ADR-009)
+
+| Topic | Strata | Redis | Effect |
+|---|---|---|---|
+| Time | One clock reading per command: every key a command touches is judged at the same instant, and a relative time becomes absolute from that reading. The executor's time never goes back: if the system clock jumps backwards, time stands still until the clock passes it again (TTLs stop counting down meanwhile; logged when more than 1 s) | One cached time per command | Same results; after a backwards jump keys live up to that long longer, never shorter |
+| A key's last millisecond | Live while now ≤ its expiry time (`PTTL` 0) | same | none |
+| Expired keys | Never in a read executed after the expiry. A reply computed before the expiry and released after it (it waited for a commit) is sent as computed: the result belongs to the command's position and time (ADR-009, section 2d) | Replies are not held for commits | A client can receive a value shortly after its key expired, if the read happened before |
+| A pending write that expired before its commit | A read that finds it (nil, `:0`, `-2`) waits for that write's commit, and gets `-UNCERTAIN` if the commit fails | no equivalent | none for a client of Redis |
+| Removal | Expired keys are removed when a command finds them and by random sampling (32 keys per slice, one slice per 8 commands while slices find expired keys, else one per 1,024, and on an idle server every 100 ms). Removal is not logged as a write | Similar sampling (`hz 10`); removals are propagated as `DEL` | Memory only, never visible |
+| Refused options | `SET` `KEEPTTL`, `GET`, `EXAT`, `PXAT`; `EXPIRE`/`PEXPIRE` `NX`, `XX`, `GT`, `LT`: `-ERR SET option KEEPTTL is not supported`, `-ERR EXPIRE option NX is not supported` (the first such option, as sent, escaped) | supported | listed differences |
+
+How time-dependent replies are compared with Redis: TTLs only where rounding absorbs the delay
+between two pipelined commands; `PTTL` of a live key by range (within 1,000 ms below what was set);
+expiries that must have happened after a 50 ms pause; integer overflow far from the boundary that
+depends on the current time (that boundary is tested in the engine with a manual clock).
 
 ## Clients
 
@@ -112,7 +131,7 @@ From [ADR-002](adr/002-io-model.md), section 4, implemented in step 2.3 (`Credit
 server on free loopback ports, sends the same raw bytes to both, and compares the replies byte for
 byte and how each connection ended (closed, open, reset). The cases are in
 [CompatCompare](../server/src/test/java/io/github/garima24112000/strata/server/CompatCompare.java):
-the supported commands, errors, inline commands, pipelines, input split byte by byte and between
+the supported commands, errors, expiry, inline commands, pipelines, input split byte by byte and between
 CR and LF, half-close, `QUIT`, protocol errors, and the reply to a connection beyond the limit. It
 needs `redis-server`, so it is not part of `scripts/ci.sh`; it must pass before a section closes.
 
