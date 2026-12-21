@@ -105,6 +105,7 @@ These are the parser's rules from [ADR-008](adr/008-resp2-parser.md), implemente
 | Bulk string length | 64 MiB | 512 MB (`proto-max-bulk-len`) | **Strata rejects values Redis accepts**: a 64 MiB to 512 MB value is a protocol error (compat.sh: `proto-bulk-over-64mib`, `proto-bulk-over-512mb`). |
 | Bytes in one request | 128 MiB | 1 GB query buffer (`client-query-buffer-limit`) | Strata is stricter. |
 | Elements in one request | 1,048,576 | `INT_MAX` | Strata is stricter: a larger count is a protocol error, where Redis waits for the elements (compat.sh: `proto-multibulk-too-long`). |
+| Keys in one command | No limit beyond the 1,048,576 elements of a request (ADR-009, section 8) | same | One command naming 1,048,575 keys holds every other client up while it executes, as in Redis: a `PING` on another connection waited up to 40, 51 and 159 ms (median of 3 rounds, threads layer) during `EXISTS`, `MGET` and `DEL` of 1,048,575 keys, against 150, 200 and 255 ms on redis-server (results log, `scripts/bench-multikey.sh`). |
 | Inline line | 64 KiB of content | 64 KiB (`PROTO_INLINE_MAX_SIZE`) | Same limit and the same error (compat.sh: `inline-too-long`). CR and LF do not count. |
 
 Lengths and counts must be `-1`, `0`, or digits without a leading zero or `+`, as in Redis
