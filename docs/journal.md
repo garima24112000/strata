@@ -1082,3 +1082,14 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
   records, then wait for a seq above the one read).
 - Regression test: the same test; 6 further runs on each layer passed.
 - Planted or real: real, in test code.
+
+### 2026-12-20 · Step 4.3 · PLANTED: E3, E14, E19 (+L), and the section's full run
+- E3 (`MSET` as one write per key, one seq each), E14 (a repeated key keeps its first value) and E19
+  with E19L (the server splits `MSET` into one `SET` per pair; ADR-009, section 12; how E19 is
+  written is in the decision log). Each applied alone by `scripts/planted.sh` on a5142cd: all caught
+  by their named tests on their own checks. E3 also fails `MsetConcurrentReadersTest` (an `MGET`
+  after the failure saw two `MSET`s), `oneSeqOneRecordOneReply` and `ExpiryProperties.modelAgrees`;
+  E19 also fails `MsetCommandsTest` and the history-checked parallel run.
+- The full run at the section's close, on cb96c47: all 70 bugs caught by their named tests, and the
+  unpatched code passed every test task first. Results log, 2026-12-21.
+- Planted or real: planted.

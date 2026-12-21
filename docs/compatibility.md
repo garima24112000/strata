@@ -13,7 +13,7 @@ yet** (Section 2): every write is lost when the server stops.
 |---|---|---|---|
 | `EXAMPLE` | Supported / Partial / Unsupported | | link |
 
-## Commands (steps 2.3, 4.1 and 4.2)
+## Commands (steps 2.3, 4.1, 4.2 and 4.3)
 
 Names are case-insensitive. Tests run over real sockets.
 
@@ -31,6 +31,7 @@ Names are case-insensitive. Tests run over real sockets.
 | `INCR key`, `DECR key`, `INCRBY key increment` | Supported | As in Redis: an absent or expired key counts as 0 and the result has no expiry; an existing TTL is kept; the stored value and the increment must be canonical integers (no `+`, no leading zero, not `-0`, no spaces, within 64 bits), else `-ERR value is not an integer or out of range`; a result beyond 64 bits is `-ERR increment or decrement would overflow`; either error changes nothing (compat.sh: the `counters` group). A failed counter is not a write (no seq) and its error waits for the commit of the value it read (ADR-009, section 2c). Values of other types (`WRONGTYPE`) do not exist before Section 5 | [CounterTest](../engine/src/test/java/io/github/garima24112000/strata/engine/CounterTest.java), [IntegerParsingTest](../engine/src/test/java/io/github/garima24112000/strata/engine/IntegerParsingTest.java), [CounterCommandsTest](../server/src/test/java/io/github/garima24112000/strata/server/CounterCommandsTest.java) |
 | `DECRBY` | Not supported | Unknown command (ADR-009, question Q11; listed: `decrby-unknown`) | `RedisCliTest.errorsArePrintedAndTheConnectionStaysUsable` |
 | `MGET key [key ...]` | Supported | As in Redis: nil for an absent or expired key, a key named twice appears twice; every key is read at one time (compat.sh: the `mget` group). The reply waits for the commit of every value it read; if one of those commits fails, the whole reply is `-UNCERTAIN` (RESP2 cannot carry an error per element). Large replies: see below | [MgetTest](../engine/src/test/java/io/github/garima24112000/strata/engine/MgetTest.java), [MgetCommandsTest](../server/src/test/java/io/github/garima24112000/strata/server/MgetCommandsTest.java) |
+| `MSET key value [key value ...]` | Supported | As in Redis: `+OK`; a key named twice takes its last value; an existing TTL is cleared; an odd number of arguments, or none, is `-ERR wrong number of arguments for 'mset' command` (compat.sh: the `mset` group). One write: one seq, one commit record holding every key, one reply after that record commits, so no reader sees some of its keys new and others old, and a failed commit leaves every key old and gets `-UNCERTAIN` (as does any read that saw one of its keys). It always gets a seq, even if no value changes; after a failure it gets `-READONLY` (ADR-009, section 7) | [MsetTest](../engine/src/test/java/io/github/garima24112000/strata/engine/MsetTest.java), [MsetConcurrentReadersTest](../engine/src/test/java/io/github/garima24112000/strata/engine/MsetConcurrentReadersTest.java), [MsetCommandsTest](../server/src/test/java/io/github/garima24112000/strata/server/MsetCommandsTest.java), [MsetConcurrentReadersSocketTest](../server/src/test/java/io/github/garima24112000/strata/server/MsetConcurrentReadersSocketTest.java) |
 | `QUIT` | Supported | Arguments are ignored, as in Redis. Commands pipelined after it are not executed, as in Redis (compat.sh: `quit-with-args`, `quit-then-more`) | `ConnectionEndTest.nothingAfterQuitIsExecuted` |
 
 ### Errors
@@ -61,18 +62,19 @@ between two pipelined commands; `PTTL` of a live key by range (within 1,000 ms b
 expiries that must have happened after a 50 ms pause; integer overflow far from the boundary that
 depends on the current time (that boundary is tested in the engine with a manual clock).
 
-## Counters and multi-key replies (step 4.2, ADR-009)
+## Counters and multi-key commands (steps 4.2 and 4.3, ADR-009)
 
 | Topic | Strata | Redis | Effect |
 |---|---|---|---|
 | Integers | One rule for arguments and stored values: an optional `-`, then digits without a leading zero (`0` alone), not `-0`, within a signed 64-bit range | same (observed on 8.12.2) | none |
 | A failed counter | Changes nothing and is not a write; its error is a read of the value it found | same reply | none |
 | Large array replies | Written element by element: a value is never copied into a buffer sized by the reply, so an `MGET` naming one 64 MiB value 40 times (about 2.5 GiB) is streamed (`MgetCommandsTest.aReplyAboveTwoGiBIsStreamed`). The whole reply counts as output at once, so the connection stops reading until the client has read it; it is never cut off for its size alone | The reply is buffered in full in the server's memory | A client must read such a reply as it arrives; one that stops reading is closed by the stall rule (see Connection limits) |
+| `MSET` and concurrent readers | One logical write: every key is set together, so an `MGET` (or any read) on another connection sees all of an `MSET`'s values or none. If its commit fails, none of its keys change, and every reply that read one of them is `-UNCERTAIN` | Atomic: Redis runs it as one command | none; Strata adds the failure case, which Redis has no equivalent for |
 
 | Client | Version | What is tested |
 |---|---|---|
 | `redis-cli` | 8.12.2 | Each supported command, errors, piped input (`printf ... \| redis-cli`), a 500-command piped batch, every byte value through `-x` and `--no-raw`, and the worked timelines ([RedisCliTest](../server/src/test/java/io/github/garima24112000/strata/server/RedisCliTest.java), `FailureEndToEndTest`). These tests fail when `redis-cli` is missing. |
-| Jedis | 7.5.3 (test dependency) | `SET`, `GET`, `DEL`, `EXISTS`, binary values, pipelines, a pipelined `SET` then `GET` held by a commit, and both worked timelines including the failed commit, where Jedis raises the `-UNCERTAIN` and `-READONLY` errors as `JedisDataException` ([JedisTest](../server/src/test/java/io/github/garima24112000/strata/server/JedisTest.java), [FailureEndToEndTest](../server/src/test/java/io/github/garima24112000/strata/server/FailureEndToEndTest.java)). With its default settings Jedis sent nothing on connecting besides the commands it was given. |
+| Jedis | 7.5.3 (test dependency) | `SET`, `GET`, `DEL`, `EXISTS`, counters, `mget`, `mset` (its arity error sent with `sendCommand`, because Jedis's `mset` refuses an odd count itself), binary values, pipelines, a pipelined `SET` then `GET` held by a commit, and both worked timelines including the failed commit, where Jedis raises the `-UNCERTAIN` and `-READONLY` errors as `JedisDataException` ([JedisTest](../server/src/test/java/io/github/garima24112000/strata/server/JedisTest.java), [FailureEndToEndTest](../server/src/test/java/io/github/garima24112000/strata/server/FailureEndToEndTest.java)). With its default settings Jedis sent nothing on connecting besides the commands it was given. |
 
 A client's read timeout covers the whole wait, the commit included: a Jedis `GET` whose reply waited
 for a commit that did not come failed with a read timeout with Jedis's default settings.
@@ -141,7 +143,7 @@ From [ADR-002](adr/002-io-model.md), section 4, implemented in step 2.3 (`Credit
 server on free loopback ports, sends the same raw bytes to both, and compares the replies byte for
 byte and how each connection ended (closed, open, reset). The cases are in
 [CompatCompare](../server/src/test/java/io/github/garima24112000/strata/server/CompatCompare.java):
-the supported commands, errors, expiry, counters, `MGET`, inline commands, pipelines, input split byte by byte and between
+the supported commands, errors, expiry, counters, `MGET`, `MSET`, inline commands, pipelines, input split byte by byte and between
 CR and LF, half-close, `QUIT`, protocol errors, and the reply to a connection beyond the limit. It
 needs `redis-server`, so it is not part of `scripts/ci.sh`; it must pass before a section closes.
 

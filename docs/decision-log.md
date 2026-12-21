@@ -542,3 +542,59 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   injected clock; it is what the test checks, as in `BackpressureTest`.
 - Alternatives considered: an injectable clock for the stall rule (a change to ADR-002's mechanism,
   not in this step's scope).
+
+### 2026-12-20 · Step 4.3 · The 2.5 GiB MGET test bounds live-heap growth at 16 MiB
+- Decision: `MgetCommandsTest.aReplyAboveTwoGiBIsStreamed` reads the live heap (in use right after
+  `System.gc()`) before the `MGET` and after every 256 MiB the client reads, and fails if it grows
+  by more than 16 MiB. The sampled `totalMemory - freeMemory` peak it printed before is gone.
+- Why: the peak included garbage, so it varied with collection timing (443 to 449 MB of 512) and
+  could only have been bounded by the heap itself, which an out-of-memory error already enforces.
+  Live heap after a collection is what the reply path holds. Measured growth was 2.2 to 3.0 MiB in
+  four runs on both layers; 16 MiB is over 5 times that, and a quarter of one 64 MiB element, so
+  holding a copy of even one element fails it. Server and client share the test JVM; the client
+  holds only a 1 MiB buffer.
+- Alternatives considered: a bound on the sampled peak (noise from garbage); `MemoryPoolMXBean`
+  usage after the last collection (old-generation garbage remains after young collections, and
+  collections happen when they happen, so it does not read the heap at chosen points).
+
+### 2026-12-20 · Step 4.3 · How MSET is shaped and tested where ADR-009 leaves it open
+- Decision: `Command.Mset` holds the pairs as sent; the executor keeps one `Put` per distinct key
+  with its last value, in the order of last occurrence, so the engine (and planted E14) owns
+  duplicate handling. `MsetCommandsTest` (both layers) is added for replies, arity, TTLs,
+  `-READONLY` and the write credit, which ADR-009's list does not place at the socket layer.
+  `MsetConcurrentReadersSocketTest` pipelines 8 commands per connection, and its key groups have 2
+  to 10 keys; its 1 ms commit delay is real time, but only spreads commits so reads find pending
+  `MSET`s: no outcome depends on it. In `ParallelClientsTest` the failure now always falls on an
+  `MSET`: at the failure point the controller sends one naming every key on its own connection and
+  fails the stage at its seq, so "a failure in the middle of an `MSET`" happens in every run, not by
+  chance. Jedis's arity case uses `sendCommand`, because `Jedis.mset` refuses an odd count before
+  sending. `bench-multikey.sh` adds `MSET` of the first 524,287 keys with the value they have.
+- Why: each makes the check the ADR asks for deterministic or reachable.
+- Alternatives considered: deduplicating in the codec (then the engine could not be tested for it);
+  a random failure point in `ParallelClientsTest` (it would land on an `MSET` in only some runs).
+
+### 2026-12-20 · Step 4.3 · Planted E19 submits all but the last pair on a hidden session
+- Decision: ADR-009 describes E19 as "the codec turns `MSET` into one `SET` command per pair". The
+  codec returns one command per request, so the patch adds `CommandCodec.split` (one `SET` per pair)
+  and has the connection submit every `SET` but the last on a second session of its own whose
+  replies are dropped, then admit the last as the request's command. The client gets one `+OK`,
+  after the last `SET` commits, and other connections can execute between the `SET`s.
+- Why: it is the bug the ADR names, at the server layer, without breaking the reply count (which
+  would make the test fail on a framing error rather than on its own check).
+- Alternatives considered: replying `+OK` once per pair (the client's replies go out of step, and
+  the test would fail for that reason).
+
+### 2026-12-21 · Step 4.3 · The manual test's active-expiry step watches the idle executor, not single slices
+- Decision: step 11 of ADR-009's manual test (section 14) is run as: freeze the clock, load
+  100,000 keys with `PX 1000`, `status` (100,000 in the volatile set), `clock advance 2000`, then
+  `PING` from another window and `status` at once. The set is empty by the next `status`, under a
+  second later, and `PING` answers at once. The step no longer asks to watch `expire` remove at most
+  32 keys per slice.
+- Why: a dry run of the manual test showed that an idle executor that finds expired keys runs slices
+  back to back (ADR-009, decision 4: "back to back with inbox checks between them while idle and
+  removing more than 25%"), so it removes all 100,000 before anyone can type `expire`, which then
+  finds nothing. The 32-per-slice budget is checked by `ActiveExpiryTest.oneSliceExaminesAtMostTheBudget`
+  (planted E5), not by hand. Steps 1 to 10 gave exactly the outputs section 14 expects, on both
+  layers.
+- Alternatives considered: making the console's `clock advance` hold off idle slices (a test-only
+  mode that would show something production never does).
