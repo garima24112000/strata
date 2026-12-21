@@ -68,6 +68,23 @@ class CodecTest {
     }
 
     /**
+     * ADR-009, section 7a: an array's counted output is its whole encoded length, as a long: a
+     * million nils count 5 bytes each, not 0, and 40 references to one 64 MiB value count about
+     * 2.5 GiB (no copy is made to find that out).
+     */
+    @Test
+    void anArrayCountsItsWholeEncodedLengthAsALong() {
+        Result.Array nils = new Result.Array(new byte[1_000_000][]);
+        assertEquals("*1000000\r\n".length() + 5L * 1_000_000, ReplyCodec.payloadLength(nils));
+        byte[] big = new byte[64 << 20];
+        byte[][] same = new byte[40][];
+        java.util.Arrays.fill(same, big);
+        long one = ("$" + big.length + "\r\n").length() + (long) big.length + 2;
+        assertEquals("*40\r\n".length() + 40 * one, ReplyCodec.payloadLength(new Result.Array(same)));
+        assertTrue(ReplyCodec.payloadLength(new Result.Array(same)) > Integer.MAX_VALUE);
+    }
+
+    /**
      * ADR-009, section 7a: an array reply written through the cursor, into buffers of any size and
      * with any large-value threshold (the large values written apart, as the threads writer does),
      * is byte for byte the protocol encoder's encoding, and its length is encodedLength.
