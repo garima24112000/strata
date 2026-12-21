@@ -17,10 +17,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * either layer, or redis-server). Test code; not a test.
  *
  * <p>{@code run <port> <keys> <rounds>}: loads keys {@code k0000000}... with the value {@code v}
- * (pipelined, replies read on another thread). Then, in each round, for {@code EXISTS}, {@code MGET}
- * and {@code DEL} in turn (the keys are loaded again before each {@code DEL}): a second connection
- * sends {@code PING} one at a time and waits for each reply, while the first sends the command
- * naming every key and reads its whole reply (checked: its length, header and final CRLF). Prints
+ * (pipelined, replies read on another thread). Then, in each round, for {@code EXISTS}, {@code MGET},
+ * {@code MSET} and {@code DEL} in turn (the keys are loaded again before each {@code DEL}): a second
+ * connection sends {@code PING} one at a time and waits for each reply, while the first sends the
+ * command naming every key ({@code MSET}: the first keys / 2 keys, each with {@code v}, so the
+ * request has as many arguments) and reads its whole reply (checked: its length, header and final CRLF). Prints
  * one line per command and round: the largest {@code PING} round trip that overlapped the command,
  * how many {@code PING}s overlapped it, and the time from the command's last byte sent to its reply's
  * last byte read.
@@ -41,7 +42,7 @@ public final class MultiKeyBench {
         try (Socket main = connect(address); Socket pinger = connect(address)) {
             load(main, keys);
             for (int round = 1; round <= rounds; round++) {
-                for (String command : new String[] {"EXISTS", "MGET", "DEL"}) {
+                for (String command : new String[] {"EXISTS", "MGET", "MSET", "DEL"}) {
                     if (command.equals("DEL") && round > 1) {
                         load(main, keys);
                     }
@@ -116,16 +117,23 @@ public final class MultiKeyBench {
     }
 
     private static Result measure(Socket main, Socket pinger, String command, int keys) throws Exception {
+        boolean mset = command.equals("MSET");
+        int arguments = mset ? keys / 2 * 2 : keys;
         ByteArrayOutputStream request = new ByteArrayOutputStream(keys * 15 + 64);
-        request.writeBytes(("*" + (keys + 1) + "\r\n$" + command.length() + "\r\n" + command + "\r\n")
+        request.writeBytes(("*" + (arguments + 1) + "\r\n$" + command.length() + "\r\n" + command + "\r\n")
                 .getBytes(StandardCharsets.US_ASCII));
-        for (int i = 0; i < keys; i++) {
+        for (int i = 0; i < arguments; i++) {
+            if (mset && i % 2 == 1) {
+                request.writeBytes("$1\r\nv\r\n".getBytes(StandardCharsets.US_ASCII)); // the value it already has
+                continue;
+            }
             request.writeBytes("$8\r\n".getBytes(StandardCharsets.US_ASCII));
-            request.writeBytes(key(i));
+            request.writeBytes(key(mset ? i / 2 : i));
             request.writeBytes("\r\n".getBytes(StandardCharsets.US_ASCII));
         }
         byte[] bytes = request.toByteArray();
         byte[] head = command.equals("MGET") ? ("*" + keys + "\r\n").getBytes(StandardCharsets.US_ASCII)
+                : mset ? "+OK\r\n".getBytes(StandardCharsets.US_ASCII)
                 : (":" + keys + "\r\n").getBytes(StandardCharsets.US_ASCII);
 
         long[] starts = new long[1 << 20];

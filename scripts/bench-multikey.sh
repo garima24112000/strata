@@ -7,8 +7,9 @@
 # server as its own process with its default settings (redis-server with persistence off), then
 # runs MultiKeyBench (server test code) in its own JVM. The client loads the keys k0000000... with
 # the value v, then in each round sends EXISTS, MGET and DEL naming every key (a request of about
-# 14.7 MB for 1,048,575 keys; the keys are loaded again before each DEL) while a second connection
-# sends PING one at a time.
+# 14.7 MB for 1,048,575 keys; the keys are loaded again before each DEL), and MSET of the first
+# 524,287 keys with v (as many arguments, about 11.0 MB), while a second connection sends PING one
+# at a time.
 #
 # Prints one tab-separated row per command and round:
 #   target round command keys worst_ping_ms pings_during reply_ms load_1min other_before flag
