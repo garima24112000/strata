@@ -381,6 +381,27 @@ public final class CompatCompare {
         }
         c.add(send(g, "mget-two-thousand-keys", cmd("SET", "m1a", "1"), cmd(many.toArray(String[]::new))));
         c.add(send(g, "mget-counter-value", cmd("INCRBY", "m7", "42"), cmd("MGET", "m7")));
+
+        g = "mset";
+        c.add(send(g, "mset-sets-every-key", cmd("MSET", "s1a", "1", "s1b", "2"), cmd("MGET", "s1a", "s1b"),
+                cmd("mset", "s1a", "3"), cmd("GET", "s1a")));
+        c.add(send(g, "mset-repeated-key-takes-last", cmd("MSET", "s2x", "1", "s2y", "2", "s2x", "3"),
+                cmd("MGET", "s2x", "s2y", "s2x")));
+        c.add(send(g, "mset-arity", cmd("MSET"), cmd("MSET", "s3a"), cmd("MSET", "s3a", "1", "s3b"), cmd("EXISTS", "s3a", "s3b"),
+                cmd("PING")));
+        c.add(send(g, "mset-clears-ttl", cmd("SET", "s4", "v", "EX", "100"), cmd("SET", "s4b", "v", "EX", "100"),
+                cmd("MSET", "s4", "w"), cmd("TTL", "s4"), cmd("TTL", "s4b"), cmd("GET", "s4")));
+        c.add(send(g, "mset-then-counter", cmd("MSET", "s5a", "41", "s5b", "x"), cmd("INCR", "s5a"), cmd("INCR", "s5b"),
+                cmd("MGET", "s5a", "s5b")));
+        c.add(send(g, "mset-binary-and-large", cmd("MSET".getBytes(), "s6a".getBytes(), new byte[] {0, '\r', '\n', (byte) 0xff},
+                "s6b".getBytes(), new byte[1 << 20], "s6c".getBytes(), new byte[0]), cmd("MGET", "s6a", "s6b", "s6c")));
+        List<String> pairs = new ArrayList<>(List.of("MSET"));
+        for (int k = 0; k < 2_000; k++) {
+            pairs.add("s7-" + (k % 500));
+            pairs.add(Integer.toString(k));
+        }
+        c.add(send(g, "mset-two-thousand-pairs", cmd(pairs.toArray(String[]::new)), cmd("MGET", "s7-0", "s7-499", "s7-250"),
+                cmd("EXISTS", "s7-0", "s7-1", "s7-499", "s7-500")));
     }
 
     // ---- running
