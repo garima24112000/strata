@@ -69,3 +69,7 @@ E23	E23-array-reply-in-one-buffer.patch	:server:test	MgetCommandsTest.aReplyAbov
 E23L	E23-array-reply-in-one-buffer.patch	:server:testEventLoop	MgetCommandsTest.aReplyAboveTwoGiBIsStreamed	fail	E23 against the event loop
 E25	E25-array-output-counts-values-only.patch	:server:test	CodecTest.anArrayCountsItsWholeEncodedLengthAsALong	fail	An array reply's counted output is the sum of its values' lengths, as an int: nils count nothing and a reply above 2 GiB wraps
 E26	E26-large-element-without-crlf.patch	:server:test	MgetCommandsTest.mixedElementsCrossBufferBoundariesInOrder	fail	The threads writer sends a large array element straight from its array but drops the CRLF after it
+E3	E3-mset-one-write-per-key.patch	:engine:test	MsetTest.failureInsideAnMsetLeavesNoKeySet	fail	MSET is executed as one write per key (one seq each), so a failure between two of them leaves part of it committed
+E14	E14-mset-keeps-the-first-value.patch	:engine:test	MsetTest.aKeyNamedTwiceTakesItsLastValue	fail	MSET with a repeated key keeps the first value
+E19	E19-codec-splits-mset.patch	:server:test	MsetConcurrentReadersSocketTest.everyMgetSeesOneMset	fail	The codec turns MSET into one SET per pair (the server variant of E3), so readers see part of it
+E19L	E19-codec-splits-mset.patch	:server:testEventLoop	MsetConcurrentReadersSocketTest.everyMgetSeesOneMset	fail	E19 against the event loop

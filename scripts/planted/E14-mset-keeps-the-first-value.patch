@@ -1,0 +1,14 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 4b15373..48b4726 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -846,8 +846,7 @@ public final class CommandExecutor implements AutoCloseable {
+     private Session.Slot mset(Command.Mset m) {
+         LinkedHashMap<Key, byte[]> last = new LinkedHashMap<>();
+         for (Command.Mset.Pair p : m.pairs()) {
+-            last.remove(p.key()); // a later occurrence moves the key to its place
+-            last.put(p.key(), p.value());
++            last.putIfAbsent(p.key(), p.value()); // the first value of a repeated key
+         }
+         List<Effect> effects = new ArrayList<>(last.size());
+         for (Map.Entry<Key, byte[]> e : last.entrySet()) {

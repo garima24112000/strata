@@ -1,0 +1,20 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 4b15373..d693c7e 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -853,7 +853,14 @@ public final class CommandExecutor implements AutoCloseable {
+         for (Map.Entry<Key, byte[]> e : last.entrySet()) {
+             effects.add(new Effect.Put(e.getKey(), e.getValue(), Expiry.NONE));
+         }
+-        return write(effects, Result.OK);
++        Session.Slot slot = null;
++        for (Effect e : effects) {
++            if (slot != null) {
++                pendingTickets.addLast(Ticket.NONE); // a ticket for each record but the last
++            }
++            slot = write(List.of(e), Result.OK); // one seq per key
++        }
++        return slot;
+     }
+ 
+     /** ADR-009, section 5: PTTL is at - now; TTL rounds half up to seconds. */

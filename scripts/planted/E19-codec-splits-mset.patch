@@ -1,0 +1,80 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/CommandCodec.java b/server/src/main/java/io/github/garima24112000/strata/server/CommandCodec.java
+index b76b1bc..c8a010a 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/CommandCodec.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/CommandCodec.java
+@@ -117,6 +117,15 @@ public final class CommandCodec {
+         return keys;
+     }
+ 
++    /** MSET as one SET per pair. */
++    static List<Command> split(Command.Mset m) {
++        List<Command> sets = new ArrayList<>();
++        for (Command.Mset.Pair p : m.pairs()) {
++            sets.add(new Command.Set(p.key(), p.value()));
++        }
++        return sets;
++    }
++
+     /** {@code MSET}'s arguments as pairs, a repeated key included: the executor keeps its last value. */
+     private static List<Command.Mset.Pair> pairs(List<byte[]> args) {
+         List<Command.Mset.Pair> pairs = new ArrayList<>((args.size() - 1) / 2);
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/Connection.java b/server/src/main/java/io/github/garima24112000/strata/server/Connection.java
+index 59e0ab7..d81aa60 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/Connection.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/Connection.java
+@@ -35,6 +35,29 @@ abstract class Connection {
+         this.session = server.executor.openSession(this::wake);
+     }
+ 
++    private Session splitSession;
++
++    /** Each pair of an MSET but the last is submitted alone, on a session whose replies are dropped. */
++    io.github.garima24112000.strata.engine.Command split(io.github.garima24112000.strata.engine.Command command) {
++        if (!(command instanceof io.github.garima24112000.strata.engine.Command.Mset m)) {
++            return command;
++        }
++        if (splitSession == null) {
++            Session[] holder = new Session[1];
++            holder[0] = server.executor.openSession(() -> {
++                while (holder[0] != null && holder[0].pollReleased() != null) {
++                    // dropped
++                }
++            });
++            splitSession = holder[0];
++        }
++        java.util.List<io.github.garima24112000.strata.engine.Command> sets = CommandCodec.split(m);
++        for (int i = 0; i < sets.size() - 1; i++) {
++            server.executor.submit(splitSession, sets.get(i), io.github.garima24112000.strata.engine.Ticket.NONE);
++        }
++        return sets.get(sets.size() - 1);
++    }
++
+     /** Starts reading and writing. Called once, after the server has registered the connection. */
+     abstract void start();
+ 
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java b/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
+index 611b0aa..4d32666 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/LoopConnection.java
+@@ -295,7 +295,7 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
+             }
+             long bytes = parser.offset() - consumed;
+             consumed = parser.offset();
+-            Command command = CommandCodec.decode(value);
++            Command command = split(CommandCodec.decode(value));
+             if (command instanceof Command.Quit) {
+                 state = State.LAST_COMMAND; // nothing after QUIT is read (ADR-002, section 6)
+             }
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/ThreadConnection.java b/server/src/main/java/io/github/garima24112000/strata/server/ThreadConnection.java
+index 72bb0de..1d16f3a 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/ThreadConnection.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/ThreadConnection.java
+@@ -119,7 +119,7 @@ final class ThreadConnection extends Connection {
+                 }
+                 long bytes = parser.offset() - consumed;
+                 consumed = parser.offset();
+-                Command command = CommandCodec.decode(value);
++                Command command = split(CommandCodec.decode(value));
+                 if (!admit(command, bytes) || command instanceof Command.Quit) {
+                     return; // nothing after QUIT is read (ADR-002, section 6)
+                 }
