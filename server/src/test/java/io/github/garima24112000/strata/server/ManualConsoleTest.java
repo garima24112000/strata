@@ -17,7 +17,7 @@ class ManualConsoleTest {
     void controlsWorkOverARealConnectionAndBadInputIsHarmless() throws Exception {
         try (TestServer t = new TestServer(ServerConfig.defaults(), ControllableCommitStage.running())) {
             ByteArrayOutputStream text = new ByteArrayOutputStream();
-            ManualConsole console = new ManualConsole(t.stage, t.server, new PrintStream(text, true, StandardCharsets.UTF_8));
+            ManualConsole console = new ManualConsole(t.stage, t.server, t.clock, new PrintStream(text, true, StandardCharsets.UTF_8));
             for (String bad : new String[] {"frobnicate", "release x", "delay", "delay -", "fail 0", "", "   ", "é\u0000"}) {
                 assertTrue(console.handle(bad), "the console keeps running after: " + bad);
             }
@@ -49,7 +49,7 @@ class ManualConsoleTest {
     void statusShowsPendingSeqsOverlayKeysAndHeldRepliesPerConnection() throws Exception {
         try (TestServer t = new TestServer(ServerConfig.defaults(), ControllableCommitStage.paused())) {
             ByteArrayOutputStream text = new ByteArrayOutputStream();
-            ManualConsole console = new ManualConsole(t.stage, t.server, new PrintStream(text, true, StandardCharsets.UTF_8));
+            ManualConsole console = new ManualConsole(t.stage, t.server, t.clock, new PrintStream(text, true, StandardCharsets.UTF_8));
             RespClient a = t.client();
             a.send("SET", "k", "v2");
             assertTrue(t.stage.awaitSubmitted(1, TestServer.LIMIT));
@@ -70,6 +70,53 @@ class ManualConsoleTest {
             assertTrue(console.handle("status"));
             out = text.toString(StandardCharsets.UTF_8);
             assertTrue(out.contains("pending seqs: none\noverlay: none\nheld replies: none\n"), out);
+        }
+    }
+
+    /** ADR-009, section 14, step 5: the clock controls, the floor, {@code clock real} and {@code expire}. */
+    @Test
+    void clockAndExpireCommands() throws Exception {
+        try (TestServer t = new TestServer(ServerConfig.defaults(), ControllableCommitStage.running())) {
+            ByteArrayOutputStream text = new ByteArrayOutputStream();
+            ManualConsole console = new ManualConsole(t.stage, t.server, t.clock, new PrintStream(text, true, StandardCharsets.UTF_8));
+            for (String bad : new String[] {"clock advance", "clock back x", "clock sideways", "clock advance -5", "expire 0", "expire x"}) {
+                assertTrue(console.handle(bad), "the console keeps running after: " + bad);
+            }
+            assertTrue(console.handle("clock freeze"));
+            long frozen = t.clock.peek();
+            RespClient a = t.client();
+            a.send("SET", "t", "v", "EX", "10");
+            assertEquals("+OK\r\n", a.readText());
+            assertTrue(console.handle("clock advance 9000"));
+            a.send("TTL", "t");
+            assertEquals(":1\r\n", a.readText());
+            assertTrue(console.handle("clock advance 1001"));
+            a.send("GET", "t");
+            assertEquals("$-1\r\n", a.readText());
+            assertTrue(console.handle("clock back 5000"));
+            a.send("GET", "t");
+            assertEquals("$-1\r\n", a.readText(), "the floor keeps t expired");
+            text.reset();
+            assertTrue(console.handle("clock"));
+            assertTrue(text.toString(StandardCharsets.UTF_8).contains("executor time " + (frozen + 10_001)), text.toString());
+            text.reset();
+            long before = System.currentTimeMillis();
+            assertTrue(console.handle("clock real"));
+            String real = text.toString(StandardCharsets.UTF_8);
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("stands still for (\\d+) ms").matcher(real);
+            assertTrue(m.find(), real);
+            long still = Long.parseLong(m.group(1));
+            assertTrue(still > 0 && still <= frozen + 10_001 - before, real);
+            a.send("SET", "e", "v", "PX", "1");
+            assertEquals("+OK\r\n", a.readText());
+            text.reset();
+            assertTrue(console.handle("status"));
+            assertTrue(text.toString(StandardCharsets.UTF_8).contains("keys with an expiry (volatile set): 1"), "t went at its expired GET (lazy expiry); e is left: " + text);
+            text.reset();
+            assertTrue(console.handle("expire 3"));
+            assertTrue(text.toString(StandardCharsets.UTF_8).contains("3 slice(s): examined "), text.toString());
+            String out = text.toString(StandardCharsets.UTF_8);
+            assertFalse(out.contains("Exception"), out);
         }
     }
 }
