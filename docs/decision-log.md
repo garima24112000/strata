@@ -506,3 +506,39 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   catches about 5%. Planted E20 still fails it (79,361 and 220,116 keys held).
 - Alternatives considered: a bound closer to the count (13,500), which would make the test depend
   on the seed and the sampling order rather than on the rate.
+
+### 2026-12-20 · Step 4.2 · One cursor streams array replies on both connection layers
+- Decision: `ReplyCodec.Cursor` produces a reply's bytes part by part (an array's header, then per
+  element its bulk header, the stored value's own array and CRLF, or `$-1`). The event loop's
+  `Large` is replaced by it and copies every part through its 64 KiB staging buffer within the
+  turn's budget. The threads writer uses it for arrays and writes an element longer than 16 KiB
+  straight from its array, as it does for a single large bulk. `encode(Result)` into one array is
+  used only by tests and the manual server.
+- Why: ADR-009, section 7a. One piece of code for the byte order of an array on both layers, so the
+  layers cannot disagree; the jqwik property `CodecTest.anArrayStreamedInPiecesIsTheProtocolEncoding`
+  checks it against the protocol encoder for any buffer size and large-value threshold.
+- Alternatives considered: a separate writer loop per layer (two copies of the element order).
+- Consequence: an array's counted output is computed when the executor fills its slot (the
+  `executed` ticket call), by a loop over the element lengths on the executor thread: O(elements),
+  no encoding and no copy. For 1,048,575 elements it is part of the 14.2 ms the executor spends on
+  such an `MGET` (results log).
+
+### 2026-12-20 · Step 4.2 · Test names and places that differ from ADR-009, section 9
+- Decision: `CreditsTest.anIncrementThatGrowsItsValueNeverReturnsMoreThanItTook` is
+  `CounterCommandsTest.anIncrementThatGrowsItsValueNeverReturnsMoreThanItTook`; the increment
+  argument strings of `IntegerParsingTest` are sent over sockets by
+  `CounterCommandsTest.incrementArgumentsAreStrictIntegers`, and `IntegerParsingTest` (engine) checks
+  the parser and stored values. E23's patch is in `ReplyCodec.Cursor`, which both layers now use,
+  rather than in `Large.of` and the writer. `RedisCliTest` used `INCR` as its example of an unknown
+  command; it now uses `DECRBY` (still unknown, question Q11).
+- Why: `CreditsTest` runs on one layer only (as in step 4.1); the engine cannot reach the codec;
+  `Large` no longer exists.
+- Alternatives considered: none.
+
+### 2026-12-20 · Step 4.2 · The MGET stall test waits on real time
+- Decision: `MgetCommandsTest.anMgetWhoseClientStopsReadingIsStoppedThenClosedByTheStallRule`
+  waits for the stall rule's 2 s on the wall clock.
+- Why: the stall timer runs on `System.nanoTime` (ADR-002, section 4), not on the executor's
+  injected clock; it is what the test checks, as in `BackpressureTest`.
+- Alternatives considered: an injectable clock for the stall rule (a change to ADR-002's mechanism,
+  not in this step's scope).

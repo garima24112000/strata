@@ -1039,3 +1039,29 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
   `scripts/planted.sh`: all caught by their named tests (E18 after the fix above). Results log,
   2026-12-20.
 - Planted or real: planted.
+
+### 2026-12-20 · Step 4.2 · The history checker crashed on a counter that got a seq but cannot succeed
+- Symptom: `HistoryCheckerTest.aCounterErrorWithASeqAndASuccessWithoutOneAreCaught` failed with a
+  `ClassCastException` (`Result$Err` to `Result$Int`) in `HistoryChecker.apply`, instead of the
+  checker reporting the problem.
+- How found: the checker's own self-test, written with the change, before it was committed.
+- Minimal reproduction: a history with `SET s abc` (seq 1) and `INCR s` with seq 2.
+- Root cause: `apply` computed the counter's new value from the model and cast it to an integer,
+  assuming that a counter with a seq succeeds; for a history where it cannot, `noChange` reports the
+  seq, and `apply` must then leave the state unchanged.
+- Fix commit: e0c413e (`apply` skips a counter the model says fails).
+- Regression test: `HistoryCheckerTest.aCounterErrorWithASeqAndASuccessWithoutOneAreCaught`.
+- Planted or real: real, in test code (the checker), caught before commit.
+
+### 2026-12-20 · Step 4.2 · PLANTED: E8, E9, E10, E13, E16 (+L), E23 (+L), E25, E26
+- E8, E9, E10, E13, E16, E16L, E23 and E23L (ADR-009, section 12) and two more for this step's
+  code: E25 (an array's counted output is the sum of its values' lengths, as an int) and E26 (the
+  threads writer drops the CRLF after a large element it wrote straight from its array). Each applied
+  alone by `scripts/planted.sh` on 03f4eb4 and 372bcda: all caught by their named tests (E16 and E16L
+  by the test's own timed wait for the pending-write credit to equal the staged bytes).
+  `ExpiryProperties.modelAgrees` also failed for E8, E9 and E13. Results log, 2026-12-20.
+- The first version of the E23 patch encoded the array through the cursor from inside the cursor's
+  own constructor, which would have recursed for every `MGET`, not only a large one; it was remade
+  before any run to allocate one buffer of the whole reply's length (`Math.toIntExact`), which is
+  the bug ADR-009 describes.
+- Planted or real: planted.

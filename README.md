@@ -8,15 +8,15 @@ client histories.
 ## Status
 
 Section 4, expiry, counters and atomic multi-key writes, in progress (Sections 2 and 3 are merged):
-step 4.1, time and expiry, is built ([ADR-009](docs/adr/009-expiry-counters-mset.md)); counters,
-`MGET` and `MSET` come in steps 4.2 and 4.3. The I/O model and the rules for ordering,
+steps 4.1, time and expiry, and 4.2, counters and `MGET`, are built
+([ADR-009](docs/adr/009-expiry-counters-mset.md)); `MSET` comes in step 4.3. The I/O model and the rules for ordering,
 visibility and commit are decided ([ADR-002](docs/adr/002-io-model.md),
 [ADR-003](docs/adr/003-ordering-visibility-commit.md)). The `protocol` module has an incremental
 RESP2 parser and a canonical encoder ([ADR-008](docs/adr/008-resp2-parser.md)). The `engine`
 module executes commands on one executor thread, holds uncommitted writes in a pending overlay, and
 releases each reply only after what it depends on is committed. The `server` module is a RESP2
 server for `PING`, `ECHO`, `GET`, `SET` (with `NX`, `XX`, `EX`, `PX`), `DEL`, `EXISTS`, `EXPIRE`,
-`PEXPIRE`, `TTL`, `PTTL`, `PERSIST` and `QUIT` ([compatibility](docs/compatibility.md)), with every bound of ADR-002, and two connection layers
+`PEXPIRE`, `TTL`, `PTTL`, `PERSIST`, `INCR`, `DECR`, `INCRBY`, `MGET` and `QUIT` ([compatibility](docs/compatibility.md)), with every bound of ADR-002, and two connection layers
 ([ADR-001](docs/adr/001-server.md), accepted): a NIO event loop (the default) and virtual threads
 (`--server threads`). The whole server suite runs against both; the event loop limits what one
 connection gets in each turn (64 commands, 256 replies, 16 KiB read, 64 KiB written), values chosen
@@ -26,7 +26,8 @@ section 6); the choice compares these two implementations only. Its commit stage
 once and **persists nothing**: every write is lost when the server stops. It is tested with
 `redis-cli` and Jedis, and compared byte for byte with a real `redis-server` by `scripts/compat.sh`
 (below), against both connection layers; every difference found is fixed or listed in
-compatibility.md. Planted bugs (56 so far)
+compatibility.md. Array replies are streamed element by element, so a reply larger than the heap
+(an `MGET` naming one 64 MiB value 40 times) is written without being held whole. Planted bugs (66 so far)
 are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
 about performance or durability.
 
@@ -187,6 +188,19 @@ ADR-001's rule needs at least 4.
 On another machine the numbers differ, but the event loop should be about a third faster than
 virtual threads with 50 clients, and pipelined the two should be within about 10% of each other
 (so far the event loop has been 6–9% below virtual threads for pipelined `GET`).
+
+## Benchmark one command with a million keys
+
+`scripts/bench-multikey.sh` measures how long one command naming 1,048,575 keys (a 14.7 MB
+request) holds up a `PING` on another connection: `EXISTS`, `MGET` and `DEL`, 3 rounds, against
+both connection layers and a real `redis-server` (persistence off), each as its own process. It
+takes about 2 minutes, needs `redis-server`, and writes everything to
+`build/bench-multikey/<commit>-<time>/`. A run where another process used more than 20% of a core
+is flagged BUSY. Compare with the results log (c1894df).
+
+```
+scripts/bench-multikey.sh
+```
 
 ## Troubleshooting
 
