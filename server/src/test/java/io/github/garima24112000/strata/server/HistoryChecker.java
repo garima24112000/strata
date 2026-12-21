@@ -219,6 +219,7 @@ final class HistoryChecker {
                     });
                 }
             }
+            case Command.Mset m -> allowed.addAll(write(op, Result.OK)); // always a seq, like a plain SET
             case Command.Mget m -> allowed.addAll(read(op, m.keys(), (state, t) -> {
                 byte[][] values = new byte[m.keys().size()][];
                 for (int i = 0; i < values.length; i++) {
@@ -419,6 +420,7 @@ final class HistoryChecker {
             case Command.Expire x -> List.of(x.key());
             case Command.Persist p -> List.of(p.key());
             case Command.Incr c -> List.of(c.key());
+            case Command.Mset m -> m.pairs().stream().map(Command.Mset.Pair::key).distinct().toList();
             case Command.Del d -> d.keys().stream().distinct().filter(k -> live(state, k, w.time()) != null).toList();
             default -> throw new IllegalArgumentException("not a write: " + w.command());
         };
@@ -430,6 +432,7 @@ final class HistoryChecker {
             case Command.Set s -> state.put(s.key(), new Entry(s.value(),
                     s.ttl() == 0 ? Expiry.NONE : at(s.ttl(), s.unit(), w.time())));
             case Command.Del d -> d.keys().forEach(state::remove);
+            case Command.Mset m -> m.pairs().forEach(p -> state.put(p.key(), new Entry(p.value(), Expiry.NONE))); // the last value wins
             case Command.Expire x -> {
                 long at = at(x.amount(), x.unit(), w.time());
                 Entry e = state.get(x.key());
@@ -494,6 +497,8 @@ final class HistoryChecker {
             case Command.Ttl t -> (t.unit() == Command.TimeUnit.SECONDS ? "TTL " : "PTTL ") + t.key();
             case Command.Incr i -> "INCRBY " + i.key() + " " + i.by();
             case Command.Mget m -> "MGET " + m.keys();
+            case Command.Mset m -> "MSET " + m.pairs().stream()
+                    .map(p -> p.key() + " " + new String(p.value(), StandardCharsets.UTF_8)).toList();
             case Command.Ping p -> "PING";
             case Command.Echo e -> "ECHO";
             case Command.Quit q -> "QUIT";

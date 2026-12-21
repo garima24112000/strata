@@ -222,4 +222,47 @@ class HistoryCheckerTest {
                 new Op(0, 1, set("k", "v2"), Result.OK, 3, 3));
         assertEquals(List.of("seqs are not exactly 1..3: [1, 3]"), HistoryChecker.check(ops, 0));
     }
+
+    private static Command mset(String... kv) {
+        List<Command.Mset.Pair> pairs = new java.util.ArrayList<>();
+        for (int i = 0; i < kv.length; i += 2) {
+            pairs.add(new Command.Mset.Pair(k(kv[i]), kv[i + 1].getBytes(StandardCharsets.UTF_8)));
+        }
+        return new Command.Mset(pairs);
+    }
+
+    /** ADR-009, section 11: MSET has one seq, all its keys change at it, and a repeated key keeps its last value. */
+    @Test
+    void aValidHistoryWithMsetPasses() {
+        List<Op> ops = List.of(
+                new Op(0, 0, setPx("a", "0", 100_000), Result.OK, 1, 1, 1_000),
+                new Op(0, 1, mset("a", "1", "b", "1", "a", "2"), Result.OK, 2, 2, 1_000),
+                new Op(1, 0, mget("a", "b"), array("2", "1"), 0, 2, 1_000),
+                new Op(1, 1, pttl("a"), new Result.Int(-1), 0, 2, 1_000), // MSET clears the TTL
+                new Op(0, 2, mset("a", "3", "b", "3"),
+                        new Result.Err("UNCERTAIN persistence failed at seq 3; the outcome of this write is unknown"), 3, 3, 1_000),
+                new Op(1, 2, mget("b", "a"), new Result.Err("UNCERTAIN persistence failed at seq 3; this reply depended on a write at or after it"), 0, 3, 1_000),
+                new Op(1, 3, mget("a", "b"), array("2", "1"), 0, 3, 1_000), // read-only: state at F - 1
+                new Op(0, 3, mset("c", "1"), new Result.Err("READONLY persistence failed at seq 3; no writes are accepted until restart"), 0, 3, 1_000));
+        assertEquals(List.of(), HistoryChecker.check(ops, 3));
+    }
+
+    /** ADR-009, section 11: an MGET with one key's new MSET value and another key's old one. */
+    @Test
+    void anMgetWithMixedOldAndNewMsetValuesIsCaught() {
+        List<Op> ops = List.of(
+                new Op(0, 0, mset("a", "old", "b", "old"), Result.OK, 1, 1),
+                new Op(0, 1, mset("a", "new", "b", "new"), Result.OK, 2, 2),
+                new Op(1, 0, mget("a", "b"), array("new", "old"), 0, 2));
+        List<String> problems = HistoryChecker.check(ops, 0);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("MGET"), problems.get(0));
+        List<String> firstValue = HistoryChecker.check(List.of(
+                new Op(0, 0, mset("a", "1", "a", "2"), Result.OK, 1, 1),
+                new Op(1, 0, get("a"), bulk("1"), 0, 1)), 0);
+        assertEquals(1, firstValue.size(), "a repeated key keeps its last value: " + firstValue);
+        List<String> noSeq = HistoryChecker.check(List.of(
+                new Op(0, 0, mset("a", "1"), Result.OK, 0, 0)), 0);
+        assertEquals(1, noSeq.size(), "an MSET always gets a seq: " + noSeq);
+    }
 }

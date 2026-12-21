@@ -86,6 +86,18 @@ final class Cmd {
         return new Command.Mget(Arrays.stream(keys).map(Cmd::key).toList());
     }
 
+    /** {@code MSET k1 v1 k2 v2 ...}: alternating keys and values. */
+    static Command mset(String... keysAndValues) {
+        if (keysAndValues.length == 0 || keysAndValues.length % 2 != 0) {
+            throw new IllegalArgumentException("keys and values alternate: " + Arrays.toString(keysAndValues));
+        }
+        List<Command.Mset.Pair> pairs = new java.util.ArrayList<>();
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            pairs.add(new Command.Mset.Pair(key(keysAndValues[i]), bytes(keysAndValues[i + 1])));
+        }
+        return new Command.Mset(pairs);
+    }
+
     /** An array reply; a null string is a nil element. */
     static Result array(String... values) {
         byte[][] elements = new byte[values.length][];

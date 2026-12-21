@@ -58,6 +58,7 @@ final class ExpiryModel {
     boolean sawNoOpWrite;
     boolean sawCounterError;
     boolean sawCounterKeepingAnExpiry;
+    boolean sawMsetRepeatedKey;
 
     ExpiryModel(int sessions, long start) {
         this.now = start;
@@ -235,6 +236,25 @@ final class ExpiryModel {
         } catch (NumberFormatException outOfRange) {
             return null;
         }
+    }
+
+    /**
+     * MSET (ADR-009, section 7): one write of every pair, one seq, no expiry; a key named twice
+     * takes its last value, in the order of its last occurrence. It always gets a seq.
+     */
+    void mset(long clock, int session, List<String> keys, List<String> values) {
+        read(clock);
+        if (failure != 0) {
+            add(session, new Slot(readOnly(failure), 0, 0, last, now));
+            return;
+        }
+        Map<String, Entry> effects = new LinkedHashMap<>();
+        for (int i = 0; i < keys.size(); i++) {
+            sawMsetRepeatedKey |= effects.remove(keys.get(i)) != null;
+            effects.put(keys.get(i), new Entry(values.get(i), NONE));
+        }
+        long seq = write(session, effects);
+        add(session, new Slot("+OK", seq, seq, seq, now));
     }
 
     /** MGET: every key at one time; a key named twice appears twice; the highest dependency. */

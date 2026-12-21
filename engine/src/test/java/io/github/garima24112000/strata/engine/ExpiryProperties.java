@@ -22,7 +22,8 @@ import net.jqwik.api.statistics.Statistics;
  * ADR-009, section 9: {@link OrderingProperties}' scripts with time. Random scripts over one to four
  * sessions and three keys mix SET (plain, NX, XX, with or without PX/EX; values that are integers,
  * near either end of 64 bits, or not integers), GET, MGET, DEL, EXISTS, EXPIRE, PEXPIRE, PERSIST,
- * TTL, PTTL, INCR, DECR, INCRBY (small, or by either extreme) and PING with commit-stage steps,
+ * TTL, PTTL, INCR, DECR, INCRBY (small, or by either extreme), MSET (a key may be named twice) and PING
+ * with commit-stage steps,
  * clock steps (forward and back 0 to 5,000 ms) and expiry-slice steps, against {@link ExpiryModel}.
  *
  * <p>After every step: each session's replies (text, seq, position, time), L, C, F, the pending log,
@@ -34,7 +35,7 @@ import net.jqwik.api.statistics.Statistics;
  */
 class ExpiryProperties {
 
-    enum Op { SET, GET, DEL, EXISTS, EXPIRE, PEXPIRE, PERSIST, TTL, PTTL, PING, INCR, DECR, INCRBY, MGET }
+    enum Op { SET, GET, DEL, EXISTS, EXPIRE, PEXPIRE, PERSIST, TTL, PTTL, PING, INCR, DECR, INCRBY, MGET, MSET }
 
     sealed interface Step permits Send, Release, ReleaseAll, Fail, Clock, Slices {
     }
@@ -65,7 +66,7 @@ class ExpiryProperties {
     }
 
     record Coverage(boolean expiredPendingRead, boolean expiredCommittedRead, boolean failure, boolean noOpWrite,
-            boolean removed, boolean counterError, boolean counterKeepingAnExpiry) {
+            boolean removed, boolean counterError, boolean counterKeepingAnExpiry, boolean msetRepeatedKey) {
     }
 
     private static final Arbitrary<List<String>> KEYS = Arbitraries.of("a", "b", "c").list()
@@ -82,7 +83,7 @@ class ExpiryProperties {
             Arbitraries.frequency(Tuple.of(25, Op.SET), Tuple.of(14, Op.GET), Tuple.of(7, Op.DEL),
                     Tuple.of(7, Op.EXISTS), Tuple.of(6, Op.EXPIRE), Tuple.of(6, Op.PEXPIRE), Tuple.of(6, Op.PERSIST),
                     Tuple.of(6, Op.TTL), Tuple.of(6, Op.PTTL), Tuple.of(4, Op.PING), Tuple.of(6, Op.INCR),
-                    Tuple.of(4, Op.DECR), Tuple.of(6, Op.INCRBY), Tuple.of(7, Op.MGET)),
+                    Tuple.of(4, Op.DECR), Tuple.of(6, Op.INCRBY), Tuple.of(7, Op.MGET), Tuple.of(7, Op.MSET)),
             KEYS,
             Arbitraries.frequency(Tuple.of(60, 0), Tuple.of(20, 1), Tuple.of(20, 2)),
             Arbitraries.oneOf(SET_TIME, EXPIRE_TIME))
@@ -115,12 +116,14 @@ class ExpiryProperties {
         Statistics.label("expired entry removed").collect(c.removed() ? "yes" : "no");
         Statistics.label("counter error").collect(c.counterError() ? "yes" : "no");
         Statistics.label("counter on a value with an expiry").collect(c.counterKeepingAnExpiry() ? "yes" : "no");
+        Statistics.label("MSET with a repeated key").collect(c.msetRepeatedKey() ? "yes" : "no");
         Statistics.label("read of an expired pending entry").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
         Statistics.label("read of an expired committed entry").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
         Statistics.label("failure").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
         Statistics.label("expired entry removed").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
         Statistics.label("counter error").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
         Statistics.label("counter on a value with an expiry").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
+        Statistics.label("MSET with a repeated key").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
     }
 
     private static Coverage run(Script script) {
@@ -149,7 +152,7 @@ class ExpiryProperties {
             assertEquals(List.of(), h.fatals, "the executor stopped");
         }
         return new Coverage(model.sawExpiredPendingRead, model.sawExpiredCommittedRead, model.sawFailure, model.sawNoOpWrite,
-                removed, model.sawCounterError, model.sawCounterKeepingAnExpiry);
+                removed, model.sawCounterError, model.sawCounterKeepingAnExpiry, model.sawMsetRepeatedKey);
     }
 
     private static void apply(Step step, int index, int sessions, Harness h, ManualClock clock, List<Client> clients,
@@ -223,6 +226,17 @@ class ExpiryProperties {
                     case MGET -> {
                         client.send(Cmd.mget(s.keys().toArray(String[]::new)));
                         model.mget(now, session, s.keys());
+                    }
+                    case MSET -> {
+                        List<String> values = new ArrayList<>();
+                        String[] kv = new String[s.keys().size() * 2];
+                        for (int k = 0; k < s.keys().size(); k++) {
+                            values.add(value(index) + "." + k); // a repeated key gets a different value each time
+                            kv[2 * k] = s.keys().get(k);
+                            kv[2 * k + 1] = values.get(k);
+                        }
+                        client.send(Cmd.mset(kv));
+                        model.mset(now, session, s.keys(), values);
                     }
                 }
             }

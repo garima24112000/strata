@@ -100,6 +100,9 @@ public final class CommandCodec {
         if (is(name, "MGET")) {
             return n >= 1 ? new Command.Mget(keys(args)) : arity("mget");
         }
+        if (is(name, "MSET")) {
+            return n >= 2 && n % 2 == 0 ? new Command.Mset(pairs(args)) : arity("mset");
+        }
         if (is(name, "QUIT")) {
             return new Command.Quit(); // Redis ignores QUIT's arguments
         }
@@ -112,6 +115,15 @@ public final class CommandCodec {
             keys.add(Key.of(args.get(i)));
         }
         return keys;
+    }
+
+    /** {@code MSET}'s arguments as pairs, a repeated key included: the executor keeps its last value. */
+    private static List<Command.Mset.Pair> pairs(List<byte[]> args) {
+        List<Command.Mset.Pair> pairs = new ArrayList<>((args.size() - 1) / 2);
+        for (int i = 1; i < args.size(); i += 2) {
+            pairs.add(new Command.Mset.Pair(Key.of(args.get(i)), args.get(i + 1)));
+        }
+        return pairs;
     }
 
     /** ASCII case-insensitive comparison with a known name, without decoding the client's bytes. */

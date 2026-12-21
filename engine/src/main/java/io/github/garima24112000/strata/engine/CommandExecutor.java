@@ -745,6 +745,7 @@ public final class CommandExecutor implements AutoCloseable {
             case Command.Expire x -> failurePoint != NONE ? rejected() : expire(x);
             case Command.Persist p -> failurePoint != NONE ? rejected() : persist(p);
             case Command.Incr c -> failurePoint != NONE ? rejected() : incr(c);
+            case Command.Mset m -> failurePoint != NONE ? rejected() : mset(m);
         };
         if (slot.seq() != NONE) {
             pendingTickets.addLast(ticket); // write() added the record; the two deques stay in step
@@ -835,6 +836,24 @@ public final class CommandExecutor implements AutoCloseable {
             dependency = Math.max(dependency, l.dependency());
         }
         return read(new Result.Array(values), dependency);
+    }
+
+    /**
+     * ADR-009, section 7: one write for every pair, so one seq, one record and one reply; one
+     * {@code Put} per distinct key with its last value, in the order of last occurrence, with no
+     * expiry (an existing TTL is cleared, as by {@code SET}). It always gets a seq, like {@code SET}.
+     */
+    private Session.Slot mset(Command.Mset m) {
+        LinkedHashMap<Key, byte[]> last = new LinkedHashMap<>();
+        for (Command.Mset.Pair p : m.pairs()) {
+            last.remove(p.key()); // a later occurrence moves the key to its place
+            last.put(p.key(), p.value());
+        }
+        List<Effect> effects = new ArrayList<>(last.size());
+        for (Map.Entry<Key, byte[]> e : last.entrySet()) {
+            effects.add(new Effect.Put(e.getKey(), e.getValue(), Expiry.NONE));
+        }
+        return write(effects, Result.OK);
     }
 
     /** ADR-009, section 5: PTTL is at - now; TTL rounds half up to seconds. */

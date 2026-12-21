@@ -169,6 +169,43 @@ public sealed interface Command {
         }
     }
 
+    /**
+     * {@code MSET key value [key value ...]}: the pairs as sent, a key named twice included. The
+     * executor writes them as one write (one seq, one record, one reply), one {@link Effect.Put} per
+     * distinct key with its last value and no expiry (ADR-009, section 7).
+     */
+    record Mset(List<Pair> pairs) implements Command {
+        /** One key and the value sent with it. */
+        public record Pair(Key key, byte[] value) {
+            public Pair {
+                Objects.requireNonNull(key, "key");
+                Objects.requireNonNull(value, "value");
+            }
+        }
+
+        public Mset {
+            pairs = List.copyOf(pairs);
+            if (pairs.isEmpty()) {
+                throw new IllegalArgumentException("MSET needs at least one pair");
+            }
+        }
+
+        @Override
+        public boolean writeClass() {
+            return true;
+        }
+
+        /** Every pair's key and value: a repeated key only makes the write smaller. */
+        @Override
+        public long mostStagedBytes() {
+            long bytes = 0;
+            for (Pair p : pairs) {
+                bytes += p.key().length() + (long) p.value().length;
+            }
+            return bytes;
+        }
+    }
+
     /** {@code TTL key} (seconds) or {@code PTTL key} (milliseconds). */
     record Ttl(Key key, TimeUnit unit) implements Command {
         public Ttl {
