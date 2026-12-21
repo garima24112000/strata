@@ -26,8 +26,12 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Parallel clients over sockets, commits released at random, one failure part-way. Afterwards every
- * reply each client received is checked against the history rebuilt from seq and position
+ * reply each client received is checked against the history rebuilt from seq, position and time
  * ({@link HistoryChecker}). A new seed each run; a failure prints it.
+ *
+ * <p>Time (ADR-009): the executor's clock is frozen and moves 1 ms on every reading, so keys set with
+ * short times expire during the run, counted in commands rather than real time; the controller also
+ * moves it back now and then, which the floor must absorb. Expiry commands are in the mix.
  */
 class ParallelClientsTest {
     private static final int CLIENTS = 8;
@@ -45,6 +49,8 @@ class ParallelClientsTest {
                 byConnection.computeIfAbsent(id, x -> new ArrayList<>()).add(new Object[] {command, reply});
         ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
         try (TestServer t = new TestServer(ServerConfig.defaults(), ControllableCommitStage.paused(), observer)) {
+            t.clock.freeze();
+            t.clock.tickPerReading(true);
             AtomicInteger progress = new AtomicInteger();
             List<Future<List<Object[]>>> clients = new ArrayList<>();
             for (int i = 0; i < CLIENTS; i++) {
@@ -69,6 +75,9 @@ class ParallelClientsTest {
                 if (!t.stage.awaitSubmitted(reported + 1, java.time.Duration.ofMillis(20))) {
                     continue;
                 }
+                if (random.nextInt(10) == 0) {
+                    t.clock.back(random.nextInt(100)); // the floor holds the executor's time
+                }
                 if (!failed && progress.get() >= CLIENTS * COMMANDS / 2) {
                     t.stage.failNow();
                     failed = true;
@@ -91,6 +100,11 @@ class ParallelClientsTest {
             long uncertain = ops.stream().filter(o -> o.seq() >= failure).count();
             long rejected = ops.stream().filter(o -> o.received() instanceof Result.Err e && e.text().startsWith("READONLY")).count();
             assertTrue(ok > 0 && rejected > 0, context + ": committed " + ok + ", uncertain " + uncertain + ", rejected " + rejected);
+            long ttlsSeen = ops.stream().filter(o -> o.command() instanceof Command.Ttl
+                    && o.received() instanceof Result.Int n && n.value() >= 0).count();
+            long expiresApplied = ops.stream().filter(o -> o.command() instanceof Command.Expire && o.seq() != 0).count();
+            assertTrue(ttlsSeen > 0 && expiresApplied > 0, context + ": the run saw keys with an expiry (TTL replies "
+                    + ttlsSeen + ", EXPIRE writes " + expiresApplied + ")");
         } finally {
             pool.shutdownNow();
         }
@@ -123,13 +137,38 @@ class ParallelClientsTest {
 
     private static String[] randomCommand(Random r, int client, int i) {
         String k = KEYS[r.nextInt(KEYS.length)];
-        return switch (r.nextInt(6)) {
-            case 0, 1 -> new String[] {"SET", k, client + "." + i};
-            case 2 -> new String[] {"GET", k};
-            case 3 -> new String[] {"DEL", k, KEYS[r.nextInt(KEYS.length)]};
-            case 4 -> new String[] {"EXISTS", k, KEYS[r.nextInt(KEYS.length)], k};
+        String v = client + "." + i;
+        return switch (r.nextInt(11)) {
+            case 0, 1 -> new String[] {"SET", k, v};
+            case 2 -> setWithOptions(r, k, v);
+            case 3, 4 -> new String[] {"GET", k};
+            case 5 -> new String[] {"DEL", k, KEYS[r.nextInt(KEYS.length)]};
+            case 6 -> new String[] {"EXISTS", k, KEYS[r.nextInt(KEYS.length)], k};
+            case 7 -> r.nextBoolean() ? new String[] {"PEXPIRE", k, Integer.toString(r.nextInt(400) - 20)}
+                    : new String[] {"EXPIRE", k, Integer.toString(r.nextInt(3) - 1)};
+            case 8 -> new String[] {r.nextBoolean() ? "TTL" : "PTTL", k};
+            case 9 -> new String[] {"PERSIST", k};
             default -> new String[] {"PING"};
         };
+    }
+
+    /** {@code SET} with NX or XX or neither, and PX (a few hundred ms, so it expires during the run) or EX or neither. */
+    private static String[] setWithOptions(Random r, String k, String v) {
+        List<String> args = new ArrayList<>(List.of("SET", k, v));
+        switch (r.nextInt(3)) {
+            case 0 -> args.add("NX");
+            case 1 -> args.add("XX");
+            default -> { }
+        }
+        switch (r.nextInt(3)) {
+            case 0 -> args.addAll(List.of("PX", Integer.toString(1 + r.nextInt(300))));
+            case 1 -> args.addAll(List.of("EX", "1"));
+            default -> { }
+        }
+        if (args.size() == 6 && r.nextBoolean()) { // both a condition and a time
+            args.add(args.remove(3)); // option order does not matter
+        }
+        return args.toArray(String[]::new);
     }
 
     /** Pairs one client's commands and received replies with the server's seq and position for each. */
@@ -154,7 +193,7 @@ class ParallelClientsTest {
             Reply reply = (Reply) server.get(i)[1];
             Result received = HistoryChecker.toResult((RespValue) sent.get(i)[1]);
             assertEquals(reply.result(), received, context + ": what the server wrote is what client " + client + " read");
-            ops.add(new Op(client, i, command, received, reply.seq(), reply.position()));
+            ops.add(new Op(client, i, command, received, reply.seq(), reply.position(), reply.time()));
         }
         return ops;
     }
