@@ -1,0 +1,13 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index f637ba8..9a4caae 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -832,7 +832,7 @@ public final class CommandExecutor implements AutoCloseable {
+         for (int i = 0; i < values.length; i++) {
+             Lookup l = lookup(keys.get(i));
+             values[i] = l.value();
+-            dependency = Math.max(dependency, l.dependency());
++            dependency = l.dependency();
+         }
+         return read(new Result.Array(values), dependency);
+     }

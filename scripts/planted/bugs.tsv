@@ -59,3 +59,11 @@ E20	E20-slice-interval-100.patch	:engine:test	ActiveExpiryTest.expiredKeysHeldLe
 E21	E21-timed-park-trusts-the-permit.patch	:engine:test	ExecutorWakeupTest.aReportMadeWhileACallbackWaitsForALockIsAppliedDuringATimedPark	fail	The timed park waits on the permit until its deadline without checking the wake-up flag, so a report made while a callback waits for a lock is lost
 E22	E22-removal-ignores-the-pending-head-time.patch	:engine:test	ActiveExpiryTest.anExpiredEntryOlderThanAPendingRecordIsKept	fail	The leader removes an expired entry without comparing its expiry with the time of the pending log's head
 E24	E24-slices-run-while-blocked.patch	:engine:test	ActiveExpiryTest.noSlicesWhileEveryExpiredKeyIsBlocked	fail	Slices keep running while every expired key found is blocked
+E8	E8-failed-incr-without-dependency.patch	:engine:test	CounterTest.incrErrorOnAPendingValueDependsOnIt	fail	A failed INCR (not an integer, or overflow) replies with no dependency: its error is released before the write it read commits
+E9	E9-unchecked-increment.patch	:engine:test	CounterTest.incrementsThatOverflowFailAndChangeNothing	fail	Increments use unchecked +, so an overflow wraps around instead of failing
+E10	E10-lenient-integers.patch	:engine:test	IntegerParsingTest.onlyRedisCanonicalIntegersAreAccepted	fail	The strict integer parser accepts a leading + and leading zeros
+E13	E13-mget-last-key-dependency.patch	:engine:test	MgetTest.mgetDependsOnTheHighestPendingSeqItRead	fail	MGET's dependency is its last key's, not the highest among the keys it read
+E16	E16-counter-credit-request-bytes-only.patch	:server:test	CounterCommandsTest.anIncrementThatGrowsItsValueNeverReturnsMoreThanItTook	fail	A counter's write credit is its request bytes only, less than it can stage
+E16L	E16-counter-credit-request-bytes-only.patch	:server:testEventLoop	CounterCommandsTest.anIncrementThatGrowsItsValueNeverReturnsMoreThanItTook	fail	E16 against the event loop
+E23	E23-array-reply-in-one-buffer.patch	:server:test	MgetCommandsTest.aReplyAboveTwoGiBIsStreamed	fail	An array reply is encoded into one buffer sized by the whole reply
+E23L	E23-array-reply-in-one-buffer.patch	:server:testEventLoop	MgetCommandsTest.aReplyAboveTwoGiBIsStreamed	fail	E23 against the event loop

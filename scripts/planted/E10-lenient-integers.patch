@@ -1,0 +1,28 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/StrictInteger.java b/engine/src/main/java/io/github/garima24112000/strata/engine/StrictInteger.java
+index 8bd81c0..529771b 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/StrictInteger.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/StrictInteger.java
+@@ -19,13 +19,10 @@ public final class StrictInteger {
+             return false;
+         }
+         boolean negative = bytes[0] == '-';
+-        int start = negative ? 1 : 0;
++        int start = negative || bytes[0] == '+' ? 1 : 0;
+         if (start == n) {
+             return false; // "-"
+         }
+-        if (bytes[start] == '0') {
+-            return n == 1; // "0" only; not "-0", "00", "01"
+-        }
+         // Accumulate negatively, so Long.MIN_VALUE fits.
+         long value = 0;
+         for (int i = start; i < n; i++) {
+@@ -48,7 +45,7 @@ public final class StrictInteger {
+         }
+         boolean negative = bytes[0] == '-';
+         long value = 0;
+-        for (int i = negative ? 1 : 0; i < bytes.length; i++) {
++        for (int i = negative || bytes[0] == '+' ? 1 : 0; i < bytes.length; i++) {
+             value = value * 10 - (bytes[i] - '0');
+         }
+         return negative ? value : -value;
