@@ -57,4 +57,39 @@ class ExecutorWakeupTest {
             assertEquals(2, c.awaitReplies(2, Duration.ofSeconds(5)).size(), "b's reply is released without any other event");
         }
     }
+
+    /**
+     * The same interleaving while the idle executor's park has a time limit (ADR-009, section 4): a
+     * key that can expire is committed first, and the idle tick is one hour, so the timed park must
+     * still end on the wake-up flag, not on the permit or the deadline (planted E21).
+     */
+    @Test
+    void aReportMadeWhileACallbackWaitsForALockIsAppliedDuringATimedPark() throws Exception {
+        try (Harness h = new Harness()) {
+            Client setup = h.client();
+            setup.send(Cmd.setPx("z", "v", Duration.ofHours(2).toMillis()));
+            h.sync();
+            h.stage.releaseAll();
+            h.sync();
+            assertEquals(1, (int) h.view(StoreView::volatileCount), "the idle executor parks with a time limit");
+            Client c = h.client();
+            ReentrantLock lock = new ReentrantLock();
+            lock.lock();
+            try {
+                h.executor.submit(c.session, set("a", "1"), new BlockingTicket(lock));
+                h.executor.submit(c.session, set("b", "2"), new TicketTest.RecordingTicket());
+                assertTrue(h.stage.awaitSubmitted(3, Duration.ofSeconds(10)));
+                h.stage.releaseThrough(2); // the executor releases a's reply and waits in its callback
+                long end = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+                while (!lock.hasQueuedThreads()) {
+                    assertTrue(System.nanoTime() < end, "the executor never reached the callback");
+                    Thread.onSpinWait();
+                }
+                h.stage.releaseThrough(3); // reported (and unparked) while the executor waits for the lock
+            } finally {
+                lock.unlock();
+            }
+            assertEquals(2, c.awaitReplies(2, Duration.ofSeconds(5)).size(), "b's reply is released without any other event");
+        }
+    }
 }
