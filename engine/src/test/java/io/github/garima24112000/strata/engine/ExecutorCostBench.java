@@ -21,8 +21,11 @@ import java.util.function.LongFunction;
  * are dropped as they are released, inside the session's sink.
  *
  * <p>Cases: {@code get-hit} (1,000,000 committed keys, then {@code GET} of random existing keys),
- * {@code set-new} ({@code SET} of new keys), and {@code clock} (one {@code System.currentTimeMillis()}
- * call, timed in a loop on this thread).
+ * {@code set-new} ({@code SET} of new keys), {@code get-hit-px} and {@code set-new-px} (the same with every
+ * key set with {@code PX 3600000}, so each lookup finds an expiring entry and each write adds one to
+ * the volatile set), and {@code clock} (one {@code System.currentTimeMillis()} call, timed in a loop
+ * on this thread). The first two and {@code clock} are the cases of the version run on the code
+ * before step 4.1.
  */
 public final class ExecutorCostBench {
     private static final int KEYS = 1_000_000;
@@ -38,7 +41,15 @@ public final class ExecutorCostBench {
         byte[] value = "v".getBytes(StandardCharsets.UTF_8);
         report("get-hit", i -> new Command.Get(key(i % KEYS)), KEYS, value, true);
         report("set-new", i -> new Command.Set(key(KEYS + i), value), 0, value, false);
+        report("get-hit-px", i -> new Command.Get(key(i % KEYS)), KEYS, value, true, HOUR);
+        report("set-new-px", i -> px(key(KEYS + i), value), 0, value, false, HOUR);
         clock();
+    }
+
+    private static final long HOUR = 3_600_000;
+
+    private static Command px(Key key, byte[] value) {
+        return new Command.Set(key, value, Command.Condition.ALWAYS, HOUR, Command.TimeUnit.MILLISECONDS);
     }
 
     static Key key(long i) {
@@ -47,9 +58,15 @@ public final class ExecutorCostBench {
 
     private static void report(String name, LongFunction<Command> command, int preload, byte[] value, boolean shuffle)
             throws Exception {
+        report(name, command, preload, value, shuffle, 0);
+    }
+
+    /** {@code preloadTtl}: the preloaded keys' PX, or 0 for none. */
+    private static void report(String name, LongFunction<Command> command, int preload, byte[] value, boolean shuffle,
+            long preloadTtl) throws Exception {
         List<Double> perCommand = new ArrayList<>();
         for (int round = 0; round < ROUNDS; round++) {
-            perCommand.add(round(command, preload, value, shuffle, round));
+            perCommand.add(round(command, preload, value, shuffle, round, preloadTtl));
         }
         List<Double> measured = new ArrayList<>(perCommand.subList(1, perCommand.size()));
         measured.sort(null);
@@ -57,8 +74,8 @@ public final class ExecutorCostBench {
                 measured.get(measured.size() / 2), measured.stream().map(d -> String.format(Locale.ROOT, "%.1f", d)).toList());
     }
 
-    private static double round(LongFunction<Command> command, int preload, byte[] value, boolean shuffle, int round)
-            throws Exception {
+    private static double round(LongFunction<Command> command, int preload, byte[] value, boolean shuffle, int round,
+            long preloadTtl) throws Exception {
         List<Throwable> fatals = new CopyOnWriteArrayList<>();
         CommandExecutor executor = new CommandExecutor(new ImmediateCommitStage(), fatals::add);
         // Replies are dropped as they are released (on the executor thread), so they do not pile up.
@@ -67,7 +84,7 @@ public final class ExecutorCostBench {
         holder[0] = session;
         executor.start();
         for (int i = 0; i < preload; i++) {
-            executor.submit(session, new Command.Set(key(i), value));
+            executor.submit(session, preloadTtl == 0 ? new Command.Set(key(i), value) : px(key(i), value));
         }
         executor.call(v -> null).get(60, TimeUnit.SECONDS);
         drain(session);
