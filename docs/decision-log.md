@@ -497,3 +497,12 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   requires Strata's outcome to be identical on both connection layers.
 - Alternatives considered: comparing by range only against Redis (the layer check would then fail
   whenever a millisecond passed differently in the two runs).
+
+### 2026-12-20 · Step 4.2 · The level-off test's bound is 14,000 keys, not 1.5 · V
+- Decision: `ActiveExpiryTest.expiredKeysHeldLevelOffUnderSteadyCreation` allows at most 14,000 keys
+  held (V = 10,000), against ADR-009's 1.5 · V = 15,000.
+- Why: since step 4.1 the run is deterministic and holds 13,364 and 13,360 keys (13,333 predicted),
+  so 15,000 caught only a regression of more than 12%. 14,000 is within ADR-009's 1.5 · V and
+  catches about 5%. Planted E20 still fails it (79,361 and 220,116 keys held).
+- Alternatives considered: a bound closer to the count (13,500), which would make the test depend
+  on the seed and the sampling order rather than on the rate.
