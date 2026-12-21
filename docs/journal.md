@@ -1093,3 +1093,24 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - The full run at the section's close, on cb96c47: all 70 bugs caught by their named tests, and the
   unpatched code passed every test task first. Results log, 2026-12-21.
 - Planted or real: planted.
+
+### 2026-12-21 · Step 4.3 · Step 4.1's throughput drop was mostly load; pipelined SET on threads stays lower
+- Symptom: step 4.1's before/after check (2 rounds each, every run BUSY, load 3.8–5.8) put the branch
+  1–6% below main in 7 of 8 throughput cases. Rerun after a restart with swap 0 and 8 rounds per
+  commit, alternated: 6 of the 8 cases are within ±1.5% of main. Threads `SET -P 16` is 6.6% lower
+  with ranges that do not overlap (573–637 against 637–686 thousand/s) and threads `GET -P 16` 4.2%
+  lower with overlapping ranges; every event-loop case is within 1.2%. Under ADR-001's rule none of
+  the 16 comparisons is a real difference (the threshold is 10%). All 8 branch rounds of threads
+  `SET -P 16` are below the README's quick-check range (644–704).
+- How found: the section's closing bench-servers comparison (results log, 2026-12-21).
+- Minimal reproduction: `scripts/bench-servers.sh --quick` in worktrees at 13c3b5b and 8e26d0d,
+  alternated, at least 4 invocations each, on a quiet machine; compare threads `SET -P 16`.
+- Root cause: not established; nothing was changed. The candidate is the executor's per-command
+  cost for `SET` measured in step 4.1 (435 → 481 ns median, +46 ns: the extra expiry work per write).
+  Pipelined on the threads layer, at about 1.5 µs per request, +46 ns accounts for about 3% if the
+  executor thread is the limit there; the event loop's pipelined `SET` does not move, which fits a
+  limit elsewhere on that layer. The remaining 3–4% and the higher p99 of threads `SET -P 16`
+  (1.59 → 1.86 ms, ranges overlapping) are not explained.
+- Fix commit: none; below ADR-001's threshold for a real difference.
+- Regression test: none; a measurement.
+- Planted or real: real (a measurement; no bug).
