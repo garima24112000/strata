@@ -145,7 +145,11 @@ class ActiveExpiryTest {
         }
     }
 
-    /** E-1: a Put whose expiry has passed is applied at commit; the Expire after it finds the entry. */
+    /**
+     * E-1: a Put whose expiry has passed is applied at commit; the Expire after it finds the entry.
+     * A command runs after the clock moves, so that the executor's own time, not only the clock, is
+     * past the Put's expiry when the commit is applied (planted E18 compares with that time).
+     */
     @Test
     void commitApplicationIgnoresTheClock() {
         try (Harness h = new Harness()) {
@@ -153,6 +157,10 @@ class ActiveExpiryTest {
             c.send(setPx("k", "v", 10), pexpire("k", 1_000)); // seqs 1 and 2, both pending
             h.sync();
             h.clock.advance(100); // the Put's expiry (S + 10) has passed before it commits
+            Client other = h.client();
+            other.send(Cmd.ping()); // the executor reads the clock: its time is now S + 100
+            h.sync();
+            assertEquals(S + 100, (long) h.view(StoreView::now));
             h.stage.releaseAll();
             c.send(get("k"));
             h.sync();
