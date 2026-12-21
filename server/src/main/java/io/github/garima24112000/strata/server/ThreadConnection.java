@@ -167,7 +167,7 @@ final class ThreadConnection extends Connection {
         }
         ticket.tookCommand(bytes);
         if (command.writeClass()) {
-            long credit = Math.min(bytes, server.config.pendingWriteBytes());
+            long credit = Math.min(CommandCodec.writeCredit(command, bytes), server.config.pendingWriteBytes());
             if (!server.credits.acquirePendingWrite(credit, credits)) {
                 ticket.abandoned();
                 return false;

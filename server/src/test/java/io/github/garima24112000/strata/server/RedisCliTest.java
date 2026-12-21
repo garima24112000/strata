@@ -39,8 +39,30 @@ class RedisCliTest {
         try (TestServer t = new TestServer()) {
             assertEquals("(error) ERR unknown command 'INCR', with args beginning with: 'k' \n", out(t, "--no-raw", "INCR", "k"));
             assertEquals("(error) ERR wrong number of arguments for 'get' command\n", out(t, "--no-raw", "GET"));
-            assertEquals("(error) ERR SET option EX is not supported yet; only SET key value is\n",
-                    out(t, "--no-raw", "SET", "k", "v", "EX", "10"));
+            assertEquals("(error) ERR SET option KEEPTTL is not supported\n",
+                    out(t, "--no-raw", "SET", "k", "v", "KEEPTTL"));
+        }
+    }
+
+    /** ADR-009: expiry commands from redis-cli, with the executor's clock frozen and moved by the test. */
+    @Test
+    void expiryCommands() throws Exception {
+        try (TestServer t = new TestServer()) {
+            t.clock.freeze();
+            assertEquals("OK\n", out(t, "SET", "k", "v", "EX", "100"));
+            assertEquals("100\n", out(t, "TTL", "k"));
+            assertEquals("100000\n", out(t, "PTTL", "k"));
+            assertEquals("1\n", out(t, "PERSIST", "k"));
+            assertEquals("-1\n", out(t, "TTL", "k"));
+            assertEquals("1\n", out(t, "PEXPIRE", "k", "1500"));
+            assertEquals("2\n", out(t, "TTL", "k"), "1,500 ms rounds to 2 s, as in Redis");
+            assertEquals("(nil)\n", out(t, "--no-raw", "SET", "k", "w", "NX"));
+            t.clock.advance(1_501);
+            assertEquals("(nil)\n", out(t, "--no-raw", "GET", "k"));
+            assertEquals("-2\n", out(t, "TTL", "k"));
+            assertEquals("OK\n", out(t, "SET", "k", "w", "NX", "PX", "10"));
+            assertEquals("0\n", out(t, "EXPIRE", "missing", "10"));
+            assertEquals("(error) ERR invalid expire time in 'set' command\n", out(t, "--no-raw", "SET", "k", "v", "EX", "0"));
         }
     }
 

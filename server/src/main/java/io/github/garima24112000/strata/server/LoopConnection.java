@@ -388,7 +388,8 @@ final class LoopConnection extends Connection implements LoopWakeups.Ready {
         }
         if (p.stage == Stage.PENDING_WRITE) {
             if (p.request == null) {
-                p.request = server.credits.requestPendingWrite(Math.min(p.bytes, server.config.pendingWriteBytes()), credits,
+                p.request = server.credits.requestPendingWrite(Math.min(CommandCodec.writeCredit(p.command, p.bytes),
+                        server.config.pendingWriteBytes()), credits,
                         this::wake);
             }
             switch (p.request.poll()) {

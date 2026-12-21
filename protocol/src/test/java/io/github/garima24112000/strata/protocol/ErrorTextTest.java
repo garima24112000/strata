@@ -45,6 +45,17 @@ class ErrorTextTest {
         assertEquals(2 + 32 * 4 + 3, worst.length());
     }
 
+    /** ADR-009, section 5: option names are shown bare, as Redis does, but escaped and capped the same way. */
+    @Test
+    void showBareEscapesWithoutQuotes() {
+        assertEquals("KEEPTTL", ErrorText.showBare(bytes("KEEPTTL")));
+        assertEquals("a\\x0d\\x0a\\x27b", ErrorText.showBare(bytes("a\r\n'b")));
+        assertEquals("a".repeat(32) + "...", ErrorText.showBare(TestSupport.repeat('a', 1000)));
+        for (int i = 0; i < 256; i++) {
+            ErrorText.error("ERR Unsupported option " + ErrorText.showBare((byte) i));
+        }
+    }
+
     @Test
     void errorRejectsTextThatIsNotPrintableAscii() {
         assertThrows(IllegalArgumentException.class, () -> ErrorText.error("ERR bad\r"));

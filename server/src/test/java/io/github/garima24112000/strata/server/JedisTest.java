@@ -38,6 +38,29 @@ class JedisTest {
         }
     }
 
+    /** ADR-009: Jedis's expiry calls, with the executor's clock frozen and moved by the test. */
+    @Test
+    void expiryCommands() throws Exception {
+        try (TestServer t = new TestServer(); Jedis j = jedis(t)) {
+            t.clock.freeze();
+            assertEquals("OK", j.set("k", "v", redis.clients.jedis.params.SetParams.setParams().ex(100)));
+            assertEquals(100L, j.ttl("k"));
+            assertEquals(100_000L, j.pttl("k"));
+            assertEquals(1L, j.persist("k"));
+            assertEquals(-1L, j.ttl("k"));
+            assertEquals(0L, j.persist("k"));
+            assertEquals(1L, j.expire("k", 10));
+            assertEquals(1L, j.pexpire("k", 20_000));
+            assertEquals(20_000L, j.pttl("k"));
+            assertNull(j.set("k", "w", redis.clients.jedis.params.SetParams.setParams().nx()));
+            assertEquals("OK", j.set("k", "w", redis.clients.jedis.params.SetParams.setParams().xx().px(5)));
+            t.clock.advance(6);
+            assertNull(j.get("k"));
+            assertEquals(-2L, j.ttl("k"));
+            assertEquals(0L, j.expire("k", 10));
+        }
+    }
+
     @Test
     void pipelineOfManyCommands() throws Exception {
         try (TestServer t = new TestServer(); Jedis j = jedis(t)) {

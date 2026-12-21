@@ -44,14 +44,14 @@ class CommandsTest {
         try (TestServer t = new TestServer()) {
             RespClient c = t.client();
             c.send(new String[] {"GET"}, new String[] {"PING", "a", "b"}, new String[] {"SET", "k"},
-                    new String[] {"SET", "k", "v", "EX", "10"}, new String[] {"SET", "k", "v", "bogus"},
+                    new String[] {"SET", "k", "v", "KEEPTTL"}, new String[] {"SET", "k", "v", "bogus"},
                     new String[] {"FLUSHALL", "x"}, new String[] {"DEL"}, new String[] {"EXISTS"}, new String[] {"ECHO"},
                     new String[] {"PING"});
             assertEquals(List.of(
                     "-ERR wrong number of arguments for 'get' command\r\n",
                     "-ERR wrong number of arguments for 'ping' command\r\n",
                     "-ERR wrong number of arguments for 'set' command\r\n",
-                    "-ERR SET option EX is not supported yet; only SET key value is\r\n",
+                    "-ERR SET option KEEPTTL is not supported\r\n",
                     "-ERR syntax error\r\n",
                     "-ERR unknown command 'FLUSHALL', with args beginning with: 'x' \r\n",
                     "-ERR wrong number of arguments for 'del' command\r\n",

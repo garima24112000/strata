@@ -25,6 +25,14 @@ public final class ErrorText {
         return "'" + escape(clientBytes, MAX_SHOWN_BYTES) + "'";
     }
 
+    /**
+     * Client bytes escaped as {@link #show} does, without the quotes: for error texts where Redis
+     * prints the client's word bare ({@code ERR Unsupported option FOO}, ADR-009, section 5).
+     */
+    public static String showBare(byte... clientBytes) {
+        return escape(clientBytes, MAX_SHOWN_BYTES);
+    }
+
     /** An error value from text that must be printable ASCII (0x20 to 0x7E); anything else is rejected. */
     public static ErrorValue error(String text) {
         for (int i = 0; i < text.length(); i++) {
