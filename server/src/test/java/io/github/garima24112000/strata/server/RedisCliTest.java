@@ -83,6 +83,16 @@ class RedisCliTest {
         }
     }
 
+    /** ADR-009, section 7: MSET from redis-cli, its repeated key and its arity error, as redis-cli prints them. */
+    @Test
+    void mset() throws Exception {
+        try (TestServer t = new TestServer()) {
+            assertEquals("OK\n", out(t, "MSET", "x", "1", "y", "2", "x", "3"));
+            assertEquals("1) \"3\"\n2) \"2\"\n3) \"3\"\n", out(t, "--no-raw", "MGET", "x", "y", "x"));
+            assertEquals("(error) ERR wrong number of arguments for 'mset' command\n", out(t, "--no-raw", "MSET", "x"));
+        }
+    }
+
     /** {@code printf ... | redis-cli}: commands from standard input, one per line, answered in order. */
     @Test
     void pipedInput() throws Exception {

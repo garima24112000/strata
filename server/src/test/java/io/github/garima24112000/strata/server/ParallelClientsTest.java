@@ -33,7 +33,10 @@ import org.junit.jupiter.api.Test;
  * short times expire during the run, counted in commands rather than real time; the controller also
  * moves it back now and then, which the floor must absorb. Expiry commands are in the mix, and so
  * are counters (on integer values, values near either end of 64 bits, and values that are not
- * integers) and MGET (ADR-009, section 11).
+ * integers), MGET and MSET (ADR-009, section 11). The failure always falls on an {@code MSET}: at
+ * the failure point the controller sends one of every key on its own connection, and fails the stage
+ * at that {@code MSET}'s seq, so readers that saw any of its keys must get {@code -UNCERTAIN} and later
+ * reads must see none of it.
  */
 class ParallelClientsTest {
     private static final int CLIENTS = 8;
@@ -69,9 +72,19 @@ class ParallelClientsTest {
                     }
                 }));
             }
-            // The controller: random commits while clients run; one failure half-way.
+            // The controller: random commits while clients run; one failure half-way, at its own MSET.
             Random random = new Random(seed);
             boolean failed = false;
+            RespClient controller = t.client();
+            controller.send("ECHO", "client-" + CLIENTS);
+            List<Object[]> controllerSent = new ArrayList<>();
+            controllerSent.add(new Object[] {new String[] {"ECHO", "client-" + CLIENTS}, controller.read()});
+            String[] failingMset = new String[1 + 2 * KEYS.length];
+            failingMset[0] = "MSET";
+            for (int k = 0; k < KEYS.length; k++) {
+                failingMset[1 + 2 * k] = KEYS[k];
+                failingMset[2 + 2 * k] = "failing." + k;
+            }
             while (!clients.stream().allMatch(Future::isDone)) {
                 long reported = t.stage.highestReported();
                 if (!t.stage.awaitSubmitted(reported + 1, java.time.Duration.ofMillis(20))) {
@@ -81,7 +94,16 @@ class ParallelClientsTest {
                     t.clock.back(random.nextInt(100)); // the floor holds the executor's time
                 }
                 if (!failed && progress.get() >= CLIENTS * COMMANDS / 2) {
-                    t.stage.failNow();
+                    controller.send(failingMset);
+                    long seq = 0;
+                    while (seq == 0) {
+                        assertTrue(t.stage.awaitSubmitted(t.stage.highestSubmitted() + 1, TestServer.LIMIT)
+                                || seqOf(t.stage, "failing.0") != 0, context + ": the controller's MSET was submitted");
+                        seq = seqOf(t.stage, "failing.0");
+                    }
+                    t.stage.failAt(seq);
+                    t.stage.releaseThrough(seq); // commits everything before it, then fails from it
+                    controllerSent.add(new Object[] {failingMset, controller.read()});
                     failed = true;
                 } else if (!failed) {
                     long submitted = t.stage.highestSubmitted();
@@ -96,6 +118,9 @@ class ParallelClientsTest {
                 List<Object[]> sent = clients.get(i).get(TestServer.LIMIT.toMillis(), TimeUnit.MILLISECONDS);
                 ops.addAll(collect(i, sent, context));
             }
+            List<Op> controllerOps = collect(CLIENTS, controllerSent, context);
+            assertEquals(failure, controllerOps.get(0).seq(), context + ": the stage failed at the controller's MSET");
+            ops.addAll(controllerOps);
             List<String> problems = HistoryChecker.check(ops, failure);
             assertEquals(List.of(), problems, context);
             long ok = ops.stream().filter(o -> o.seq() != 0 && o.seq() < failure).count();
@@ -111,6 +136,8 @@ class ParallelClientsTest {
             long counterErrors = ops.stream().filter(o -> o.command() instanceof Command.Incr
                     && o.received() instanceof Result.Err e && e.text().startsWith("ERR")).count();
             long mgets = ops.stream().filter(o -> o.received() instanceof Result.Array).count();
+            long msets = ops.stream().filter(o -> o.command() instanceof Command.Mset && o.seq() != 0).count();
+            assertTrue(msets > 1, context + ": the run saw MSETs that wrote (" + msets + ")");
             assertTrue(counted > 0 && counterErrors > 0 && mgets > 0, context + ": the run saw counters that wrote ("
                     + counted + "), counters that failed (" + counterErrors + ") and MGET replies (" + mgets + ")");
         } finally {
@@ -146,7 +173,7 @@ class ParallelClientsTest {
     private static String[] randomCommand(Random r, int client, int i) {
         String k = KEYS[r.nextInt(KEYS.length)];
         String v = client + "." + i;
-        return switch (r.nextInt(15)) {
+        return switch (r.nextInt(16)) {
             case 0, 1 -> new String[] {"SET", k, v};
             case 2 -> setWithOptions(r, k, v);
             case 3, 4 -> new String[] {"GET", k};
@@ -175,8 +202,30 @@ class ParallelClientsTest {
                 }
                 yield mget;
             }
+            case 14 -> {
+                String[] mset = new String[1 + 2 * (1 + r.nextInt(4))]; // a key may be named twice
+                mset[0] = "MSET";
+                for (int j = 1; j < mset.length; j += 2) {
+                    mset[j] = KEYS[r.nextInt(KEYS.length)];
+                    mset[j + 1] = v + "." + j;
+                }
+                yield mset;
+            }
             default -> new String[] {"PING"};
         };
+    }
+
+    /** The seq of the submitted record that puts {@code value}, or 0. */
+    private static long seqOf(ControllableCommitStage stage, String value) {
+        for (io.github.garima24112000.strata.engine.CommitRecord r : stage.submittedRecords()) {
+            for (io.github.garima24112000.strata.engine.Effect e : r.effects()) {
+                if (e instanceof io.github.garima24112000.strata.engine.Effect.Put p
+                        && java.util.Arrays.equals(p.value(), value.getBytes(java.nio.charset.StandardCharsets.US_ASCII))) {
+                    return r.seq();
+                }
+            }
+        }
+        return 0;
     }
 
     /** {@code SET} with NX or XX or neither, and PX (a few hundred ms, so it expires during the run) or EX or neither. */

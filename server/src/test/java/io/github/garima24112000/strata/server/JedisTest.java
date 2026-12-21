@@ -85,6 +85,22 @@ class JedisTest {
         }
     }
 
+    /** ADR-009, section 7: Jedis's mset, a repeated key, the TTL cleared, and the arity error. */
+    @Test
+    void msetAndMget() throws Exception {
+        try (TestServer t = new TestServer(); Jedis j = jedis(t)) {
+            t.clock.freeze();
+            assertEquals("OK", j.set("a", "0", redis.clients.jedis.params.SetParams.setParams().ex(100)));
+            assertEquals("OK", j.mset("a", "1", "b", "2", "a", "3"));
+            assertEquals(java.util.Arrays.asList("3", "2", null), j.mget("a", "b", "c"));
+            assertEquals(-1L, j.ttl("a"), "MSET clears the TTL");
+            redis.clients.jedis.exceptions.JedisDataException arity = org.junit.jupiter.api.Assertions.assertThrows(
+                    redis.clients.jedis.exceptions.JedisDataException.class, () -> j.sendCommand(redis.clients.jedis.Protocol.Command.MSET, "a", "1", "b")); // j.mset checks pairs itself
+            assertEquals("ERR wrong number of arguments for 'mset' command", arity.getMessage());
+            assertEquals("3", j.get("a"), "the connection is still usable and nothing changed");
+        }
+    }
+
     @Test
     void pipelineOfManyCommands() throws Exception {
         try (TestServer t = new TestServer(); Jedis j = jedis(t)) {
