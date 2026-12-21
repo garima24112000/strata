@@ -186,6 +186,7 @@ public final class CompatCompare {
         c.add(send("errors", "error-then-more", cmd("GET"), cmd("PING")));
 
         expiryCases(c);
+        counterAndMgetCases(c);
 
         // Inline commands
         c.add(send("inline", "inline-ping", raw("PING\r\n")));
@@ -323,6 +324,63 @@ public final class CompatCompare {
         c.add(send(g, "set-exat-pxat", cmd("SET", "t26", "v", "EXAT", "9999999999"), cmd("SET", "t26", "v", "PXAT", "9999999999999")));
         c.add(send(g, "expire-nx-xx-gt-lt", cmd("SET", "t27", "v"), cmd("EXPIRE", "t27", "10", "NX"),
                 cmd("PEXPIRE", "t27", "10", "gt"), cmd("EXPIRE", "t27", "10", "XX", "LT")));
+    }
+
+    /**
+     * ADR-009, sections 6 and 7: the rows about counters and MGET that do not depend on time (TTLs
+     * only where rounding absorbs the delay; an expired key after a 50 ms pause), and DECRBY, which
+     * stays unknown (question Q11; a listed difference).
+     */
+    private static void counterAndMgetCases(List<Case> c) {
+        String g = "counters";
+        c.add(send(g, "counter-absent-counts-from-zero", cmd("INCR", "n1"), cmd("DECR", "n1b"), cmd("INCRBY", "n1c", "7"),
+                cmd("GET", "n1"), cmd("GET", "n1b"), cmd("GET", "n1c"), cmd("TTL", "n1")));
+        c.add(send(g, "counter-reply-and-digits", cmd("SET", "n2", "5"), cmd("INCR", "n2"), cmd("DECR", "n2"),
+                cmd("INCRBY", "n2", "-10"), cmd("GET", "n2"), cmd("INCRBY", "n2", "-9223372036854775803"), cmd("GET", "n2")));
+        List<byte[]> notIntegers = new ArrayList<>();
+        int i = 0;
+        for (String value : List.of("007", " 1", "1 ", "+1", "-0", "", "-", "1e3", "0x10", "1.0", "1\n", "abc",
+                "9223372036854775808", "-9223372036854775809", "12345678901234567890123")) {
+            String key = "n3-" + i++;
+            notIntegers.add(cmd("SET", key, value));
+            notIntegers.add(cmd("INCR", key));
+            notIntegers.add(cmd("GET", key));
+        }
+        c.add(send(g, "counter-stored-value-not-an-integer", notIntegers.toArray(byte[][]::new)));
+        c.add(send(g, "counter-increment-not-an-integer", cmd("INCRBY", "n4", "abc"), cmd("INCRBY", "n4", "+1"),
+                cmd("INCRBY", "n4", "007"), cmd("INCRBY", "n4", "-0"), cmd("INCRBY", "n4", "1.5"), cmd("INCRBY", "n4", " 1"),
+                cmd("INCRBY", "n4", ""), cmd("INCRBY", "n4", "9223372036854775808"), cmd("INCRBY", "n4", "-9223372036854775809"),
+                cmd("EXISTS", "n4"), cmd("SET", "n4", "abc"), cmd("INCRBY", "n4", "x")));
+        c.add(send(g, "counter-overflow-at-both-ends", cmd("SET", "n5a", "9223372036854775807"), cmd("INCR", "n5a"),
+                cmd("INCRBY", "n5a", "1"), cmd("GET", "n5a"), cmd("SET", "n5b", "-9223372036854775808"), cmd("DECR", "n5b"),
+                cmd("INCRBY", "n5b", "-1"), cmd("GET", "n5b"), cmd("SET", "n5c", "-1"),
+                cmd("INCRBY", "n5c", "-9223372036854775808"), cmd("GET", "n5c"), cmd("INCRBY", "n5d", "9223372036854775807"),
+                cmd("INCR", "n5d")));
+        c.add(send(g, "counter-incrby-zero-by-most-negative", cmd("SET", "n6", "0"), cmd("INCRBY", "n6", "-9223372036854775808"),
+                cmd("GET", "n6")));
+        c.add(send(g, "counter-keeps-ttl", cmd("SET", "n7", "5", "EX", "100"), cmd("INCR", "n7"), cmd("TTL", "n7"),
+                cmd("INCRBY", "n7", "-10"), cmd("DECR", "n7"), cmd("TTL", "n7"), cmd("GET", "n7")));
+        c.add(steps(g, "counter-on-expired-key-starts-at-zero", new Send(cmd("SET", "n8", "5", "PX", "1")), new Pause(50),
+                new Send(concat(cmd("INCR", "n8"), cmd("TTL", "n8"), cmd("GET", "n8")))));
+        c.add(send(g, "counter-arity", cmd("INCR"), cmd("INCR", "a", "b"), cmd("DECR"), cmd("DECR", "a", "b"),
+                cmd("INCRBY", "a"), cmd("INCRBY", "a", "1", "2"), cmd("INCRBY")));
+        c.add(send(g, "decrby-unknown", cmd("DECRBY", "n9", "1")));
+
+        g = "mget";
+        c.add(send(g, "mget-values-and-nils", cmd("SET", "m1a", "1"), cmd("SET", "m1b", ""), cmd("MGET", "m1a", "m1-missing", "m1b")));
+        c.add(send(g, "mget-repeated-key", cmd("SET", "m2", "v"), cmd("MGET", "m2", "m2", "m2-missing", "m2")));
+        c.add(send(g, "mget-one-missing-key", cmd("MGET", "m3-missing")));
+        c.add(steps(g, "mget-expired-key-is-nil", new Send(concat(cmd("SET", "m4a", "v", "PX", "1"), cmd("SET", "m4b", "w"))),
+                new Pause(50), new Send(cmd("MGET", "m4a", "m4b", "m4a"))));
+        c.add(send(g, "mget-arity", cmd("MGET"), cmd("PING")));
+        c.add(send(g, "mget-binary-and-large", cmd("SET".getBytes(), "m5a".getBytes(), new byte[] {0, '\r', '\n', (byte) 0xff}),
+                cmd("SET".getBytes(), "m5b".getBytes(), new byte[1 << 20]), cmd("MGET", "m5a", "m5b", "m5b", "m5a")));
+        List<String> many = new ArrayList<>(List.of("MGET"));
+        for (int k = 0; k < 2_000; k++) {
+            many.add(k % 3 == 0 ? "m1a" : "m6-missing-" + k);
+        }
+        c.add(send(g, "mget-two-thousand-keys", cmd("SET", "m1a", "1"), cmd(many.toArray(String[]::new))));
+        c.add(send(g, "mget-counter-value", cmd("INCRBY", "m7", "42"), cmd("MGET", "m7")));
     }
 
     // ---- running

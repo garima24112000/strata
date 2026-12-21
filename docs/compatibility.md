@@ -13,7 +13,7 @@ yet** (Section 2): every write is lost when the server stops.
 |---|---|---|---|
 | `EXAMPLE` | Supported / Partial / Unsupported | | link |
 
-## Commands (steps 2.3 and 4.1)
+## Commands (steps 2.3, 4.1 and 4.2)
 
 Names are case-insensitive. Tests run over real sockets.
 
@@ -28,6 +28,9 @@ Names are case-insensitive. Tests run over real sockets.
 | `PERSIST key` | Supported | `:1` if the key is live with an expiry, else `:0` (not a write) (compat.sh: `persist`) | [PersistTest](../engine/src/test/java/io/github/garima24112000/strata/engine/PersistTest.java), `ExpiryCommandsTest` |
 | `DEL key [key ...]` | Supported | A key named twice is deleted once, as in Redis (compat.sh: `del-repeated-key`). A `DEL` that deletes nothing is not a write (no seq; ADR-003) | `CommandsTest.setGetDelExistsAnyCase` |
 | `EXISTS key [key ...]` | Supported | A key named twice counts twice, as in Redis (compat.sh: `exists-repeated`) | `CommandsTest.setGetDelExistsAnyCase` |
+| `INCR key`, `DECR key`, `INCRBY key increment` | Supported | As in Redis: an absent or expired key counts as 0 and the result has no expiry; an existing TTL is kept; the stored value and the increment must be canonical integers (no `+`, no leading zero, not `-0`, no spaces, within 64 bits), else `-ERR value is not an integer or out of range`; a result beyond 64 bits is `-ERR increment or decrement would overflow`; either error changes nothing (compat.sh: the `counters` group). A failed counter is not a write (no seq) and its error waits for the commit of the value it read (ADR-009, section 2c). Values of other types (`WRONGTYPE`) do not exist before Section 5 | [CounterTest](../engine/src/test/java/io/github/garima24112000/strata/engine/CounterTest.java), [IntegerParsingTest](../engine/src/test/java/io/github/garima24112000/strata/engine/IntegerParsingTest.java), [CounterCommandsTest](../server/src/test/java/io/github/garima24112000/strata/server/CounterCommandsTest.java) |
+| `DECRBY` | Not supported | Unknown command (ADR-009, question Q11; listed: `decrby-unknown`) | `RedisCliTest.errorsArePrintedAndTheConnectionStaysUsable` |
+| `MGET key [key ...]` | Supported | As in Redis: nil for an absent or expired key, a key named twice appears twice; every key is read at one time (compat.sh: the `mget` group). The reply waits for the commit of every value it read; if one of those commits fails, the whole reply is `-UNCERTAIN` (RESP2 cannot carry an error per element). Large replies: see below | [MgetTest](../engine/src/test/java/io/github/garima24112000/strata/engine/MgetTest.java), [MgetCommandsTest](../server/src/test/java/io/github/garima24112000/strata/server/MgetCommandsTest.java) |
 | `QUIT` | Supported | Arguments are ignored, as in Redis. Commands pipelined after it are not executed, as in Redis (compat.sh: `quit-with-args`, `quit-then-more`) | `ConnectionEndTest.nothingAfterQuitIsExecuted` |
 
 ### Errors
@@ -58,7 +61,13 @@ between two pipelined commands; `PTTL` of a live key by range (within 1,000 ms b
 expiries that must have happened after a 50 ms pause; integer overflow far from the boundary that
 depends on the current time (that boundary is tested in the engine with a manual clock).
 
-## Clients
+## Counters and multi-key replies (step 4.2, ADR-009)
+
+| Topic | Strata | Redis | Effect |
+|---|---|---|---|
+| Integers | One rule for arguments and stored values: an optional `-`, then digits without a leading zero (`0` alone), not `-0`, within a signed 64-bit range | same (observed on 8.12.2) | none |
+| A failed counter | Changes nothing and is not a write; its error is a read of the value it found | same reply | none |
+| Large array replies | Written element by element: a value is never copied into a buffer sized by the reply, so an `MGET` naming one 64 MiB value 40 times (about 2.5 GiB) is streamed (`MgetCommandsTest.aReplyAboveTwoGiBIsStreamed`). The whole reply counts as output at once, so the connection stops reading until the client has read it; it is never cut off for its size alone | The reply is buffered in full in the server's memory | A client must read such a reply as it arrives; one that stops reading is closed by the stall rule (see Connection limits) |
 
 | Client | Version | What is tested |
 |---|---|---|
@@ -131,7 +140,7 @@ From [ADR-002](adr/002-io-model.md), section 4, implemented in step 2.3 (`Credit
 server on free loopback ports, sends the same raw bytes to both, and compares the replies byte for
 byte and how each connection ended (closed, open, reset). The cases are in
 [CompatCompare](../server/src/test/java/io/github/garima24112000/strata/server/CompatCompare.java):
-the supported commands, errors, expiry, inline commands, pipelines, input split byte by byte and between
+the supported commands, errors, expiry, counters, `MGET`, inline commands, pipelines, input split byte by byte and between
 CR and LF, half-close, `QUIT`, protocol errors, and the reply to a connection beyond the limit. It
 needs `redis-server`, so it is not part of `scripts/ci.sh`; it must pass before a section closes.
 
