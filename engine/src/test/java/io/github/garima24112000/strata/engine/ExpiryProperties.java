@@ -20,9 +20,10 @@ import net.jqwik.api.statistics.Statistics;
 
 /**
  * ADR-009, section 9: {@link OrderingProperties}' scripts with time. Random scripts over one to four
- * sessions and three keys mix SET (plain, NX, XX, with or without PX/EX), GET, DEL, EXISTS, EXPIRE,
- * PEXPIRE, PERSIST, TTL, PTTL and PING with commit-stage steps, clock steps (forward and back 0 to
- * 5,000 ms) and expiry-slice steps, against {@link ExpiryModel}.
+ * sessions and three keys mix SET (plain, NX, XX, with or without PX/EX; values that are integers,
+ * near either end of 64 bits, or not integers), GET, MGET, DEL, EXISTS, EXPIRE, PEXPIRE, PERSIST,
+ * TTL, PTTL, INCR, DECR, INCRBY (small, or by either extreme) and PING with commit-stage steps,
+ * clock steps (forward and back 0 to 5,000 ms) and expiry-slice steps, against {@link ExpiryModel}.
  *
  * <p>After every step: each session's replies (text, seq, position, time), L, C, F, the pending log,
  * the overlay (with expiries), the held replies and the executor's time equal the model's; committed
@@ -33,12 +34,15 @@ import net.jqwik.api.statistics.Statistics;
  */
 class ExpiryProperties {
 
-    enum Op { SET, GET, DEL, EXISTS, EXPIRE, PEXPIRE, PERSIST, TTL, PTTL, PING }
+    enum Op { SET, GET, DEL, EXISTS, EXPIRE, PEXPIRE, PERSIST, TTL, PTTL, PING, INCR, DECR, INCRBY, MGET }
 
     sealed interface Step permits Send, Release, ReleaseAll, Fail, Clock, Slices {
     }
 
-    /** {@code condition}: 0 none, 1 NX, 2 XX. {@code time}: SET's ms (0: none; negative: EX of -time seconds), EXPIRE's amount. */
+    /**
+     * {@code condition}: 0 none, 1 NX, 2 XX; for INCRBY: 0 by {@code time}, 1 by 2^63 - 1, 2 by -2^63.
+     * {@code time}: SET's ms (0: none; negative: EX of -time seconds), EXPIRE's amount.
+     */
     record Send(int session, Op op, List<String> keys, int condition, long time) implements Step {
     }
 
@@ -61,7 +65,7 @@ class ExpiryProperties {
     }
 
     record Coverage(boolean expiredPendingRead, boolean expiredCommittedRead, boolean failure, boolean noOpWrite,
-            boolean removed) {
+            boolean removed, boolean counterError, boolean counterKeepingAnExpiry) {
     }
 
     private static final Arbitrary<List<String>> KEYS = Arbitraries.of("a", "b", "c").list()
@@ -75,9 +79,10 @@ class ExpiryProperties {
             Tuple.of(90, Arbitraries.longs().between(1, 3_000)));
     private static final Arbitrary<Step> SEND = Combinators.combine(
             Arbitraries.integers().between(0, 3),
-            Arbitraries.frequency(Tuple.of(25, Op.SET), Tuple.of(18, Op.GET), Tuple.of(7, Op.DEL),
-                    Tuple.of(8, Op.EXISTS), Tuple.of(7, Op.EXPIRE), Tuple.of(7, Op.PEXPIRE), Tuple.of(7, Op.PERSIST),
-                    Tuple.of(8, Op.TTL), Tuple.of(8, Op.PTTL), Tuple.of(5, Op.PING)),
+            Arbitraries.frequency(Tuple.of(25, Op.SET), Tuple.of(14, Op.GET), Tuple.of(7, Op.DEL),
+                    Tuple.of(7, Op.EXISTS), Tuple.of(6, Op.EXPIRE), Tuple.of(6, Op.PEXPIRE), Tuple.of(6, Op.PERSIST),
+                    Tuple.of(6, Op.TTL), Tuple.of(6, Op.PTTL), Tuple.of(4, Op.PING), Tuple.of(6, Op.INCR),
+                    Tuple.of(4, Op.DECR), Tuple.of(6, Op.INCRBY), Tuple.of(7, Op.MGET)),
             KEYS,
             Arbitraries.frequency(Tuple.of(60, 0), Tuple.of(20, 1), Tuple.of(20, 2)),
             Arbitraries.oneOf(SET_TIME, EXPIRE_TIME))
@@ -108,10 +113,14 @@ class ExpiryProperties {
         Statistics.label("failure").collect(c.failure() ? "yes" : "no");
         Statistics.label("write that changed nothing").collect(c.noOpWrite() ? "yes" : "no");
         Statistics.label("expired entry removed").collect(c.removed() ? "yes" : "no");
+        Statistics.label("counter error").collect(c.counterError() ? "yes" : "no");
+        Statistics.label("counter on a value with an expiry").collect(c.counterKeepingAnExpiry() ? "yes" : "no");
         Statistics.label("read of an expired pending entry").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
         Statistics.label("read of an expired committed entry").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
         Statistics.label("failure").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
         Statistics.label("expired entry removed").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
+        Statistics.label("counter error").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
+        Statistics.label("counter on a value with an expiry").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
     }
 
     private static Coverage run(Script script) {
@@ -140,7 +149,7 @@ class ExpiryProperties {
             assertEquals(List.of(), h.fatals, "the executor stopped");
         }
         return new Coverage(model.sawExpiredPendingRead, model.sawExpiredCommittedRead, model.sawFailure, model.sawNoOpWrite,
-                removed);
+                removed, model.sawCounterError, model.sawCounterKeepingAnExpiry);
     }
 
     private static void apply(Step step, int index, int sessions, Harness h, ManualClock clock, List<Client> clients,
@@ -153,7 +162,7 @@ class ExpiryProperties {
                 String key = s.keys().get(0);
                 switch (s.op()) {
                     case SET -> {
-                        String value = "v" + index;
+                        String value = value(index);
                         Command.Condition condition = Command.Condition.values()[s.condition()];
                         long t = s.time() > 3_000 || s.time() < -3 ? 0 : s.time(); // EXPIRE_TIME values used as SET times
                         long ms = t < 0 ? -t * 1_000 : t;
@@ -198,6 +207,23 @@ class ExpiryProperties {
                         client.send(Cmd.ping());
                         model.ping(now, session);
                     }
+                    case INCR -> {
+                        client.send(Cmd.incr(key));
+                        model.incr(now, session, key, 1);
+                    }
+                    case DECR -> {
+                        client.send(Cmd.decr(key));
+                        model.incr(now, session, key, -1);
+                    }
+                    case INCRBY -> {
+                        long by = s.condition() == 1 ? Long.MAX_VALUE : s.condition() == 2 ? Long.MIN_VALUE : s.time();
+                        client.send(Cmd.incrby(key, by));
+                        model.incr(now, session, key, by);
+                    }
+                    case MGET -> {
+                        client.send(Cmd.mget(s.keys().toArray(String[]::new)));
+                        model.mget(now, session, s.keys());
+                    }
                 }
             }
             case Release r -> {
@@ -225,6 +251,17 @@ class ExpiryProperties {
                 model.now = Math.max(model.now, now);
             }
         }
+    }
+
+    /** SET's value for step {@code index}: not an integer, a small integer, or one near either end of 64 bits. */
+    private static String value(int index) {
+        return switch (index % 5) {
+            case 0 -> "v" + index;
+            case 1 -> Integer.toString(index);
+            case 2 -> Integer.toString(-index);
+            case 3 -> Long.toString(Long.MAX_VALUE - index % 3);
+            default -> Long.toString(Long.MIN_VALUE + index % 3);
+        };
     }
 
     /** Compares; returns whether the engine had removed an expired entry the model still held. */

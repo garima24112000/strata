@@ -56,6 +56,8 @@ final class ExpiryModel {
     boolean sawExpiredCommittedRead;
     boolean sawFailure;
     boolean sawNoOpWrite;
+    boolean sawCounterError;
+    boolean sawCounterKeepingAnExpiry;
 
     ExpiryModel(int sessions, long start) {
         this.now = start;
@@ -187,6 +189,65 @@ final class ExpiryModel {
             reply = millis ? ms : (ms + 500) / 1000;
         }
         add(session, new Slot(":" + reply, seen.seq(), 0, last, now));
+    }
+
+    /**
+     * INCR (by 1), DECR (by -1), INCRBY (ADR-009, section 6): a live value must be Redis's strict
+     * integer (written here from section 5's rule: optional minus, digits without a leading zero, not
+     * -0, within 64 bits); overflow is an error; both errors change nothing and depend on what they
+     * read; the result keeps the value's expiry.
+     */
+    void incr(long clock, int session, String key, long by) {
+        read(clock);
+        if (failure != 0) {
+            add(session, new Slot(readOnly(failure), 0, 0, last, now));
+            return;
+        }
+        Seen seen = see(key);
+        long current = 0;
+        if (seen.live() != null) {
+            Long parsed = strictInteger(seen.live().value());
+            if (parsed == null) {
+                sawCounterError = true;
+                add(session, new Slot("-ERR value is not an integer or out of range", seen.seq(), 0, last, now));
+                return;
+            }
+            current = parsed;
+        }
+        java.math.BigInteger sum = java.math.BigInteger.valueOf(current).add(java.math.BigInteger.valueOf(by));
+        if (sum.bitLength() > 63) {
+            sawCounterError = true;
+            add(session, new Slot("-ERR increment or decrement would overflow", seen.seq(), 0, last, now));
+            return;
+        }
+        long at = seen.live() == null ? NONE : seen.live().at();
+        sawCounterKeepingAnExpiry |= at != NONE;
+        long seq = write(session, Map.of(key, new Entry(sum.toString(), at)));
+        add(session, new Slot(":" + sum, seq, seq, seq, now));
+    }
+
+    private static Long strictInteger(String text) {
+        if (!text.matches("-?[1-9][0-9]*|0")) {
+            return null;
+        }
+        try {
+            return Long.parseLong(text);
+        } catch (NumberFormatException outOfRange) {
+            return null;
+        }
+    }
+
+    /** MGET: every key at one time; a key named twice appears twice; the highest dependency. */
+    void mget(long clock, int session, List<String> keys) {
+        read(clock);
+        StringBuilder text = new StringBuilder("*[");
+        long dependency = 0;
+        for (int i = 0; i < keys.size(); i++) {
+            Seen seen = see(keys.get(i));
+            text.append(i == 0 ? "" : ",").append(seen.live() == null ? "$nil" : "$" + seen.live().value());
+            dependency = Math.max(dependency, seen.seq());
+        }
+        add(session, new Slot(text.append("]").toString(), dependency, 0, last, now));
     }
 
     void ping(long clock, int session) {

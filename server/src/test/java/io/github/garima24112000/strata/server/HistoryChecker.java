@@ -447,7 +447,9 @@ final class HistoryChecker {
             }
             case Command.Incr c -> {
                 Entry e = live(state, c.key(), w.time());
-                long value = ((Result.Int) incr(state, c, w.time())).value();
+                if (!(incr(state, c, w.time()) instanceof Result.Int(long value))) {
+                    return; // the model says it fails, so it changes nothing; noChange reported its seq
+                }
                 state.put(c.key(), new Entry(Long.toString(value).getBytes(StandardCharsets.US_ASCII),
                         e == null ? Expiry.NONE : e.at())); // the expiry is kept
             }

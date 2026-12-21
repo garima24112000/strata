@@ -67,6 +67,22 @@ class RedisCliTest {
         }
     }
 
+    /** ADR-009, sections 6 and 7: counters and MGET from redis-cli, as it prints them. */
+    @Test
+    void countersAndMget() throws Exception {
+        try (TestServer t = new TestServer()) {
+            assertEquals("1\n", out(t, "INCR", "n"));
+            assertEquals("-9\n", out(t, "INCRBY", "n", "-10"));
+            assertEquals("-10\n", out(t, "DECR", "n"));
+            assertEquals("OK\n", out(t, "SET", "big", "9223372036854775807"));
+            assertEquals("(error) ERR increment or decrement would overflow\n", out(t, "--no-raw", "INCR", "big"));
+            assertEquals("(error) ERR value is not an integer or out of range\n", out(t, "--no-raw", "INCRBY", "n", "+1"));
+            assertEquals("1) \"-10\"\n2) (nil)\n3) \"9223372036854775807\"\n",
+                    out(t, "--no-raw", "MGET", "n", "missing", "big"));
+            assertEquals("-10\n\n9223372036854775807\n", out(t, "MGET", "n", "missing", "big"), "raw mode: nil is an empty line");
+        }
+    }
+
     /** {@code printf ... | redis-cli}: commands from standard input, one per line, answered in order. */
     @Test
     void pipedInput() throws Exception {

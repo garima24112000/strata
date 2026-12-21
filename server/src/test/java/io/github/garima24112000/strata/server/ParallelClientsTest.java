@@ -31,7 +31,9 @@ import org.junit.jupiter.api.Test;
  *
  * <p>Time (ADR-009): the executor's clock is frozen and moves 1 ms on every reading, so keys set with
  * short times expire during the run, counted in commands rather than real time; the controller also
- * moves it back now and then, which the floor must absorb. Expiry commands are in the mix.
+ * moves it back now and then, which the floor must absorb. Expiry commands are in the mix, and so
+ * are counters (on integer values, values near either end of 64 bits, and values that are not
+ * integers) and MGET (ADR-009, section 11).
  */
 class ParallelClientsTest {
     private static final int CLIENTS = 8;
@@ -105,6 +107,12 @@ class ParallelClientsTest {
             long expiresApplied = ops.stream().filter(o -> o.command() instanceof Command.Expire && o.seq() != 0).count();
             assertTrue(ttlsSeen > 0 && expiresApplied > 0, context + ": the run saw keys with an expiry (TTL replies "
                     + ttlsSeen + ", EXPIRE writes " + expiresApplied + ")");
+            long counted = ops.stream().filter(o -> o.command() instanceof Command.Incr && o.seq() != 0).count();
+            long counterErrors = ops.stream().filter(o -> o.command() instanceof Command.Incr
+                    && o.received() instanceof Result.Err e && e.text().startsWith("ERR")).count();
+            long mgets = ops.stream().filter(o -> o.received() instanceof Result.Array).count();
+            assertTrue(counted > 0 && counterErrors > 0 && mgets > 0, context + ": the run saw counters that wrote ("
+                    + counted + "), counters that failed (" + counterErrors + ") and MGET replies (" + mgets + ")");
         } finally {
             pool.shutdownNow();
         }
@@ -138,7 +146,7 @@ class ParallelClientsTest {
     private static String[] randomCommand(Random r, int client, int i) {
         String k = KEYS[r.nextInt(KEYS.length)];
         String v = client + "." + i;
-        return switch (r.nextInt(11)) {
+        return switch (r.nextInt(15)) {
             case 0, 1 -> new String[] {"SET", k, v};
             case 2 -> setWithOptions(r, k, v);
             case 3, 4 -> new String[] {"GET", k};
@@ -148,6 +156,25 @@ class ParallelClientsTest {
                     : new String[] {"EXPIRE", k, Integer.toString(r.nextInt(3) - 1)};
             case 8 -> new String[] {r.nextBoolean() ? "TTL" : "PTTL", k};
             case 9 -> new String[] {"PERSIST", k};
+            case 10 -> new String[] {"SET", k, switch (r.nextInt(4)) {
+                case 0 -> Long.toString(Long.MAX_VALUE - r.nextInt(3));
+                case 1 -> Long.toString(Long.MIN_VALUE + r.nextInt(3));
+                default -> Integer.toString(r.nextInt(201) - 100);
+            }};
+            case 11 -> switch (r.nextInt(3)) {
+                case 0 -> new String[] {"INCR", k};
+                case 1 -> new String[] {"DECR", k};
+                default -> new String[] {"INCRBY", k, Long.toString(r.nextInt(5) == 0
+                        ? (r.nextBoolean() ? Long.MAX_VALUE : Long.MIN_VALUE) : r.nextInt(201) - 100)};
+            };
+            case 12, 13 -> {
+                String[] mget = new String[2 + r.nextInt(4)];
+                mget[0] = "MGET";
+                for (int j = 1; j < mget.length; j++) {
+                    mget[j] = KEYS[r.nextInt(KEYS.length)];
+                }
+                yield mget;
+            }
             default -> new String[] {"PING"};
         };
     }

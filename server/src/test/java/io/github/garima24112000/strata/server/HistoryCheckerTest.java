@@ -136,6 +136,85 @@ class HistoryCheckerTest {
         assertTrue(problems.get(0).contains("NX on a live key"), problems.get(0));
     }
 
+    private static Command incr(String key) {
+        return new Command.Incr(k(key), 1);
+    }
+
+    private static Command mget(String... keys) {
+        return new Command.Mget(java.util.Arrays.stream(keys).map(HistoryCheckerTest::k).toList());
+    }
+
+    private static Result array(String... values) {
+        byte[][] elements = new byte[values.length][];
+        for (int i = 0; i < values.length; i++) {
+            elements[i] = values[i] == null ? null : values[i].getBytes(StandardCharsets.UTF_8);
+        }
+        return new Result.Array(elements);
+    }
+
+    @Test
+    void aValidHistoryWithCountersAndMgetPasses() {
+        List<Op> ops = List.of(
+                new Op(0, 0, setPx("n", "5", 100_000), Result.OK, 1, 1, 1_000),
+                new Op(0, 1, incr("n"), new Result.Int(6), 2, 2, 1_000),
+                new Op(1, 0, pttl("n"), new Result.Int(99_990), 0, 2, 1_010), // the TTL is kept
+                new Op(1, 1, mget("n", "x", "n"), array("6", null, "6"), 0, 2, 1_010),
+                new Op(1, 2, set("s", "abc"), Result.OK, 3, 3, 1_010),
+                new Op(1, 3, incr("s"), new Result.Err("ERR value is not an integer or out of range"), 0, 3, 1_010),
+                new Op(1, 4, set("m", Long.toString(Long.MAX_VALUE)), Result.OK, 4, 4, 1_010),
+                new Op(1, 5, incr("m"), new Result.Err("ERR increment or decrement would overflow"), 0, 4, 1_010),
+                new Op(1, 6, incr("absent"), new Result.Int(1), 5, 5, 1_010));
+        assertEquals(List.of(), HistoryChecker.check(ops, 0));
+    }
+
+    /** ADR-009, section 11: a counter's result must come from the value at its own position. */
+    @Test
+    void anIncrComputedFromAValueAtAnotherPositionIsCaught() {
+        List<Op> ops = List.of(
+                new Op(0, 0, set("n", "5"), Result.OK, 1, 1),
+                new Op(1, 0, set("n", "10"), Result.OK, 2, 2),
+                new Op(0, 1, incr("n"), new Result.Int(6), 3, 3)); // computed from 5, at position 1
+        List<String> problems = HistoryChecker.check(ops, 0);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("received Int[value=6]") && problems.get(0).contains("Int[value=11]"), problems.get(0));
+    }
+
+    @Test
+    void aCounterErrorWithASeqAndASuccessWithoutOneAreCaught() {
+        List<String> withSeq = HistoryChecker.check(List.of(
+                new Op(0, 0, set("s", "abc"), Result.OK, 1, 1),
+                new Op(0, 1, incr("s"), new Result.Err("ERR value is not an integer or out of range"), 2, 2)), 0);
+        assertTrue(withSeq.stream().anyMatch(p -> p.contains("changes nothing")), withSeq.toString());
+        List<String> withoutSeq = HistoryChecker.check(List.of(
+                new Op(0, 0, incr("n"), new Result.Int(1), 0, 0)), 0);
+        assertEquals(1, withoutSeq.size(), withoutSeq.toString());
+    }
+
+    /**
+     * ADR-009, section 11: an MGET is one read at one (p, t). Two writes to two keys, and an MGET
+     * that shows the second key's new value with the first key's old one: no single position has that.
+     */
+    @Test
+    void anMgetMixingValuesFromTwoPositionsIsCaught() {
+        List<Op> ops = List.of(
+                new Op(0, 0, set("a", "1"), Result.OK, 1, 1),
+                new Op(0, 1, set("b", "1"), Result.OK, 2, 2),
+                new Op(0, 2, set("a", "2"), Result.OK, 3, 3),
+                new Op(0, 3, set("b", "2"), Result.OK, 4, 4),
+                new Op(1, 0, mget("a", "b"), array("1", "2"), 0, 4));
+        List<String> problems = HistoryChecker.check(ops, 0);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("MGET"), problems.get(0));
+    }
+
+    @Test
+    void anMgetThatShowsAnExpiredValueIsCaught() {
+        List<Op> ops = List.of(
+                new Op(0, 0, setPx("a", "1", 10), Result.OK, 1, 1, 1_000),
+                new Op(1, 0, mget("a"), array("1"), 0, 1, 1_011));
+        assertEquals(1, HistoryChecker.check(ops, 0).size());
+    }
+
     @Test
     void aGapInSeqsIsCaught() {
         List<Op> ops = List.of(

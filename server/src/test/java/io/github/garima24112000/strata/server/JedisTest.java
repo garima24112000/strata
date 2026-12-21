@@ -61,6 +61,30 @@ class JedisTest {
         }
     }
 
+    /** ADR-009, sections 6 and 7: Jedis's counter calls and mget, and their errors as Jedis exceptions. */
+    @Test
+    void countersAndMget() throws Exception {
+        try (TestServer t = new TestServer(); Jedis j = jedis(t)) {
+            t.clock.freeze();
+            assertEquals(1L, j.incr("n"));
+            assertEquals(0L, j.decr("n"));
+            assertEquals(-7L, j.incrBy("n", -7));
+            assertEquals("OK", j.set("t", "5", redis.clients.jedis.params.SetParams.setParams().ex(100)));
+            assertEquals(6L, j.incr("t"));
+            assertEquals(100L, j.ttl("t"), "the TTL is kept");
+            assertEquals(java.util.Arrays.asList("-7", null, "6", "-7"), j.mget("n", "missing", "t", "n"));
+            j.set("max", Long.toString(Long.MAX_VALUE));
+            redis.clients.jedis.exceptions.JedisDataException overflow = org.junit.jupiter.api.Assertions.assertThrows(
+                    redis.clients.jedis.exceptions.JedisDataException.class, () -> j.incr("max"));
+            assertEquals("ERR increment or decrement would overflow", overflow.getMessage());
+            j.set("s", "abc");
+            redis.clients.jedis.exceptions.JedisDataException notInteger = org.junit.jupiter.api.Assertions.assertThrows(
+                    redis.clients.jedis.exceptions.JedisDataException.class, () -> j.incrBy("s", 1));
+            assertEquals("ERR value is not an integer or out of range", notInteger.getMessage());
+            assertEquals("abc", j.get("s"), "the connection is still usable and nothing changed");
+        }
+    }
+
     @Test
     void pipelineOfManyCommands() throws Exception {
         try (TestServer t = new TestServer(); Jedis j = jedis(t)) {
