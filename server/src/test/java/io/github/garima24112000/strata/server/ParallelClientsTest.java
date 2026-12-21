@@ -97,9 +97,15 @@ class ParallelClientsTest {
                     controller.send(failingMset);
                     long seq = 0;
                     while (seq == 0) {
-                        assertTrue(t.stage.awaitSubmitted(t.stage.highestSubmitted() + 1, TestServer.LIMIT)
-                                || seqOf(t.stage, "failing.0") != 0, context + ": the controller's MSET was submitted");
+                        // The highest seq first, then the search: a record submitted in between is
+                        // found by the wait at once, never waited for (the stage is paused, so no
+                        // other submission may come).
+                        long highest = t.stage.highestSubmitted();
                         seq = seqOf(t.stage, "failing.0");
+                        if (seq == 0) {
+                            assertTrue(t.stage.awaitSubmitted(highest + 1, TestServer.LIMIT),
+                                    context + ": the controller's MSET was submitted");
+                        }
                     }
                     t.stage.failAt(seq);
                     t.stage.releaseThrough(seq); // commits everything before it, then fails from it

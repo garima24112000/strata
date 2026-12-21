@@ -1065,3 +1065,20 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
   before any run to allocate one buffer of the whole reply's length (`Math.toIntExact`), which is
   the bug ADR-009 describes.
 - Planted or real: planted.
+
+### 2026-12-20 · Step 4.3 · The parallel run's controller could wait 10 s for a write it had already seen
+- Symptom: `ParallelClientsTest.repliesMatchTheHistoryRebuiltFromSeqAndPosition` failed once in ten
+  runs: client 0's socket read timed out, with the stage paused and 25 writes submitted but not
+  committed.
+- How found: repeating the new and changed concurrent tests five times on both layers before the
+  section's closing runs.
+- Minimal reproduction: the controller sends its `MSET` and its record is submitted before the
+  controller calls `awaitSubmitted(highestSubmitted() + 1, 10 s)`. The stage is paused and every
+  client is waiting for a reply, so no later record comes; the wait lasts its full 10 s, longer than
+  the clients' read limit.
+- Root cause: in fbcf14c the controller read the highest submitted seq after its own record might
+  already be in it, then waited for the next one. Test code only; the server was right.
+- Fix commit: the commit that adds this entry (read the highest seq, then search the submitted
+  records, then wait for a seq above the one read).
+- Regression test: the same test; 6 further runs on each layer passed.
+- Planted or real: real, in test code.
