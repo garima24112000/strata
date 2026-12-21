@@ -155,7 +155,9 @@ class MgetCommandsTest {
      * a reply of about 2.5 GiB, above both the 2 GiB an array can hold and the test JVM's heap. A
      * client reads it as it arrives and keeps nothing but a count, and checks every byte against the
      * expected stream, to the trailing CRLF. Meanwhile: the connection's counted output is the whole
-     * reply as a {@code long}; another client keeps getting answers; the server stays healthy.
+     * reply as a {@code long}; another client keeps getting answers; the server stays healthy; and
+     * the live heap while the reply is written stays within {@link #STREAMING_HEAP_GROWTH} of the
+     * live heap before it, so no copy of even one 64 MiB element is ever held.
      */
     @Test
     void aReplyAboveTwoGiBIsStreamed() throws Exception {
@@ -179,6 +181,7 @@ class MgetCommandsTest {
             String[] mget = new String[count + 1];
             mget[0] = "MGET";
             Arrays.fill(mget, 1, mget.length, "k");
+            long liveBefore = liveHeap();
             big.send(mget);
             long overhead = t.server.config.replyOverhead();
             TestServer.await("the whole reply counted as output, as a long",
@@ -199,10 +202,11 @@ class MgetCommandsTest {
                     otherErrors.add(e);
                 }
             });
-            HeapPeak heap = new HeapPeak();
             InputStream in = big.socket.getInputStream();
             byte[] buf = new byte[1 << 20];
             long position = 0;
+            long nextCheckpoint = HEAP_CHECKPOINT;
+            List<Long> liveDuring = new ArrayList<>();
             try {
                 while (position < expected.length) {
                     int n = in.read(buf, 0, (int) Math.min(buf.length, expected.length - position));
@@ -211,10 +215,13 @@ class MgetCommandsTest {
                     assertEquals(-1, d, "byte " + (position + d) + " differs from the reply's encoding");
                     position += n;
                     got.set(position);
+                    if (position >= nextCheckpoint && position < expected.length) {
+                        liveDuring.add(liveHeap());
+                        nextCheckpoint += HEAP_CHECKPOINT;
+                    }
                 }
             } finally {
                 reading.set(false);
-                heap.stop();
             }
             pinger.join(TestServer.LIMIT.toMillis());
             assertEquals(List.of(), otherErrors, "the other client");
@@ -228,39 +235,38 @@ class MgetCommandsTest {
             big.send("PING");
             assertEquals("+PONG\r\n", big.readText(), "the connection goes on after the reply");
             assertEquals(List.of(), t.fatals);
+            long growth = liveDuring.stream().mapToLong(x -> x - liveBefore).max().orElseThrow();
             System.out.println("aReplyAboveTwoGiBIsStreamed: " + expected.length + " bytes; " + pongsAt.size()
-                    + " PINGs answered meanwhile; peak heap used " + heap.peak() + " of " + Runtime.getRuntime().maxMemory());
+                    + " PINGs answered meanwhile; live heap before " + liveBefore + ", during " + liveDuring
+                    + "; most growth " + growth + " of " + STREAMING_HEAP_GROWTH + " allowed");
+            assertTrue(liveDuring.size() >= expected.length / HEAP_CHECKPOINT - 1, "checkpoints taken: " + liveDuring.size());
+            assertTrue(growth <= STREAMING_HEAP_GROWTH, "the live heap grew by " + growth
+                    + " bytes while the reply was written (at most " + STREAMING_HEAP_GROWTH + "): " + liveDuring
+                    + " against " + liveBefore + " before");
         }
     }
 
-    /** Samples the heap in use, to report it (not a check: garbage collection makes it noisy). */
-    private static final class HeapPeak {
-        private final AtomicBoolean on = new AtomicBoolean(true);
-        private final AtomicLong peak = new AtomicLong();
-        private final Thread sampler;
+    /** Bytes read by the client between two live-heap readings: 9 or 10 readings in the 2.5 GiB reply. */
+    private static final long HEAP_CHECKPOINT = 256L << 20;
 
-        HeapPeak() {
-            sampler = Thread.ofPlatform().daemon().start(() -> {
-                Runtime r = Runtime.getRuntime();
-                while (on.get()) {
-                    peak.accumulateAndGet(r.totalMemory() - r.freeMemory(), Math::max);
-                    try {
-                        Thread.sleep(5);
-                    } catch (InterruptedException e) {
-                        return;
-                    }
-                }
-            });
-        }
+    /**
+     * How much the live heap may grow while the 2.5 GiB reply is written: 16 MiB, a quarter of one
+     * element. Measured growth was 2.2 to 3.0 MiB in four runs on both layers (results log, step 4.3):
+     * buffers, the 40-reference array, the other client's work and test bookkeeping. Holding a copy of
+     * one element would add 64 MiB, and the reply whole 2.5 GiB, so either is caught with room to
+     * spare, and the bound is over 5 times the most measured. The readings follow a full collection,
+     * so garbage does not count.
+     */
+    private static final long STREAMING_HEAP_GROWTH = 16L << 20;
 
-        void stop() throws InterruptedException {
-            on.set(false);
-            sampler.join();
-        }
-
-        long peak() {
-            return peak.get();
-        }
+    /**
+     * The heap in use after a full collection: what is reachable, not garbage. The server and the
+     * client share this JVM, so it covers both; the client keeps only a 1 MiB read buffer.
+     */
+    private static long liveHeap() {
+        Runtime r = Runtime.getRuntime();
+        System.gc();
+        return r.totalMemory() - r.freeMemory();
     }
 
     /**
