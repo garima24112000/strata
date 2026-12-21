@@ -32,3 +32,11 @@ tasks.register<JavaExec>("expiryMemoryBench") {
     maxHeapSize = "2g"
     jvmArgs("-Xms2g", "-XX:+UseG1GC")
 }
+
+tasks.register<JavaExec>("mgetMemoryBench") {
+    description = "Prints the heap a held 1,048,575-element MGET reply costs and the executor's time per MGET."
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass = "io.github.garima24112000.strata.engine.MgetMemoryBench"
+    maxHeapSize = "2g"
+    jvmArgs("-Xms2g", "-XX:+UseG1GC")
+}
