@@ -448,3 +448,52 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   accounting and its bound over all connections.
 - Alternatives considered: raising it to 250 now (cuts the accepted pipeline of `PING`s from about
   243,000 to about 66,000 without the accounting that would justify it).
+
+### 2026-12-20 · Step 4.1 · Refused option names are shown escaped but unquoted
+- Decision: `-ERR SET option KEEPTTL is not supported`, `-ERR EXPIRE option NX is not supported` and
+  `-ERR Unsupported option FOO` show the client's word through `ErrorText.showBare`: the escaping
+  and the 32-byte cut of ADR-008, section 9, without the surrounding quotes.
+- Why: ADR-009's accepted texts (section 5, question Q8, the manual test) and Redis's own
+  `Unsupported option FOO` print the word bare; `ErrorText.show` always quotes. The escaping is what
+  keeps raw client bytes out of an error reply, and it is unchanged.
+- Alternatives considered: quoting (`'KEEPTTL'`), which differs from Redis for `EXPIRE`'s unknown
+  options and from the accepted text.
+
+### 2026-12-20 · Step 4.1 · Small departures from ADR-009's names
+- Decision: the production clock is the constant `Clock.SYSTEM` (a method reference to
+  `System.currentTimeMillis`), not a `SystemClock` class. ADR-009's
+  `CreditsTest.aSetWithAnExpiryNeverReturnsMoreThanItTook` is
+  `ExpiryCommandsTest.aSetWithAnExpiryNeverReturnsMoreThanItTook`.
+- Why: a one-line interface constant needs no class. `CreditsTest` is tagged layer-independent and
+  runs only against the threads layer; the credit change touched both connection layers, so the
+  test runs where both are tested.
+- Alternatives considered: a `SystemClock` class (no difference in behaviour); moving the tag off
+  `CreditsTest` (its other tests start no server).
+
+### 2026-12-20 · Step 4.1 · Planted E21 parks on the permit without checking the flag at all
+- Decision: E21's patch makes the timed park wait on the thread's permit until its deadline without
+  reading the wake-up flag.
+- Why: ADR-009 words E21 as "checks the wake-up flag once, then parks on the permit alone". In the
+  interleaving its test forces, the commit report sets the flag before the executor reaches the
+  park, so any check of the flag saves it and the bug would never show. The patch is the timed form
+  of Q17, which is what the test is for.
+- Alternatives considered: checking the flag once before parking (not caught by the test, because
+  that version is not wrong in this interleaving).
+
+### 2026-12-20 · Step 4.1 · The history checker rejects a seq for a write that changes nothing
+- Decision: besides "a write-class command without a seq must change nothing" (ADR-009, section
+  11), the checker now also requires the converse: a write that got a seq must change something at
+  its position and time (`SET NX` on a live key, `EXPIRE` of an absent key, `PERSIST` with nothing
+  to persist, `DEL` of absent keys are errors if they got a seq).
+- Why: ADR-003 says a write that changes nothing gets no seq; without the converse, a wrong seq
+  would pass unnoticed. Self-test: `HistoryCheckerTest.aSeqForAWriteThatChangesNothingIsCaught`.
+- Alternatives considered: none.
+
+### 2026-12-20 · Step 4.1 · compat.sh compares by range inside the outcome
+- Decision: a compat case may declare an integer range; integer replies inside it are rewritten to
+  `:in[low,high]` in both servers' outcomes before any comparison, and other bytes are compared as
+  before. Used only by `set-px-then-pttl` (99,000 to 100,000).
+- Why: ADR-009, section 10. The rewrite has to be in the outcome itself, because compat.sh also
+  requires Strata's outcome to be identical on both connection layers.
+- Alternatives considered: comparing by range only against Redis (the layer check would then fail
+  whenever a millisecond passed differently in the two runs).
