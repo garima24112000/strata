@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.garima24112000.strata.engine.CommitStage;
 import io.github.garima24112000.strata.engine.ControllableCommitStage;
+import io.github.garima24112000.strata.engine.ManualClock;
 import io.github.garima24112000.strata.engine.StoreView;
 import java.io.IOException;
 import java.time.Duration;
@@ -44,6 +45,8 @@ final class TestServer implements AutoCloseable {
     final StrataServer server;
     final ControllableCommitStage stage;
     final RecordingLog log = new RecordingLog();
+    /** The executor's clock (ADR-009): follows the wall clock until a test freezes it. */
+    final ManualClock clock = ManualClock.real();
     final List<Throwable> fatals = new CopyOnWriteArrayList<>();
     private final List<RespClient> clients = new ArrayList<>();
     private boolean expectFatal;
@@ -70,8 +73,8 @@ final class TestServer implements AutoCloseable {
     TestServer(ServerConfig config, ControllableCommitStage stage, ReplyObserver observer, ServerConfig.Layer layer)
             throws IOException {
         this.stage = stage;
-        this.server = StrataServer.start(config.withPort(0).withConnectionLayer(layer), (CommitStage) stage, log, fatals::add,
-                observer);
+        this.server = StrataServer.start(config.withPort(0).withConnectionLayer(layer), (CommitStage) stage,
+                StrataServer.executorSettings(log).withClock(clock), log, fatals::add, observer);
         assertEquals(layer == ServerConfig.Layer.EVENT_LOOP, server.layer() instanceof EventLoop,
                 "the test server runs the connection layer asked for: " + layer);
     }

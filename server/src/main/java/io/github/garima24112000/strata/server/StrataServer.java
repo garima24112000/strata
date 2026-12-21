@@ -1,6 +1,7 @@
 package io.github.garima24112000.strata.server;
 
 import io.github.garima24112000.strata.engine.CommandExecutor;
+import io.github.garima24112000.strata.engine.ExecutorSettings;
 import io.github.garima24112000.strata.engine.CommitStage;
 import io.github.garima24112000.strata.engine.StoreView;
 import java.io.IOException;
@@ -49,15 +50,15 @@ public final class StrataServer implements AutoCloseable {
     private volatile boolean shuttingDown;
     private volatile boolean executorStopped;
 
-    private StrataServer(ServerConfig config, CommitStage stage, ServerLog log, Consumer<Throwable> onFatal,
-            ReplyObserver observer) throws IOException {
+    private StrataServer(ServerConfig config, CommitStage stage, ExecutorSettings settings, ServerLog log,
+            Consumer<Throwable> onFatal, ReplyObserver observer) throws IOException {
         this.config = config;
         this.log = log;
         this.onFatal = onFatal;
         this.observer = observer;
         this.layer = config.connectionLayer() == ServerConfig.Layer.EVENT_LOOP ? new EventLoop(this) : ThreadConnection.LAYER;
         this.credits = new Credits(config.inboxSlots(), config.pendingWriteBytes(), config.maxConnections());
-        this.executor = new CommandExecutor(stage, this::fatal);
+        this.executor = new CommandExecutor(stage, this::fatal, settings);
         this.listener = ServerSocketChannel.open();
         try {
             listener.bind(new InetSocketAddress(config.bind(), config.port()), 511);
@@ -82,9 +83,23 @@ public final class StrataServer implements AutoCloseable {
 
     public static StrataServer start(ServerConfig config, CommitStage stage, ServerLog log, Consumer<Throwable> onFatal,
             ReplyObserver observer) throws IOException {
-        StrataServer server = new StrataServer(config, stage, log, onFatal, observer);
+        return start(config, stage, executorSettings(log), log, onFatal, observer);
+    }
+
+    /**
+     * As above with the executor's clock and expiry settings (ADR-009). Production uses
+     * {@link #executorSettings}: the system clock, warnings to this server's log.
+     */
+    public static StrataServer start(ServerConfig config, CommitStage stage, ExecutorSettings settings, ServerLog log,
+            Consumer<Throwable> onFatal, ReplyObserver observer) throws IOException {
+        StrataServer server = new StrataServer(config, stage, settings, log, onFatal, observer);
         server.startAcceptor();
         return server;
+    }
+
+    /** The production executor settings: the system clock; clock jumps are logged as warnings. */
+    public static ExecutorSettings executorSettings(ServerLog log) {
+        return ExecutorSettings.defaults().withLog(log::warn);
     }
 
     private Thread acceptorRunner;

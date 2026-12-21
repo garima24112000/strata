@@ -12,16 +12,17 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /**
- * ADR-002, section 3 and ADR-003, section 8: no test-fixture class (the controllable commit stage)
- * is on the production server's runtime classpath. Gradle passes that classpath in
+ * ADR-002, section 3, ADR-003, section 8 and ADR-009, section 1: no test-fixture class (the
+ * controllable commit stage, the manual clock) is on the production server's runtime classpath. Gradle passes that classpath in
  * {@code strata.production.classpath}.
  */
 @Tag("layer-independent") // starts no server, or tests virtual threads only: runs once, in :server:test
 class ProductionClasspathTest {
-    private static final String FIXTURE = "io/github/garima24112000/strata/engine/ControllableCommitStage.class";
+    private static final List<String> FIXTURES = List.of("io/github/garima24112000/strata/engine/ControllableCommitStage.class",
+            "io/github/garima24112000/strata/engine/ManualClock.class");
 
     @Test
-    void controllableCommitStageIsNotOnTheProductionClasspath() throws Exception {
+    void noTestFixtureIsOnTheProductionClasspath() throws Exception {
         String classpath = System.getProperty("strata.production.classpath");
         assertTrue(classpath != null && !classpath.isBlank(), "the build passes the production classpath");
         List<String> entries = List.of(classpath.split(File.pathSeparator));
@@ -30,10 +31,14 @@ class ProductionClasspathTest {
             Path p = Path.of(entry);
             assertFalse(entry.contains("test-fixtures") || entry.contains("testFixtures"), "test fixtures on the classpath: " + entry);
             if (Files.isDirectory(p)) {
-                assertFalse(Files.exists(p.resolve(FIXTURE)), "fixture class in " + entry);
+                for (String fixture : FIXTURES) {
+                    assertFalse(Files.exists(p.resolve(fixture)), "fixture class " + fixture + " in " + entry);
+                }
             } else if (Files.isRegularFile(p) && entry.endsWith(".jar")) {
                 try (JarFile jar = new JarFile(p.toFile())) {
-                    assertFalse(jar.getEntry(FIXTURE) != null, "fixture class in " + entry);
+                    for (String fixture : FIXTURES) {
+                        assertFalse(jar.getEntry(fixture) != null, "fixture class " + fixture + " in " + entry);
+                    }
                     engineSeen |= jar.getEntry("io/github/garima24112000/strata/engine/CommandExecutor.class") != null;
                 }
             }

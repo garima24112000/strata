@@ -21,6 +21,43 @@ final class Cmd {
         return new Command.Set(key(key), bytes(value));
     }
 
+    static Command setPx(String key, String value, long ms) {
+        return new Command.Set(key(key), bytes(value), Command.Condition.ALWAYS, ms, Command.TimeUnit.MILLISECONDS);
+    }
+
+    static Command setEx(String key, String value, long seconds) {
+        return new Command.Set(key(key), bytes(value), Command.Condition.ALWAYS, seconds, Command.TimeUnit.SECONDS);
+    }
+
+    /** SET with a condition and an optional time (ms; 0 for none). */
+    static Command set(String key, String value, Command.Condition condition, long ms) {
+        return new Command.Set(key(key), bytes(value), condition, ms, Command.TimeUnit.MILLISECONDS);
+    }
+
+    static Command expire(String key, long seconds) {
+        return new Command.Expire(key(key), seconds, Command.TimeUnit.SECONDS);
+    }
+
+    static Command pexpire(String key, long ms) {
+        return new Command.Expire(key(key), ms, Command.TimeUnit.MILLISECONDS);
+    }
+
+    static Command ttl(String key) {
+        return new Command.Ttl(key(key), Command.TimeUnit.SECONDS);
+    }
+
+    static Command pttl(String key) {
+        return new Command.Ttl(key(key), Command.TimeUnit.MILLISECONDS);
+    }
+
+    static Command persist(String key) {
+        return new Command.Persist(key(key));
+    }
+
+    static Result invalidExpire(String command) {
+        return new Result.Err("ERR invalid expire time in '" + command + "' command");
+    }
+
     static Command get(String key) {
         return new Command.Get(key(key));
     }

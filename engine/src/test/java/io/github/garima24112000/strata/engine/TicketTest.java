@@ -52,6 +52,12 @@ class TicketTest {
         public void abandoned() {
             events.add("abandoned");
         }
+
+        /** The staged bytes reported at "executed". */
+        long stagedBytes() {
+            return events.stream().filter(e -> e.startsWith("executed:")).mapToLong(e -> Long.parseLong(e.substring(9)))
+                    .findFirst().orElseThrow();
+        }
     }
 
     private static RecordingTicket send(Harness h, Client c, Command command) {

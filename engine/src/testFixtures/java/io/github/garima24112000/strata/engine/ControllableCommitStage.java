@@ -29,6 +29,12 @@ public final class ControllableCommitStage implements CommitStage {
     // Guarded by lock.
     private CommitListener listener;
     private final List<Long> submittedSeqs = new ArrayList<>();
+    /**
+     * The most recent records themselves (at most {@link #RECORDS_KEPT}), for tests that check their
+     * times and effects (ADR-009). Bounded, so a long test does not keep every value alive.
+     */
+    private final java.util.ArrayDeque<CommitRecord> submittedRecords = new java.util.ArrayDeque<>();
+    public static final int RECORDS_KEPT = 10_000;
     private long highestSubmitted;
     private long reported;
     private long failedFrom;
@@ -75,6 +81,10 @@ public final class ControllableCommitStage implements CommitStage {
             }
             highestSubmitted = record.seq();
             submittedSeqs.add(record.seq());
+            submittedRecords.addLast(record);
+            if (submittedRecords.size() > RECORDS_KEPT) {
+                submittedRecords.removeFirst();
+            }
             changed.signalAll();
         } finally {
             lock.unlock();
@@ -204,6 +214,11 @@ public final class ControllableCommitStage implements CommitStage {
     /** Every seq submitted, in order. */
     public List<Long> submittedSeqs() {
         return locked(() -> List.copyOf(submittedSeqs));
+    }
+
+    /** The most recent records submitted (at most {@link #RECORDS_KEPT}), in order. */
+    public List<CommitRecord> submittedRecords() {
+        return locked(() -> List.copyOf(submittedRecords));
     }
 
     /** Whether the stage is paused. */
