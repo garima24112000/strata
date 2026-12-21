@@ -991,3 +991,24 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
   `ActiveExpiryTest.anExpiredEntryOlderThanAPendingRecordIsKept` (planted E22); Sections 6, 8, 11
   and 16 tests listed in ADR-009, section 3a.
 - Planted or real: real (design), caught before implementation.
+
+### 2026-12-20 · Step 4.1 · The level-off test depended on how fast the commit thread ran
+- Symptom: `ActiveExpiryTest.expiredKeysHeldLevelOffUnderSteadyCreation` failed once in a build
+  that ran while another build used every core; under deliberate CPU load (one busy loop per core)
+  it failed 2 of 6 runs, holding up to 24,637 keys against a bound of 15,000 (13,333 expected).
+- How found: building each step-4.1 commit on its own in a temporary worktree; then reproduced
+  under load.
+- Minimal reproduction: the test as first written, with a commit stage that reports from its own
+  thread, run while every core is busy.
+- Root cause: the executor holds keys in two places the test counted, the volatile set and the
+  overlay, and an expired committed key cannot be removed while a pending record executed at or
+  before its expiry exists (ADR-009, section 3a). Both grow with the commit thread's lag: at about a
+  million commands a second, a few milliseconds without CPU leave thousands of writes pending. The
+  count measured the scheduler as much as active expiry.
+- Fix commit: the commit that adds this entry. Commits now come from the executor's own inbox: the
+  stage is paused, and after every 64 commands an executor call releases everything submitted, so
+  no write stays pending for more than 64 commands, whatever the scheduling. With the fixed seed the
+  run is deterministic: 13,364 keys held after 100,000 commands and 13,360 after 300,000, the same
+  with and without CPU load. The bound was not changed.
+- Regression test: the test itself; planted E20 still makes it fail.
+- Planted or real: real (a flaky test, not a product bug).

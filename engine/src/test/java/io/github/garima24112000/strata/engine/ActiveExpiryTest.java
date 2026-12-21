@@ -204,13 +204,19 @@ class ActiveExpiryTest {
      * the keys held level off at about V · 8 / (32 - 8) expired above V live. The executor is given
      * every command before it runs any; the clock moves 1 ms per reading, so time is counted in
      * commands. V = 10,000 (TTL 10,000 ms). The count is every key the executor holds: the volatile
-     * set (committed) plus the overlay (pending; the stage runs, so it stays small). The bound is
-     * 1.5 · V = 15,000 against about 13,333 expected. Planted E20: one slice per 100 commands.
+     * set (committed) plus the overlay (pending). The bound is 1.5 · V = 15,000 against about 13,333
+     * expected. Planted E20: one slice per 100 commands.
+     *
+     * <p>Commits are part of the inbox too: the stage is paused, and after every 64 commands a call
+     * on the executor releases everything submitted so far, so writes stay pending for at most 64
+     * commands whatever the threads' scheduling. (A stage committing on its own thread made the
+     * pending log, which blocks removal, as long as that thread's lag: the count grew past the bound
+     * under CPU load.) With the fixed seed the run is deterministic.
      */
     @Test
     void expiredKeysHeldLevelOffUnderSteadyCreation() throws Exception {
         ManualClock clock = ManualClock.frozenAt(S);
-        try (Harness h = new Harness(ControllableCommitStage.running(), Harness.settings(clock))) {
+        try (Harness h = new Harness(ControllableCommitStage.paused(), Harness.settings(clock))) {
             clock.tickPerReading(true);
             Session s = quiet(h);
             CountDownLatch go = new CountDownLatch(1);
@@ -227,6 +233,12 @@ class ActiveExpiryTest {
             CompletableFuture<int[]> at300k = null;
             for (int i = 1; i <= 300_000; i++) {
                 h.executor.submit(s, setPx("k" + i, "v", v));
+                if (i % 64 == 0) {
+                    h.executor.call(view -> {
+                        h.stage.releaseAll(); // reports at once, on this thread; applied at the executor's next turn
+                        return null;
+                    });
+                }
                 if (i == 100_000) {
                     at100k = h.executor.call(view -> new int[] {view.volatileCount() + view.overlay().size()});
                 } else if (i == 300_000) {
