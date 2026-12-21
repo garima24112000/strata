@@ -1012,3 +1012,30 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
   with and without CPU load. The bound was not changed.
 - Regression test: the test itself; planted E20 still makes it fail.
 - Planted or real: real (a flaky test, not a product bug).
+
+### 2026-12-20 · Step 4.1 · Planted E18 was caught only by the property, not by its named test
+- Symptom: `scripts/planted.sh` on fb7869f reported E18 (commit application skips a `Put` whose
+  expiry has passed) as MISSED: `ActiveExpiryTest.commitApplicationIgnoresTheClock` passed with the
+  bug in place. `ExpiryProperties.modelAgrees` did fail (a committed key missing after the final
+  release).
+- How found: the planted run of the step's bugs (E1, E2, E4 to E7, E11, E12, E15, E17, E18, E20 to
+  E22, E24, Q17, and the remade Q2, Q4 to Q7, Q13): 21 of 22 caught.
+- Minimal reproduction: `SET k v PX 10` and `PEXPIRE k 1000` pending; the clock advances 100 ms; the
+  commits are released. With no command between the clock move and the release, the executor's own
+  time is still the time of the `SET`, so a bug that compares the `Put`'s expiry with that time
+  sees a live value and applies it.
+- Root cause: the test moved the clock but not the executor's time. The executor reads the clock
+  only when it runs a command (ADR-009, section 1), so "the clock has passed the expiry" was not
+  what the commit saw.
+- Fix: the test runs a `PING` from another client after advancing the clock and asserts the
+  executor's time before releasing (af3d989). `scripts/planted.sh E18` on af3d989: caught by its
+  named test.
+- Regression test: `ActiveExpiryTest.commitApplicationIgnoresTheClock` (planted E18).
+- Planted or real: planted (E18). Not counted as a real bug; the test was too weak.
+
+### 2026-12-20 · Step 4.1 · PLANTED: the step's planted bugs
+- E1, E2, E4, E5, E6, E7, E11, E12, E15, E17, E18, E20, E21, E22, E24 (new, ADR-009, section 14)
+  and Q17, with Q2, Q4, Q5, Q6, Q7 and Q13 remade for the new executor code, each applied alone by
+  `scripts/planted.sh`: all caught by their named tests (E18 after the fix above). Results log,
+  2026-12-20.
+- Planted or real: planted.
