@@ -1129,3 +1129,29 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - To settle it: the same measurement on a quiet machine, together with step 5.5's before-and-after
   `bench-servers.sh` run.
 - Planted or real: real (a measurement; no bug).
+
+### 2026-12-21 · Step 5.1 · Two ExecutorStopTest tests ran into their time limit under load
+- Symptom: `scripts/ci.sh --publish` on 4458aa1 failed: `everyCallCompletesAndEveryAcceptedSubmitRunsWhenCloseRacesWithThem`
+  and `everyCallCompletesAndLostSubmitsAreCountedWhenTheExecutorDies` reached their 30 s limit. No
+  assertion failed.
+- How found: the closing CI run of the step.
+- Minimal reproduction: none; it needs a machine at a load of 100 to 200 on 8 cores.
+- Root cause: the load came from a virtual machine and another project's Python program. Alone, after the
+  load had fallen, the two tests took 0.46 s and 0.42 s, and the whole CI run then passed on the
+  same commit. The engine code was identical to `main`.
+- Fix commit: none. The limits were not raised.
+- Regression test: none needed. Since then the load is checked before a CI run.
+- Planted or real: real (the environment; no bug found in Strata).
+
+### 2026-12-21 · Step 5.2 · A list's expiry could return more write credit than it took
+- Symptom: none seen; found while writing the code. `EXPIRE`, `PEXPIRE` and `PERSIST` took at least
+  key + 8 bytes of write credit, but on a list they stage its header, key + 33.
+- How found: reading ADR-010, section 6 against section 1 before writing the commands.
+- Minimal reproduction: with commits paused, an inline `PERSIST l` (10 request bytes) on a list with an
+  expiry stages 34 bytes. Returning more credit than was taken stops the server.
+- Root cause: section 6 lists what pushes, pops and hash writes stage, and leaves out the commands
+  that already existed and now write a header.
+- Fix commit: 9b35fa0, before any version with lists was pushed (decision log, same date).
+- Regression test: `ListCommandsTest.anInlinePushNeverReturnsMoreThanItTook` (it sends `PEXPIRE` and
+  `PERSIST` too) and `CommitRecordTest.mostStagedBytesBoundWhatEachCommandCanStage`.
+- Planted or real: real (a design gap, never released).

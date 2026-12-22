@@ -8,7 +8,7 @@ client histories.
 ## Status
 
 Section 5, lists, hashes and the compatibility matrix, is in progress
-([ADR-010](docs/adr/010-lists-hashes.md), accepted; lists are being built). Sections 1 to 4 are merged.
+([ADR-010](docs/adr/010-lists-hashes.md), accepted): lists are built, hashes are next. Sections 1 to 4 are merged.
 Section 4 added time and expiry, counters, `MGET`, and `MSET` as one write
 ([ADR-009](docs/adr/009-expiry-counters-mset.md)). The I/O model and the rules for ordering,
 visibility and commit are decided ([ADR-002](docs/adr/002-io-model.md),
@@ -17,7 +17,7 @@ RESP2 parser and a canonical encoder ([ADR-008](docs/adr/008-resp2-parser.md)). 
 module executes commands on one executor thread, holds uncommitted writes in a pending overlay, and
 releases each reply only after what it depends on is committed. The `server` module is a RESP2
 server for `PING`, `ECHO`, `GET`, `SET` (with `NX`, `XX`, `EX`, `PX`), `DEL`, `EXISTS`, `EXPIRE`,
-`PEXPIRE`, `TTL`, `PTTL`, `PERSIST`, `INCR`, `DECR`, `INCRBY`, `MGET`, `MSET` and `QUIT` ([compatibility](docs/compatibility.md)), with every bound of ADR-002, and two connection layers
+`PEXPIRE`, `TTL`, `PTTL`, `PERSIST`, `INCR`, `DECR`, `INCRBY`, `MGET`, `MSET`, `LPUSH`, `RPUSH`, `LPOP`, `RPOP`, `LRANGE`, `LLEN` and `QUIT` ([compatibility](docs/compatibility.md)), with every bound of ADR-002, and two connection layers
 ([ADR-001](docs/adr/001-server.md), accepted): a NIO event loop (the default) and virtual threads
 (`--server threads`). The whole server suite runs against both; the event loop limits what one
 connection gets in each turn (64 commands, 256 replies, 16 KiB read, 64 KiB written), values chosen
@@ -29,7 +29,8 @@ once and **persists nothing**: every write is lost when the server stops. It is 
 (below), against both connection layers; every difference found is fixed or listed in
 compatibility.md. Array replies are streamed element by element, so a reply larger than the heap
 (an `MGET` naming one 64 MiB value 40 times) is written without being held whole. An `MSET` is one
-write: no reader sees part of it, and a failed commit leaves none of it. Planted bugs (70 so far)
+write: no reader sees part of it, and a failed commit leaves none of it. A push or a pop stages only what it changes, whatever the list's length, and popped elements are
+sent only after the pop is committed. Planted bugs (82 so far)
 are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
 about performance or durability.
 

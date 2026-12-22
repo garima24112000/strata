@@ -234,13 +234,19 @@ the overlay's generation differs from the committed one, nothing committed is vi
 
 A pending one-element push costs 242 B including its element (measured), whatever the list's length.
 
+**As built** (step 5.2, 10-byte elements; `listMemoryBench`, results log): a list of 1,048,576 elements,
+where the ring is full, costs 4.0 B per element besides the elements' own 32 B arrays; a list of
+1,000,000 pushed 1,000 at a time 4.6 B. A key with a list of 5 costs 363 B and one with a list of 1
+219 B, key and map entry included. A pending one-element push whose reply is still held costs 420 B:
+the 242 B above left out the reply's slot and the write's ticket.
+
 **Commit of seq s** applies the record's effects to the committed value, then removes the overlay's
 runs or fields that carry seq s, and the whole overlay entry if its latest seq is s. This extends
 ADR-003's rule (section 3) from whole keys to elements. **Failure** drops the overlay, as today; the
 committed value was never touched, so there is nothing to undo.
 
 **Known limit.** Credit counts bytes, not objects: a one-byte push takes about 50 B of credit and 242 B
-of heap. Small `SET`s have the same gap. Section 12 accounts for it.
+of heap (420 B with its held reply). Small `SET`s have the same gap. Section 12 accounts for it.
 
 ## 3. Commit gating
 
