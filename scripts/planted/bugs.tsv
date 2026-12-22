@@ -97,3 +97,5 @@ T21	T21-no-fixed-charge.patch	:server:test	PendingWriteChargeTest.aSmallSetHolds
 T21L	T21-no-fixed-charge.patch	:server:testEventLoop	PendingWriteChargeTest.aSmallSetHoldsAtMostItsCharge	fail	T21 against the event loop
 T22	T22-no-exit-when-the-heap-runs-out.patch	:server:test	OutOfMemoryExitTest.theServerProcessExitsWhenItsHeapRunsOut	fail	The start script does not end the process when the heap runs out
 T23	T23-hset-copies-the-hash-into-the-overlay.patch	:engine:test	HashCostTest.aPendingHsetCopiesNothing	fail	An HSET copies the whole hash into the overlay
+T16	T16-dbsize-counts-committed-keys-only.patch	:engine:test	DbSizeTest.countsPendingKeysAndWaits	fail	DBSIZE counts committed keys only and waits for nothing
+T17	T17-info-counts-pending-keys.patch	:server:test	InfoTest.showsCommittedStateOnly	fail	INFO counts the keys of pending writes
