@@ -6,7 +6,8 @@ keys are removed without stalling the executor, the exact command semantics of S
 
 - Status: Accepted (2026-12-19, approved by the owner with changes)
 - Date: 2026-12-19
-- Step: 4.1 (design; built in steps 4.1 to 4.3, section 9)
+- Step: 4.1 (design; built in steps 4.1 to 4.3, section 9); 5.2 (amended by
+  [ADR-010](010-lists-hashes.md): lists and hashes)
 - Issues: none new. Builds on B1 and B2 (ADR-003).
 
 **Changes made at acceptance** (owner, 2026-12-19). The proposal was accepted with four changes,
@@ -238,6 +239,10 @@ Why option 1 holds in each later section:
 - E-5. The removal rule of section 3a.
 
 ### 3a. When an expired entry may be removed
+
+*Scope since ADR-010: an "entry" is a string, or the header of a list or hash with every element of
+its generation. The records that need an existing entry are `Expire`, `ListWrite` and `HashWrite`
+(ADR-010, section 4). The rule itself is unchanged.*
 
 **Why "expired" is not enough.** `Expire(key, at)` (from `EXPIRE`, `PEXPIRE` and `PERSIST`)
 carries no value: applying it changes the `at` of the entry that exists at its position. If a node
@@ -555,6 +560,9 @@ type with `Put(key, value, at)`, `Delete(key)` and `Expire(key, at)` (`at` = non
 applied in seq order. The entry existed in the state at its position, nothing before it in seq
 order removed it, and the removal rule (E-5) never removes an entry that a record still to be
 applied may need.
+
+*ADR-010 adds two effects, `ListWrite` and `HashWrite`. `EXPIRE` and `PERSIST` of a list or hash write
+its header with them instead of an `Expire`.*
 
 **Duplicate keys** (`MSET a 1 b 2 a 3`): Redis keeps the last (`MGET a` → 3, observed). Strata
 puts one effect per distinct key, with its last value, in the order of last occurrence (planted

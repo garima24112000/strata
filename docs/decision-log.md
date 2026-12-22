@@ -18,10 +18,8 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 
 | Question | Settle by |
 |---|---|
-| How lists and hashes are stored in the LSM engine. Proposed in [ADR-010](adr/010-lists-hashes.md), section 1. | Acceptance of ADR-010 |
 | What eviction means for data already in SSTables. | Step 12.1 |
 | The plan's Day 15 asks for one profiled optimization; its completion checklist asks for three. Which applies. | Step 15.2 |
-| What to cut if sections overrun. Proposed in ADR-010, section 12: Section 13, then only the demo half of Section 19. | End of Section 5 |
 | What a write does when its effect depends on data that is only on disk (`INCR`, `SET NX`, `HSET`; ADR-010, section 1). | Section 9's design, before cache-miss reads are built |
 | Whether the leader lease needs a majority to confirm each write, or only to confirm the leader (lease renewal) (ADR-006; B6). | Step 18.1 |
 
@@ -611,3 +609,14 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   tester typed.
 - Alternatives considered: making `clock advance` read the clock on the executor. It would hide that
   time moves only with commands, which is what the console is there to show.
+
+### 2026-12-21 · Step 5.2 · Open questions settled: list and hash storage, and the cut order
+- Decision: lists and hashes are stored as one record per element or field under a small header per
+  key ([ADR-010](adr/010-lists-hashes.md), section 1, accepted). If sections overrun, **Section 13
+  (leveled compaction) is cut first, then only the demo half of Section 19**; the real-usage half of
+  Section 19 stays.
+- Why: storage: rewriting a list of 1,000,000 elements on every push would log 104 MB. Cut order:
+  nothing depends on Section 13, and one compaction strategy is already a complete engine. The demo
+  shows what the tests already prove, but nothing else produces real usage data, which the plan's
+  completion list requires.
+- Alternatives considered: ADR-010, sections 1 and 12.

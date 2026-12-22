@@ -4,9 +4,9 @@ Purpose: how lists and hashes are held in memory, logged and stored, how they ta
 gating and expiry, what `INFO` may say, and what the storage interface must offer before the log
 exists.
 
-- Status: Proposed
+- Status: Accepted (2026-12-21, approved by the owner with the index-reuse rules added in section 1)
 - Date: 2026-12-21
-- Step: 5.1 (design only; built in steps 5.2 to 5.5, section 10)
+- Step: 5.1 (design); 5.2 (index reuse added, accepted); built in steps 5.2 to 5.5 (section 10)
 - Issues: none new. Builds on B1 and B2 (ADR-003).
 
 ## Context
@@ -98,7 +98,7 @@ is ADR-004's to define.
 
 - L-1. A header is written in the same record as the elements it makes visible.
 - L-2. A list's live elements are exactly the newest entries at indexes in [`head`, `tail`) of the
-  header's generation. A popped element needs no tombstone: it is outside the range.
+  header's generation ("newest" is defined in L-6: an index can be written more than once). A popped element needs no tombstone: it is outside the range.
 - L-3. A hash's live fields are the newest entries of the header's generation that are not
   tombstones, and the header's count equals their number.
 - L-4. A list or hash is never empty: the write that empties it is a `Delete`.
@@ -119,6 +119,56 @@ range that excludes the index. That needs one header lookup per key, not per ele
 - A header tombstone is dropped under the usual rule: no SSTable outside the compaction may hold an
   older version. Elements still on disk after that have no header, so they stay dead.
 - The cost: space from a deleted list is returned by compaction, not by the `DEL`.
+
+### Index reuse
+
+A popped index can be written again in the same generation: `LPOP` moves `head` from 0 to 1, and the
+next `LPUSH` writes index 0 again. Two different elements then exist under the same (key, generation,
+index), and they may be in different places: the older one in an old SSTable, the newer one in the
+memtable or a newer SSTable. L-2 says the newest wins. What that requires:
+
+- L-6. **Every stored element keeps the seq of the write that made it.** Among entries for the same
+  (key, generation, index), the one with the highest seq wins. The seqs are compared, never the
+  places the entries were found in: with flushes installed out of order, or a log replayed over a
+  newer SSTable, the memtable can hold the older entry.
+- L-7. **Flush** writes, for each index, the memtable's newest entry with its seq. It does not look
+  for older entries at that index in other tables, and does not need to.
+- L-8. **Compaction** keeps the entry with the highest seq among those it merges for an index. It may
+  drop an older entry only if the newer one is in the same compaction or in another SSTable of the
+  pinned version, or if the header rule above drops it. **It must not drop it because of an entry that
+  is only in the memtable or the log**, for the same reason as for headers.
+
+A dead element can never come back into range. The record that moves the header over an index also
+writes that index (L-1), so the entry it writes has a higher seq than anything left there.
+
+**Timeline, under `everysec`.** `RPUSH l a b` is seq 10: `a` at index 0, `b` at index 1. "`a`@10" is
+an element with its seq.
+
+| # | Event | Newest header | Entries at index 0 | `LRANGE l 0 -1` |
+|---|---|---|---|---|
+| 1 | Seq 10 is flushed to SSTable S1 | [0, 2)@10 in S1 | `a`@10 in S1 | `a b` |
+| 2 | `LPOP l` → `a`, seq 11 | [1, 2)@11 in the memtable | `a`@10 in S1 | `b` |
+| 3 | Flush: S2 holds only the header | [1, 2)@11 in S2 | `a`@10 in S1 | `b` |
+| 4 | `LPUSH l z` → `:2`, seq 12: written to the log, not synced yet | [0, 2)@12 in the memtable | `a`@10 in S1, **`z`@12 in the memtable** | `z b` |
+| 5a | Power failure: seq 12 is lost; S1 and S2 remain | [1, 2)@11 in S2 | `a`@10 in S1, outside the range | `b`: `a` stays popped |
+| 6a | After recovery, `LPUSH l y` takes seq 12 again | [0, 2)@12 in the memtable | `a`@10 in S1, `y`@12 in the memtable | `y b` |
+| 5b | Or no crash: the memtable is flushed to S3 | [0, 2)@12 in S3 | `a`@10 in S1, `z`@12 in S3 | `z b` |
+| 6b | S1 and S3 are compacted, without S2 | [0, 2)@12 in the result | only `z`@12 | `z b` |
+
+If the oldest entry won, step 4 would show `a b`: a popped element would be back, and the pushed one
+lost.
+
+**The same without the flush in step 3.** The pop (11) and the push (12) are both only in the memtable
+and the unsynced log, and S1 is the only SSTable. A compaction that includes S1 must keep `a`@10. The
+newest header in an SSTable is [0, 2)@10, and `z`@12 is not in one. A power failure now loses 11 and
+12, and the list is `a b` again. Without `a` there would be a hole inside the header's range.
+
+Tests: `ListIndexReuseTest` in step 5.2 (section 10). Sections 8 and 11 must run the timelines above:
+
+| Section | Test | Planted bug it must catch |
+|---|---|---|
+| 8 (flush) | `FlushIndexReuseTest.theNewestEntryAtAReusedIndexWins` (steps 1 to 4 and 5b, also with S3 installed before S2); `aPowerFailureAfterTheFlushKeepsThePopAndLosesOnlyThePush` (steps 5a and 6a) | T20 in the read path: a reused index resolved by the oldest entry; places compared instead of seqs |
+| 11 (compaction) | `CompactionIndexReuseTest.theNewestEntryAtAReusedIndexSurvives` (step 6b, every choice of input tables); `anUnflushedPushDoesNotDropTheOlderElement` (without the flush, then a power failure) | T20 in the merge: the oldest entry kept; an older element dropped because of an entry that is only in the memtable |
 
 **Key order on disk** is key, then header, then (generation, index) or (generation, field), so
 `LRANGE` and `HGETALL` read one contiguous range and skip old generations.
@@ -454,6 +504,9 @@ overlay's runs; list commands; `WRONGTYPE` for existing commands; the null array
   type, committed and pending, timeline d).
 - `ListCostTest.aPendingPushCopiesNothing`: bytes allocated by the executor thread for 1,000 pending
   pushes to a 1,000,000-element list stay under 4 MB. It counts bytes, not time.
+- `ListIndexReuseTest.popAndPushAtTheSameIndexReadsTheNewest`: pops and pushes at the same index many
+  times, at both ends, with commits in between so that versions of one index are pending and committed
+  at once; every `LRANGE` is compared with a model.
 - `ListCommandsTest` on both layers, with redis-cli and Jedis cases.
 
 **Step 5.3: hashes, expiry of both types, large values.** `HashWrite`; the field overlay; hash commands.
@@ -512,6 +565,7 @@ and gone; binary and 1 MiB elements; 100,000 elements; `DBSIZE`; `INFO` of an un
 | T17 | `INFO` counts pending keys | `InfoTest.showsCommittedStateOnly` | 5.4 |
 | T18 (+L) | A push's credit is its request bytes only | `ListCommandsTest.anInlinePushNeverReturnsMoreThanItTook` | 5.2 |
 | T19 | `MGET` fails as a whole on a key of another type | `WrongTypeTest.mgetGivesNilForOtherTypes` | 5.2 |
+| T20 | A reused index is resolved by the oldest entry | `ListIndexReuseTest.popAndPushAtTheSameIndexReadsTheNewest` | 5.2 |
 
 ## 11. Manual test at the end of Section 5
 
@@ -591,7 +645,7 @@ completion list requires and which no other section can replace.
 
 | # | Decision |
 |---|---|
-| 1 | Element-level records under a header with a generation (option C). Compaction judges elements only by headers in SSTables. |
+| 1 | Element-level records under a header with a generation (option C). Each element keeps its seq and the highest seq wins at an index. Compaction judges elements only by what is in SSTables. |
 | 2 | Array ring and `HashMap` in memory; the overlay holds changes, never a copy of the value. |
 | 3 | Dependencies are per key; `WRONGTYPE` depends on the pending value it found; pops are gated writes. |
 | 4 | TTLs belong to the key; E-5 covers a header with all its elements. |
@@ -619,15 +673,16 @@ completion list requires and which no other section can replace.
 | Compaction trusts a header that is not yet durable | A list could return without its elements. Forbidden in section 1; to be tested on Day 11. |
 | An expired list is dropped while a record still needs it | Elements are lost. Prevented by E-5 (section 4). |
 | A record's generation does not match the entry in place | A bug: the server stops (L-5). |
+| An older element at a reused index wins over the newer one | A popped element returns and a pushed one is lost. Prevented by L-6 to L-8 (section 1). |
 | A client pushes without limit | Memory grows until Section 12's `maxmemory`; nothing is claimed before then. |
 
 ## How it is tested
 
-Section 10, with 19 planted bugs. Later sections add: replay of every new effect twice (6); flush and
+Section 10, with 20 planted bugs. Later sections add: replay of every new effect twice (6); flush and
 out-of-order flush of a header and its elements (8); compaction with an undurable `DEL`, and orphaned
-elements (11).
+elements (11); index reuse in both (section 1).
 
-## Amendments to accepted ADRs, if this ADR is accepted
+## Amendments to accepted ADRs (made in step 5.2)
 
 - **ADR-003, section 1:** the overlay maps a key to its latest pending header or value plus pending
   runs or fields. **Section 3:** a commit removes from the overlay the runs and fields of its own seq,
@@ -640,9 +695,11 @@ elements (11).
 - **ADR-009, section 7:** two new effects. `EXPIRE` and `PERSIST` of a list or hash write its header
   instead of an `Expire`.
 
-## Questions for the owner
+## Decisions on the questions (owner, 2026-12-21)
 
-| # | Question | Recommendation |
+All ten recommendations were accepted as written.
+
+| # | Question | Decision |
 |---|---|---|
 | 1 | How should lists and hashes be stored? | Option C: one small record per change, with a small header per key. Rewriting a big list on every push costs 104 MB each time. |
 | 2 | Should reading one hash field wait for a pending write to another field of the same hash? | Yes. It is simpler and never wrong, and the wait is about one commit. |

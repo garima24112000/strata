@@ -7,8 +7,8 @@ client histories.
 
 ## Status
 
-Section 5, lists, hashes and the compatibility matrix, is being designed
-([ADR-010](docs/adr/010-lists-hashes.md), proposed; none of it is built). Sections 1 to 4 are merged.
+Section 5, lists, hashes and the compatibility matrix, is in progress
+([ADR-010](docs/adr/010-lists-hashes.md), accepted; lists are being built). Sections 1 to 4 are merged.
 Section 4 added time and expiry, counters, `MGET`, and `MSET` as one write
 ([ADR-009](docs/adr/009-expiry-counters-mset.md)). The I/O model and the rules for ordering,
 visibility and commit are decided ([ADR-002](docs/adr/002-io-model.md),
