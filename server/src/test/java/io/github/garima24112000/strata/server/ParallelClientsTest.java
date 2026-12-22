@@ -33,7 +33,8 @@ import org.junit.jupiter.api.Test;
  * short times expire during the run, counted in commands rather than real time; the controller also
  * moves it back now and then, which the floor must absorb. Expiry commands are in the mix, and so
  * are counters (on integer values, values near either end of 64 bits, and values that are not
- * integers), MGET and MSET (ADR-009, section 11). The failure always falls on an {@code MSET}: at
+ * integers), MGET and MSET (ADR-009, section 11), and the list commands on the same keys, so types
+ * collide (ADR-010, section 8). The failure always falls on an {@code MSET}: at
  * the failure point the controller sends one of every key on its own connection, and fails the stage
  * at that {@code MSET}'s seq, so readers that saw any of its keys must get {@code -UNCERTAIN} and later
  * reads must see none of it.
@@ -141,11 +142,19 @@ class ParallelClientsTest {
             long counted = ops.stream().filter(o -> o.command() instanceof Command.Incr && o.seq() != 0).count();
             long counterErrors = ops.stream().filter(o -> o.command() instanceof Command.Incr
                     && o.received() instanceof Result.Err e && e.text().startsWith("ERR")).count();
-            long mgets = ops.stream().filter(o -> o.received() instanceof Result.Array).count();
+            long mgets = ops.stream().filter(o -> o.command() instanceof Command.Mget && o.received() instanceof Result.Array).count();
             long msets = ops.stream().filter(o -> o.command() instanceof Command.Mset && o.seq() != 0).count();
             assertTrue(msets > 1, context + ": the run saw MSETs that wrote (" + msets + ")");
             assertTrue(counted > 0 && counterErrors > 0 && mgets > 0, context + ": the run saw counters that wrote ("
                     + counted + "), counters that failed (" + counterErrors + ") and MGET replies (" + mgets + ")");
+            long pushes = ops.stream().filter(o -> o.command() instanceof Command.Push && o.received() instanceof Result.Int).count();
+            long pops = ops.stream().filter(o -> o.command() instanceof Command.Pop && o.seq() != 0 && o.seq() < failure).count();
+            long ranges = ops.stream().filter(o -> o.command() instanceof Command.ListRange
+                    && o.received() instanceof Result.Array a && a.size() > 0).count();
+            long wrongTypes = ops.stream().filter(o -> HistoryChecker.WRONG_TYPE.equals(o.received())).count();
+            assertTrue(pushes > 0 && pops > 0 && ranges > 0 && wrongTypes > 0, context + ": the run saw pushes (" + pushes
+                    + "), pops that removed elements (" + pops + "), LRANGEs with elements (" + ranges + ") and WRONGTYPE ("
+                    + wrongTypes + ")");
         } finally {
             pool.shutdownNow();
         }
@@ -179,7 +188,7 @@ class ParallelClientsTest {
     private static String[] randomCommand(Random r, int client, int i) {
         String k = KEYS[r.nextInt(KEYS.length)];
         String v = client + "." + i;
-        return switch (r.nextInt(16)) {
+        return switch (r.nextInt(26)) {
             case 0, 1 -> new String[] {"SET", k, v};
             case 2 -> setWithOptions(r, k, v);
             case 3, 4 -> new String[] {"GET", k};
@@ -217,6 +226,22 @@ class ParallelClientsTest {
                 }
                 yield mset;
             }
+            case 15, 16, 17 -> { // every element is unique in the history
+                String[] push = new String[2 + 1 + r.nextInt(3)];
+                push[0] = r.nextBoolean() ? "LPUSH" : "RPUSH";
+                push[1] = k;
+                for (int j = 2; j < push.length; j++) {
+                    push[j] = v + ".e" + j;
+                }
+                yield push;
+            }
+            case 18, 19, 20 -> {
+                String name = r.nextBoolean() ? "LPOP" : "RPOP";
+                yield r.nextBoolean() ? new String[] {name, k} : new String[] {name, k, Integer.toString(r.nextInt(4))};
+            }
+            case 21, 22, 23 -> r.nextBoolean() ? new String[] {"LRANGE", k, "0", "-1"}
+                    : new String[] {"LRANGE", k, Integer.toString(r.nextInt(9) - 4), Integer.toString(r.nextInt(9) - 4)};
+            case 24 -> new String[] {"LLEN", k};
             default -> new String[] {"PING"};
         };
     }

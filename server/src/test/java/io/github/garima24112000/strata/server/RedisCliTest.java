@@ -93,6 +93,25 @@ class RedisCliTest {
         }
     }
 
+    /** ADR-010, section 5: lists from redis-cli, as it prints them. */
+    @Test
+    void lists() throws Exception {
+        try (TestServer t = new TestServer()) {
+            assertEquals("3\n", out(t, "RPUSH", "l", "a", "b", "c"));
+            assertEquals("5\n", out(t, "LPUSH", "l", "y", "x"));
+            assertEquals("1) \"x\"\n2) \"y\"\n3) \"a\"\n4) \"b\"\n5) \"c\"\n", out(t, "--no-raw", "LRANGE", "l", "0", "-1"));
+            assertEquals("b\nc\n", out(t, "LRANGE", "l", "-2", "-1"));
+            assertEquals("(empty array)\n", out(t, "--no-raw", "LRANGE", "l", "9", "10"));
+            assertEquals("x\n", out(t, "LPOP", "l"));
+            assertEquals("1) \"c\"\n2) \"b\"\n", out(t, "--no-raw", "RPOP", "l", "2"));
+            assertEquals("2\n", out(t, "LLEN", "l"));
+            assertEquals("(nil)\n", out(t, "--no-raw", "LPOP", "missing"));
+            assertEquals("(nil)\n", out(t, "--no-raw", "LPOP", "missing", "2"));
+            assertEquals("(error) WRONGTYPE Operation against a key holding the wrong kind of value\n", out(t, "--no-raw", "GET", "l"));
+            assertEquals("(error) ERR value is out of range, must be positive\n", out(t, "--no-raw", "LPOP", "l", "-1"));
+        }
+    }
+
     /** {@code printf ... | redis-cli}: commands from standard input, one per line, answered in order. */
     @Test
     void pipedInput() throws Exception {

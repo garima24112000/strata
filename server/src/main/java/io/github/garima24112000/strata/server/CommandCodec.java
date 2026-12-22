@@ -29,6 +29,8 @@ public final class CommandCodec {
 
     static final String NOT_AN_INTEGER = "ERR value is not an integer or out of range";
 
+    static final String NOT_POSITIVE = "ERR value is out of range, must be positive";
+
     private CommandCodec() {
     }
 
@@ -103,10 +105,51 @@ public final class CommandCodec {
         if (is(name, "MSET")) {
             return n >= 2 && n % 2 == 0 ? new Command.Mset(pairs(args)) : arity("mset");
         }
+        if (is(name, "LPUSH")) {
+            return n >= 2 ? push(args, true) : arity("lpush");
+        }
+        if (is(name, "RPUSH")) {
+            return n >= 2 ? push(args, false) : arity("rpush");
+        }
+        if (is(name, "LPOP")) {
+            return n == 1 || n == 2 ? pop(args, true) : arity("lpop");
+        }
+        if (is(name, "RPOP")) {
+            return n == 1 || n == 2 ? pop(args, false) : arity("rpop");
+        }
+        if (is(name, "LRANGE")) {
+            if (n != 3) {
+                return arity("lrange");
+            }
+            // Both integers are checked before the key is looked at, as in Redis (ADR-010, section 5).
+            return StrictInteger.isValid(args.get(2)) && StrictInteger.isValid(args.get(3))
+                    ? new Command.ListRange(Key.of(args.get(1)), StrictInteger.parse(args.get(2)), StrictInteger.parse(args.get(3)))
+                    : new Command.Reject(NOT_AN_INTEGER, false);
+        }
+        if (is(name, "LLEN")) {
+            return n == 1 ? new Command.ListLength(Key.of(args.get(1))) : arity("llen");
+        }
         if (is(name, "QUIT")) {
             return new Command.Quit(); // Redis ignores QUIT's arguments
         }
         return unknown(name, args);
+    }
+
+    private static Command push(List<byte[]> args, boolean left) {
+        return new Command.Push(Key.of(args.get(1)), left, args.subList(2, args.size()).toArray(byte[][]::new));
+    }
+
+    /** {@code LPOP key [count]}: the count is checked before the key is looked at, as in Redis. */
+    private static Command pop(List<byte[]> args, boolean left) {
+        long count = Command.Pop.NO_COUNT;
+        if (args.size() == 3) {
+            byte[] arg = args.get(2);
+            if (!StrictInteger.isValid(arg) || StrictInteger.parse(arg) < 0) {
+                return new Command.Reject(NOT_POSITIVE, false);
+            }
+            count = StrictInteger.parse(arg);
+        }
+        return new Command.Pop(Key.of(args.get(1)), left, count);
     }
 
     private static List<Key> keys(List<byte[]> args) {

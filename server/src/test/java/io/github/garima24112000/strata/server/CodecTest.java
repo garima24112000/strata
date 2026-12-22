@@ -59,6 +59,31 @@ class CodecTest {
                 decode("DECRBY", "k", "1"));
     }
 
+    @Test
+    void listCommandsDecode() {
+        Command.Push push = (Command.Push) decode("lpush", "l", "a", "b");
+        assertTrue(push.left() && push.writeClass());
+        assertEquals(2, push.elements().length);
+        assertTrue(!((Command.Push) decode("RPUSH", "l", "a")).left());
+        io.github.garima24112000.strata.engine.Key l = io.github.garima24112000.strata.engine.Key.of("l".getBytes());
+        assertEquals(new Command.Pop(l, true, Command.Pop.NO_COUNT), decode("LPOP", "l"));
+        assertEquals(new Command.Pop(l, false, 0), decode("rpop", "l", "0"));
+        assertTrue(decode("LPOP", "l").writeClass());
+        assertEquals(new Command.ListRange(l, Long.MIN_VALUE, -1), decode("LRANGE", "l", "-9223372036854775808", "-1"));
+        assertTrue(!decode("LRANGE", "l", "0", "1").writeClass());
+        assertEquals(new Command.ListLength(l), decode("LLEN", "l"));
+    }
+
+    /** ADR-010, section 6: what a push, a pop and an expiry change of a list can stage. */
+    @Test
+    void listWriteCreditCoversWhatCanBeStaged() {
+        assertEquals(1 + 41 + 3, CommandCodec.writeCredit(decode("RPUSH", "l", "a", "bc"), 7));
+        assertEquals(1 + 33, CommandCodec.writeCredit(decode("LPOP", "l", "1000"), 7));
+        assertEquals(1 + 33, CommandCodec.writeCredit(decode("PERSIST", "l"), 10));
+        assertEquals(1 + 33, CommandCodec.writeCredit(decode("EXPIRE", "l", "9"), 10));
+        assertEquals(500, CommandCodec.writeCredit(decode("RPUSH", "l", "a"), 500));
+    }
+
     /** ADR-009, section 6: a counter's write credit covers its widest result and a kept expiry. */
     @Test
     void aCountersWriteCreditCoversWhatItCanStage() {

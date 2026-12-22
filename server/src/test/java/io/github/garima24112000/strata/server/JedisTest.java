@@ -101,6 +101,30 @@ class JedisTest {
         }
     }
 
+    /** ADR-010, section 5: Jedis's list calls, their reply shapes, and WRONGTYPE as a Jedis exception. */
+    @Test
+    void lists() throws Exception {
+        try (TestServer t = new TestServer(); Jedis j = jedis(t)) {
+            assertEquals(3L, j.rpush("l", "a", "b", "c"));
+            assertEquals(5L, j.lpush("l", "y", "x"));
+            assertEquals(java.util.List.of("x", "y", "a", "b", "c"), j.lrange("l", 0, -1));
+            assertEquals(java.util.List.of(), j.lrange("l", 3, 1));
+            assertEquals("x", j.lpop("l"));
+            assertEquals("c", j.rpop("l"));
+            assertEquals(java.util.List.of("b", "a"), j.rpop("l", 2));
+            assertEquals(1L, j.llen("l"));
+            assertEquals(java.util.List.of("y"), j.lpop("l", 10));
+            assertEquals(false, j.exists("l"), "the pop that empties a list deletes the key");
+            assertNull(j.lpop("l"));
+            assertNull(j.lpop("l", 2), "a null array");
+            j.rpush("l", "a");
+            redis.clients.jedis.exceptions.JedisDataException wrong = org.junit.jupiter.api.Assertions.assertThrows(
+                    redis.clients.jedis.exceptions.JedisDataException.class, () -> j.get("l"));
+            assertEquals("WRONGTYPE Operation against a key holding the wrong kind of value", wrong.getMessage());
+            assertEquals(1L, j.llen("l"), "the connection is still usable");
+        }
+    }
+
     @Test
     void pipelineOfManyCommands() throws Exception {
         try (TestServer t = new TestServer(); Jedis j = jedis(t)) {
