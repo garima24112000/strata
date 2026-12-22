@@ -9,6 +9,7 @@ import io.github.garima24112000.strata.protocol.ArrayValue;
 import io.github.garima24112000.strata.protocol.BulkString;
 import io.github.garima24112000.strata.protocol.ErrorValue;
 import io.github.garima24112000.strata.protocol.IntegerValue;
+import io.github.garima24112000.strata.protocol.NullArray;
 import io.github.garima24112000.strata.protocol.NullBulkString;
 import io.github.garima24112000.strata.protocol.RespValue;
 import io.github.garima24112000.strata.protocol.SimpleString;
@@ -30,7 +31,7 @@ import java.util.TreeMap;
  * else) and executor time; no client-side timing is used. It is the start of Section 7's history
  * checker, and is reusable: a history is just a list of {@link Op}s.
  *
- * <p>The state is per key (value, expiry). A write resolves a relative time with its own time; a
+ * <p>The state is per key (a string or a list of elements, and an expiry). A write resolves a relative time with its own time; a
  * command at (p, t) is judged on the state after writes 1..p with every value expired at t removed
  * (ADR-009, section 1).
  *
@@ -50,7 +51,11 @@ import java.util.TreeMap;
  *   <li>a read at (p, t) returns the state at (p, t); if a key it consulted was last written at or
  *       after F (whether or not that write has expired by t), it may only be {@code -UNCERTAIN} or
  *       the state at (F - 1, t) (a read served in read-only mode): never a value, or an absence,
- *       produced by a write at or after F. An {@code MGET} is one read of all its keys at one (p, t).
+ *       produced by a write at or after F. An {@code MGET} is one read of all its keys at one (p, t);
+ *   <li>a push, a pop and {@code LRANGE} are judged on the whole list at their position (ADR-010), and
+ *       {@code -WRONGTYPE} is a fact about the value found there, so it depends on that value's write;
+ *   <li>counted over the whole history, whatever the states say: no element is returned by more pops
+ *       than the number of times it was pushed.
  * </ul>
  */
 final class HistoryChecker {
@@ -73,8 +78,11 @@ final class HistoryChecker {
         }
     }
 
-    /** A key's state: its value and expiry. */
-    private record Entry(byte[] value, long at) {
+    /** A key's state: a string or a list's elements (the other is null), and the expiry. */
+    private record Entry(byte[] value, List<byte[]> list, long at) {
+        Entry(byte[] value, long at) {
+            this(value, null, at);
+        }
     }
 
     private final List<Op> ops;
@@ -139,6 +147,34 @@ final class HistoryChecker {
                 continue;
             }
             check(op);
+        }
+        checkPops();
+    }
+
+    /** No element comes out of more pops than pushes put it in; independent of the rebuilt states. */
+    private void checkPops() {
+        Map<Key, Integer> left = new HashMap<>(); // an element's bytes, as a map key
+        for (Op op : ops) {
+            if (op.command() instanceof Command.Push p && op.seq() != 0) {
+                for (byte[] e : p.elements()) {
+                    left.merge(Key.of(e), 1, Integer::sum);
+                }
+            }
+        }
+        for (Op op : ops) {
+            if (!(op.command() instanceof Command.Pop)) {
+                continue;
+            }
+            byte[][] popped = switch (op.received()) {
+                case Result.Bulk b -> new byte[][] {b.value()};
+                case Result.Array a -> a.values();
+                default -> new byte[0][];
+            };
+            for (byte[] e : popped) {
+                if (left.merge(Key.of(e), -1, Integer::sum) < 0) {
+                    problems.add(op + ": element " + Key.of(e) + " was popped more often than it was pushed");
+                }
+            }
         }
     }
 
@@ -219,6 +255,30 @@ final class HistoryChecker {
                     });
                 }
             }
+            case Command.Push p -> {
+                if (op.seq() != 0) {
+                    allowed.addAll(write(op, push(states.get((int) op.seq() - 1), p, op.time())));
+                } else {
+                    noSeq(op, allowed, List.of(p.key()), (state, t) -> push(state, p, t) instanceof Result.Err e ? e : null);
+                }
+            }
+            case Command.Pop p -> {
+                if (op.seq() != 0) {
+                    allowed.addAll(write(op, pop(states.get((int) op.seq() - 1), p, op.time())));
+                } else {
+                    noSeq(op, allowed, List.of(p.key()),
+                            (state, t) -> popChangesNothing(state, p, t) ? pop(state, p, t) : null);
+                }
+            }
+            case Command.ListRange r -> allowed.addAll(read(op, List.of(r.key()), (state, t) -> {
+                Entry e = live(state, r.key(), t);
+                return e != null && e.list() == null ? WRONG_TYPE
+                        : new Result.Array(range(e == null ? List.of() : e.list(), r.start(), r.stop()).toArray(byte[][]::new));
+            }));
+            case Command.ListLength n -> allowed.addAll(read(op, List.of(n.key()), (state, t) -> {
+                Entry e = live(state, n.key(), t);
+                return e == null ? new Result.Int(0) : e.list() == null ? WRONG_TYPE : new Result.Int(e.list().size());
+            }));
             case Command.Mset m -> allowed.addAll(write(op, Result.OK)); // always a seq, like a plain SET
             case Command.Mget m -> allowed.addAll(read(op, m.keys(), (state, t) -> {
                 byte[][] values = new byte[m.keys().size()][];
@@ -230,7 +290,7 @@ final class HistoryChecker {
             }));
             case Command.Get g -> allowed.addAll(read(op, List.of(g.key()), (state, t) -> {
                 Entry e = live(state, g.key(), t);
-                return e == null ? Result.NIL : new Result.Bulk(e.value());
+                return e == null ? Result.NIL : e.value() == null ? WRONG_TYPE : new Result.Bulk(e.value());
             }));
             case Command.Exists x -> allowed.addAll(read(op, x.keys(),
                     (state, t) -> new Result.Int(x.keys().stream().filter(k -> live(state, k, t) != null).count())));
@@ -355,6 +415,9 @@ final class HistoryChecker {
     private static Result incr(Map<Key, Entry> state, Command.Incr c, long t) {
         Entry e = live(state, c.key(), t);
         long current = 0;
+        if (e != null && e.value() == null) {
+            return WRONG_TYPE;
+        }
         if (e != null) {
             if (!StrictInteger.isValid(e.value())) {
                 return new Result.Err(NOT_AN_INTEGER);
@@ -366,6 +429,53 @@ final class HistoryChecker {
         } catch (ArithmeticException overflow) {
             return new Result.Err(OVERFLOW);
         }
+    }
+
+    static final Result WRONG_TYPE = new Result.Err("WRONGTYPE Operation against a key holding the wrong kind of value");
+
+    /** A push's reply on {@code state} at {@code t}: the new length, or the error (ADR-010, section 5). */
+    private static Result push(Map<Key, Entry> state, Command.Push p, long t) {
+        Entry e = live(state, p.key(), t);
+        if (e != null && e.list() == null) {
+            return WRONG_TYPE;
+        }
+        return new Result.Int((e == null ? 0 : e.list().size()) + p.elements().length);
+    }
+
+    /** What a pop removes from {@code list}, in pop order. */
+    private static List<byte[]> popped(List<byte[]> list, Command.Pop p) {
+        List<byte[]> order = p.left() ? list : list.reversed();
+        return order.subList(0, (int) Math.min(order.size(), p.count() == Command.Pop.NO_COUNT ? 1 : p.count()));
+    }
+
+    /** A pop's reply on {@code state} at {@code t}. */
+    private static Result pop(Map<Key, Entry> state, Command.Pop p, long t) {
+        Entry e = live(state, p.key(), t);
+        boolean counted = p.count() != Command.Pop.NO_COUNT;
+        if (e == null) {
+            return counted ? Result.NIL_ARRAY : Result.NIL;
+        }
+        if (e.list() == null) {
+            return WRONG_TYPE;
+        }
+        List<byte[]> out = popped(e.list(), p);
+        return counted ? new Result.Array(out.toArray(byte[][]::new)) : new Result.Bulk(out.get(0));
+    }
+
+    private static boolean popChangesNothing(Map<Key, Entry> state, Command.Pop p, long t) {
+        Entry e = live(state, p.key(), t);
+        return e == null || e.list() == null || p.count() == 0;
+    }
+
+    /** {@code LRANGE}: the elements whose place lies between the two ends, negative ones counted from the end. */
+    private static List<byte[]> range(List<byte[]> list, long start, long stop) {
+        List<byte[]> out = new ArrayList<>();
+        for (int i = 0; i < list.size(); i++) {
+            if (i >= (start < 0 ? start + list.size() : start) && i <= (stop < 0 ? stop + list.size() : stop)) {
+                out.add(list.get(i));
+            }
+        }
+        return out;
     }
 
     private static boolean inRange(long amount, Command.TimeUnit unit, long now) {
@@ -409,6 +519,8 @@ final class HistoryChecker {
             }
             case Command.Del d -> d.keys().stream().anyMatch(k -> live(state, k, t) != null) ? null : "no key is present";
             case Command.Incr c -> incr(state, c, t) instanceof Result.Err err ? "the counter fails: " + err.text() : null;
+            case Command.Push p -> push(state, p, t) instanceof Result.Err ? "the key holds another type" : null;
+            case Command.Pop p -> popChangesNothing(state, p, t) ? "there is nothing to pop" : null;
             default -> null;
         };
     }
@@ -420,6 +532,8 @@ final class HistoryChecker {
             case Command.Expire x -> List.of(x.key());
             case Command.Persist p -> List.of(p.key());
             case Command.Incr c -> List.of(c.key());
+            case Command.Push p -> List.of(p.key());
+            case Command.Pop p -> List.of(p.key());
             case Command.Mset m -> m.pairs().stream().map(Command.Mset.Pair::key).distinct().toList();
             case Command.Del d -> d.keys().stream().distinct().filter(k -> live(state, k, w.time()) != null).toList();
             default -> throw new IllegalArgumentException("not a write: " + w.command());
@@ -439,13 +553,13 @@ final class HistoryChecker {
                 if (at <= w.time()) {
                     state.remove(x.key());
                 } else if (e != null) {
-                    state.put(x.key(), new Entry(e.value(), at));
+                    state.put(x.key(), new Entry(e.value(), e.list(), at));
                 }
             }
             case Command.Persist p -> {
                 Entry e = state.get(p.key());
                 if (e != null) {
-                    state.put(p.key(), new Entry(e.value(), Expiry.NONE));
+                    state.put(p.key(), new Entry(e.value(), e.list(), Expiry.NONE));
                 }
             }
             case Command.Incr c -> {
@@ -455,6 +569,31 @@ final class HistoryChecker {
                 }
                 state.put(c.key(), new Entry(Long.toString(value).getBytes(StandardCharsets.US_ASCII),
                         e == null ? Expiry.NONE : e.at())); // the expiry is kept
+            }
+            case Command.Push p -> {
+                Entry e = live(state, p.key(), w.time());
+                if (e != null && e.list() == null) {
+                    return; // noChange reported its seq
+                }
+                List<byte[]> list = new ArrayList<>(e == null ? List.of() : e.list());
+                for (byte[] element : p.elements()) {
+                    list.add(p.left() ? 0 : list.size(), element);
+                }
+                state.put(p.key(), new Entry(null, list, e == null ? Expiry.NONE : e.at()));
+            }
+            case Command.Pop p -> {
+                if (popChangesNothing(state, p, w.time())) {
+                    return; // noChange reported its seq
+                }
+                Entry e = state.get(p.key());
+                int n = popped(e.list(), p).size();
+                int size = e.list().size();
+                List<byte[]> rest = new ArrayList<>(p.left() ? e.list().subList(n, size) : e.list().subList(0, size - n));
+                if (rest.isEmpty()) {
+                    state.remove(p.key()); // the pop that empties a list deletes the key
+                } else {
+                    state.put(p.key(), new Entry(null, rest, e.at()));
+                }
             }
             default -> throw new IllegalArgumentException("not a write: " + w.command());
         }
@@ -467,6 +606,7 @@ final class HistoryChecker {
             case ErrorValue e -> new Result.Err(new String(e.toByteArray(), StandardCharsets.ISO_8859_1));
             case BulkString b -> new Result.Bulk(b.toByteArray());
             case NullBulkString n -> Result.NIL;
+            case NullArray n -> Result.NIL_ARRAY;
             case IntegerValue i -> new Result.Int(i.value());
             case ArrayValue a -> {
                 byte[][] values = new byte[a.size()][];
@@ -499,6 +639,11 @@ final class HistoryChecker {
             case Command.Mget m -> "MGET " + m.keys();
             case Command.Mset m -> "MSET " + m.pairs().stream()
                     .map(p -> p.key() + " " + new String(p.value(), StandardCharsets.UTF_8)).toList();
+            case Command.Push p -> (p.left() ? "LPUSH " : "RPUSH ") + p.key() + " "
+                    + java.util.Arrays.stream(p.elements()).map(e -> new String(e, StandardCharsets.UTF_8)).toList();
+            case Command.Pop p -> (p.left() ? "LPOP " : "RPOP ") + p.key() + (p.count() == Command.Pop.NO_COUNT ? "" : " " + p.count());
+            case Command.ListRange r -> "LRANGE " + r.key() + " " + r.start() + " " + r.stop();
+            case Command.ListLength n -> "LLEN " + n.key();
             case Command.Ping p -> "PING";
             case Command.Echo e -> "ECHO";
             case Command.Quit q -> "QUIT";

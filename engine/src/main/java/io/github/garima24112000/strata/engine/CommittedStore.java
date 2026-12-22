@@ -18,13 +18,23 @@ public interface CommittedStore {
      * Applies every effect of one record as one step. Records arrive in seq order. Applying a record
      * a second time, before any later one, changes nothing: effects hold results, not changes.
      *
-     * @throws IllegalStateException if an effect needs an entry that is not there: a bug, because
-     *     ADR-009's removal rule keeps every entry a record may still need (sections 3a and 7)
+     * @throws IllegalStateException if an effect needs an entry that is not there, or of another type or
+     *     generation (ADR-010, L-5): a bug, because ADR-009's removal rule keeps every entry a record
+     *     may still need (sections 3a and 7)
      */
     void apply(CommitRecord record);
 
     /** The entry for {@code key}, expired or not, or null if there is none. */
     Found find(Key key);
+
+    /**
+     * Copies the elements at indexes [from, to) of the list {@code key} to {@code out}, from
+     * {@code offset}. The arrays are the store's own, never changed (ADR-003, section 1a).
+     *
+     * @throws IllegalStateException if the key does not hold a list of that generation, or the list
+     *     does not hold every index asked for
+     */
+    void range(Key key, long generation, long from, long to, byte[][] out, int offset);
 
     /** Removes the entry for {@code key}: the executor found it expired and removable. */
     void removeExpired(Key key);
@@ -44,8 +54,11 @@ public interface CommittedStore {
     /** A problem with the store's own bookkeeping, as text; empty if there is none. For tests. */
     String check();
 
-    /** What a store holds for a key: its value and expiry ({@link Expiry#NONE} for none). */
-    record Found(byte[] value, long at) {
+    /**
+     * What a store holds for a key: a string ({@code value}) or a list's header ({@code list}), the
+     * other being null, and the expiry ({@link Expiry#NONE} for none).
+     */
+    record Found(byte[] value, ListHeader list, long at) {
     }
 
     /** A key with an expiry. */

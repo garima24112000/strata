@@ -265,4 +265,81 @@ class HistoryCheckerTest {
                 new Op(0, 0, mset("a", "1"), Result.OK, 0, 0)), 0);
         assertEquals(1, noSeq.size(), "an MSET always gets a seq: " + noSeq);
     }
+
+    // ---- lists (ADR-010)
+
+    private static Command rpush(String key, String... elements) {
+        byte[][] e = java.util.Arrays.stream(elements).map(s -> s.getBytes(StandardCharsets.UTF_8)).toArray(byte[][]::new);
+        return new Command.Push(k(key), false, e);
+    }
+
+    private static Command lpop(String key) {
+        return new Command.Pop(k(key), true, Command.Pop.NO_COUNT);
+    }
+
+    private static Command lrange(String key) {
+        return new Command.ListRange(k(key), 0, -1);
+    }
+
+    private static Result elements(String... elements) {
+        return new Result.Array(java.util.Arrays.stream(elements).map(s -> s.getBytes(StandardCharsets.UTF_8)).toArray(byte[][]::new));
+    }
+
+    @Test
+    void aValidHistoryOfListsPasses() {
+        List<Op> ops = List.of(
+                new Op(0, 0, rpush("l", "a", "b", "c"), new Result.Int(3), 1, 1),
+                new Op(1, 0, lrange("l"), elements("a", "b", "c"), 0, 1),
+                new Op(1, 1, lpop("l"), bulk("a"), 2, 2),
+                new Op(1, 2, new Command.Pop(k("l"), false, 5), elements("c", "b"), 3, 3),
+                new Op(1, 3, lpop("l"), Result.NIL, 0, 3),
+                new Op(1, 4, new Command.Pop(k("l"), false, 5), Result.NIL_ARRAY, 0, 3),
+                new Op(1, 5, new Command.ListLength(k("l")), new Result.Int(0), 0, 3),
+                new Op(0, 1, set("l", "s"), Result.OK, 4, 4),
+                new Op(0, 2, lpop("l"), HistoryChecker.WRONG_TYPE, 0, 4));
+        assertEquals(List.of(), HistoryChecker.check(ops, 0));
+    }
+
+    /** Two clients receive the same element: caught by the states and by the count over the history. */
+    @Test
+    void anElementPoppedTwiceIsCaught() {
+        List<Op> ops = List.of(
+                new Op(0, 0, rpush("l", "a", "b", "c"), new Result.Int(3), 1, 1),
+                new Op(0, 1, lpop("l"), bulk("a"), 2, 2),
+                new Op(1, 0, lpop("l"), bulk("a"), 3, 3));
+        List<String> problems = HistoryChecker.check(ops, 0);
+        assertEquals(2, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("received Bulk[a], expected one of [Bulk[b]]"), problems.toString());
+        assertTrue(problems.get(1).contains("popped more often than it was pushed"), problems.toString());
+    }
+
+    @Test
+    void anLrangeMissingAMiddleElementIsCaught() {
+        List<Op> ops = List.of(
+                new Op(0, 0, rpush("l", "a", "b", "c"), new Result.Int(3), 1, 1),
+                new Op(1, 0, lrange("l"), elements("a", "c"), 0, 1));
+        List<String> problems = HistoryChecker.check(ops, 0);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("LRANGE"), problems.toString());
+    }
+
+    /** G-2: the error is judged like any read of the value it is about. */
+    @Test
+    void aWrongTypeThatMatchesNoStateIsCaught() {
+        List<Op> never = List.of(
+                new Op(0, 0, set("k", "v"), Result.OK, 1, 1),
+                new Op(1, 0, get("k"), HistoryChecker.WRONG_TYPE, 0, 1));
+        List<String> problems = HistoryChecker.check(never, 0);
+        assertEquals(1, problems.size(), problems.toString());
+        // The list it is about was written at the failure point: only UNCERTAIN or the string is legal.
+        List<Op> failed = List.of(
+                new Op(0, 0, new Command.Del(List.of(k("x"))), new Result.Int(0), 0, 0),
+                new Op(0, 1, set("s", "v"), Result.OK, 1, 1),
+                new Op(0, 2, rpush("l", "a"), UNCERTAIN_W, 2, 2),
+                new Op(1, 0, get("l"), HistoryChecker.WRONG_TYPE, 0, 2),
+                new Op(1, 1, get("l"), UNCERTAIN_D, 0, 2));
+        problems = HistoryChecker.check(failed, 2);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("received Err"), problems.toString());
+    }
 }

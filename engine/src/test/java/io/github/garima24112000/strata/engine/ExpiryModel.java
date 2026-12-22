@@ -10,7 +10,9 @@ import java.util.TreeMap;
 
 /**
  * A plain sequential model of ADR-003 with ADR-009's time and expiry, written from the ADRs' text,
- * not from the engine. Keys and values are strings; an entry is a value with an expiry ({@code at},
+ * not from the engine. Keys and elements are strings; an
+ * entry is a string or a list of strings (ADR-010), written whole by every write that changes it,
+ * with an expiry ({@code at},
  * or {@link #NONE}); results are the text a client would see. The model keeps its own floored time:
  * each command reads the clock once.
  *
@@ -25,7 +27,20 @@ final class ExpiryModel {
     record Out(String text, long seq, long position, long time) {
     }
 
-    record Entry(String value, long at) {
+    /** A string ({@code value}) or a list ({@code list}); the other is null. */
+    record Entry(String value, List<String> list, long at) {
+        Entry(String value, long at) {
+            this(value, null, at);
+        }
+
+        Entry withExpiry(long newAt) {
+            return new Entry(value, list, newAt);
+        }
+
+        String shown() {
+            return list == null ? value : list.toString();
+        }
+
         boolean liveAt(long t) {
             return at == NONE || t <= at;
         }
@@ -59,6 +74,9 @@ final class ExpiryModel {
     boolean sawCounterError;
     boolean sawCounterKeepingAnExpiry;
     boolean sawMsetRepeatedKey;
+    boolean sawWrongType;
+    boolean sawListEmptied;
+    boolean sawPopOfAPendingList;
 
     ExpiryModel(int sessions, long start) {
         this.now = start;
@@ -102,6 +120,9 @@ final class ExpiryModel {
     void get(long clock, int session, String key) {
         read(clock);
         Seen seen = see(key);
+        if (wrongType(session, seen, false)) {
+            return;
+        }
         add(session, new Slot(seen.live() == null ? "$nil" : "$" + seen.live().value(), seen.seq(), 0, last, now));
     }
 
@@ -156,7 +177,7 @@ final class ExpiryModel {
         }
         long at = now + ms;
         Map<String, Entry> effects = new LinkedHashMap<>();
-        effects.put(key, at <= now ? null : new Entry(seen.live().value(), at));
+        effects.put(key, at <= now ? null : seen.live().withExpiry(at));
         long seq = write(session, effects);
         add(session, new Slot(":1", seq, seq, seq, now));
     }
@@ -173,7 +194,7 @@ final class ExpiryModel {
             add(session, new Slot(":0", seen.seq(), 0, last, now));
             return;
         }
-        long seq = write(session, Map.of(key, new Entry(seen.live().value(), NONE)));
+        long seq = write(session, Map.of(key, seen.live().withExpiry(NONE)));
         add(session, new Slot(":1", seq, seq, seq, now));
     }
 
@@ -205,6 +226,9 @@ final class ExpiryModel {
             return;
         }
         Seen seen = see(key);
+        if (wrongType(session, seen, false)) {
+            return;
+        }
         long current = 0;
         if (seen.live() != null) {
             Long parsed = strictInteger(seen.live().value());
@@ -264,10 +288,94 @@ final class ExpiryModel {
         long dependency = 0;
         for (int i = 0; i < keys.size(); i++) {
             Seen seen = see(keys.get(i));
-            text.append(i == 0 ? "" : ",").append(seen.live() == null ? "$nil" : "$" + seen.live().value());
+            text.append(i == 0 ? "" : ",").append(seen.live() == null || seen.live().list() != null ? "$nil" : "$" + seen.live().value());
             dependency = Math.max(dependency, seen.seq());
         }
         add(session, new Slot(text.append("]").toString(), dependency, 0, last, now));
+    }
+
+    /** ADR-010, G-2: the error depends on the value it found. */
+    private boolean wrongType(int session, Seen seen, boolean wantList) {
+        if (seen.live() == null || (seen.live().list() != null) == wantList) {
+            return false;
+        }
+        sawWrongType = true;
+        add(session, new Slot("-WRONGTYPE Operation against a key holding the wrong kind of value", seen.seq(), 0, last, now));
+        return true;
+    }
+
+    /** LPUSH or RPUSH: the list keeps its expiry; a new list has none. */
+    void push(long clock, int session, String key, boolean left, List<String> elements) {
+        read(clock);
+        if (failure != 0) {
+            add(session, new Slot(readOnly(failure), 0, 0, last, now));
+            return;
+        }
+        Seen seen = see(key);
+        if (wrongType(session, seen, true)) {
+            return;
+        }
+        List<String> list = new ArrayList<>(seen.live() == null ? List.of() : seen.live().list());
+        for (String e : elements) {
+            list.add(left ? 0 : list.size(), e);
+        }
+        long seq = write(session, Map.of(key, new Entry(null, List.copyOf(list), seen.live() == null ? NONE : seen.live().at())));
+        add(session, new Slot(":" + list.size(), seq, seq, seq, now));
+    }
+
+    /** LPOP or RPOP; {@code count} -1 for none. A pop that empties the list deletes the key. */
+    void pop(long clock, int session, String key, boolean left, long count) {
+        read(clock);
+        if (failure != 0) {
+            add(session, new Slot(readOnly(failure), 0, 0, last, now));
+            return;
+        }
+        Seen seen = see(key);
+        if (wrongType(session, seen, true)) {
+            return;
+        }
+        if (seen.live() == null || count == 0) {
+            sawNoOpWrite = true;
+            add(session, new Slot(seen.live() != null ? "*[]" : count == -1 ? "$nil" : "*nil", seen.seq(), 0, last, now));
+            return;
+        }
+        List<String> list = new ArrayList<>(seen.live().list());
+        List<String> popped = new ArrayList<>();
+        while (!list.isEmpty() && popped.size() < Math.max(1, count)) {
+            popped.add("$" + list.remove(left ? 0 : list.size() - 1));
+        }
+        sawListEmptied |= list.isEmpty();
+        sawPopOfAPendingList |= seen.seq() != 0;
+        Map<String, Entry> effects = new LinkedHashMap<>();
+        effects.put(key, list.isEmpty() ? null : new Entry(null, List.copyOf(list), seen.live().at()));
+        long seq = write(session, effects);
+        add(session, new Slot(count == -1 ? popped.get(0) : "*[" + String.join(",", popped) + "]", seq, seq, seq, now));
+    }
+
+    /** LRANGE: every index of the list that lies between the two ends, negative ones counted from the end. */
+    void lrange(long clock, int session, String key, long start, long stop) {
+        read(clock);
+        Seen seen = see(key);
+        if (wrongType(session, seen, true)) {
+            return;
+        }
+        List<String> list = seen.live() == null ? List.of() : seen.live().list();
+        List<String> shown = new ArrayList<>();
+        for (int i = 0; i < list.size(); i++) {
+            if (i >= (start < 0 ? start + list.size() : start) && i <= (stop < 0 ? stop + list.size() : stop)) {
+                shown.add("$" + list.get(i));
+            }
+        }
+        add(session, new Slot("*[" + String.join(",", shown) + "]", seen.seq(), 0, last, now));
+    }
+
+    void llen(long clock, int session, String key) {
+        read(clock);
+        Seen seen = see(key);
+        if (wrongType(session, seen, true)) {
+            return;
+        }
+        add(session, new Slot(":" + (seen.live() == null ? 0 : seen.live().list().size()), seen.seq(), 0, last, now));
     }
 
     void ping(long clock, int session) {
@@ -346,7 +454,7 @@ final class ExpiryModel {
     Map<String, String> overlay() {
         Map<String, String> latest = new TreeMap<>();
         for (Write w : pending) {
-            w.effects().forEach((k, e) -> latest.put(k, w.seq() + "=" + (e == null ? "null@-" : e.value() + "@" + at(e.at()))));
+            w.effects().forEach((k, e) -> latest.put(k, w.seq() + "=" + (e == null ? "null@-" : e.shown() + "@" + at(e.at()))));
         }
         return latest;
     }
@@ -356,7 +464,7 @@ final class ExpiryModel {
         Map<String, String> visible = new TreeMap<>();
         committed.forEach((k, e) -> {
             if (e.liveAt(now)) {
-                visible.put(k, e.value() + "@" + at(e.at()));
+                visible.put(k, e.shown() + "@" + at(e.at()));
             }
         });
         return visible;

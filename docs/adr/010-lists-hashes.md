@@ -405,6 +405,8 @@ prototype's wide `HGETALL` range is two runs, the slower one on a busier machine
 - **Write credit.** The codec takes the larger of the request bytes and the most the write can stage:
   key + 41 + elements for a push; key + 33 for a pop; key + 25 + fields and values for `HSET` and
   `HDEL`. An inline `RPUSH l a` is 10 bytes and stages 43 (planted T18).
+  `EXPIRE`, `PEXPIRE` and `PERSIST` take key + 33, where ADR-009 had key + 8: on a list or a hash they
+  write its header, and the codec cannot know the key's type.
 
 ## 7. `INFO` and `DBSIZE`
 

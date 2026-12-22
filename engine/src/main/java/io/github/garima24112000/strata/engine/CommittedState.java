@@ -7,7 +7,7 @@ import java.util.function.BiConsumer;
 
 /**
  * Committed state in memory (ADR-003, section 1; the {@link CommittedStore} of Section 5) with expiry (ADR-009, section 4): a map from key to either
- * the value array (no expiry) or an {@link ExpiringValue}, plus the volatile set: an array of the
+ * the value (a {@code byte[]} or a {@link ListValue}, no expiry) or an {@link ExpiringValue} around it, plus the volatile set: an array of the
  * expiring entries, sampled at random by active expiry. Executor thread only.
  *
  * <p>{@link #apply} never consults a clock (invariant E-1); removing expired entries is the
@@ -18,13 +18,19 @@ final class CommittedState implements CommittedStore {
     private ExpiringValue[] volatileSet = new ExpiringValue[16];
     private int volatileCount;
 
-    /** The stored entry: a {@code byte[]}, an {@link ExpiringValue}, or null. */
+    /** The stored entry: a {@code byte[]}, a {@link ListValue}, an {@link ExpiringValue}, or null. */
     Object raw(Key key) {
         return map.get(key);
     }
 
+    /** The entry's string. */
     static byte[] value(Object raw) {
-        return raw instanceof ExpiringValue e ? e.value : (byte[]) raw;
+        return (byte[]) unwrapped(raw);
+    }
+
+    /** The entry without its expiry: a {@code byte[]}, a {@link ListValue}, or null. */
+    private static Object unwrapped(Object raw) {
+        return raw instanceof ExpiringValue e ? e.value : raw;
     }
 
     static long at(Object raw) {
@@ -38,7 +44,16 @@ final class CommittedState implements CommittedStore {
     }
 
     private static Found found(Object raw) {
-        return new Found(value(raw), at(raw));
+        long at = at(raw);
+        return unwrapped(raw) instanceof ListValue list ? new Found(null, list.header(at), at) : new Found(value(raw), null, at);
+    }
+
+    @Override
+    public void range(Key key, long generation, long from, long to, byte[][] out, int offset) {
+        if (!(unwrapped(map.get(key)) instanceof ListValue list) || list.generation != generation) {
+            throw new IllegalStateException("no committed list of generation " + generation + " at " + key);
+        }
+        list.copy(from, to, out, offset);
     }
 
     @Override
@@ -54,15 +69,16 @@ final class CommittedState implements CommittedStore {
     @Override
     public void apply(CommitRecord record) {
         for (Effect e : record.effects()) {
-            apply(e);
+            apply(record.seq(), e);
         }
     }
 
     /**
-     * Applies one effect of a committed write. An {@link Effect.Expire} for a key with no entry is a
-     * bug (ADR-009, E-1 and section 3a): it throws, which stops the executor.
+     * Applies one effect of a committed write. An {@link Effect.Expire} for a key with no string, or a
+     * {@link Effect.ListWrite} for a generation that is neither the entry's nor its own seq, is a bug
+     * (ADR-009, E-1 and section 3a; ADR-010, L-5): it throws, which stops the executor.
      */
-    void apply(Effect effect) {
+    void apply(long seq, Effect effect) {
         switch (effect) {
             case Effect.Put p -> put(p.key(), p.value(), p.at());
             case Effect.Delete d -> dropVolatile(map.remove(d.key()));
@@ -72,12 +88,32 @@ final class CommittedState implements CommittedStore {
                     throw new IllegalStateException("an Expire effect for " + x.key()
                             + " found no committed entry: an expired entry was removed while a record still needed it");
                 }
+                if (unwrapped(raw) instanceof ListValue) {
+                    throw new IllegalStateException("an Expire effect for " + x.key() + " found a list: a list's expiry is in its header");
+                }
                 put(x.key(), value(raw), x.at());
+            }
+            case Effect.ListWrite w -> {
+                long generation = w.header().generation();
+                ListValue list;
+                if (generation == seq) {
+                    list = new ListValue(generation, w.first(), w.elements().length); // replaces whatever is there
+                } else if (unwrapped(map.get(w.key())) instanceof ListValue l && l.generation == generation) {
+                    list = l;
+                } else {
+                    throw new IllegalStateException("a list write of generation " + generation + " with seq " + seq + " for "
+                            + w.key() + " found no committed list of that generation");
+                }
+                list.apply(w);
+                Object raw = map.get(w.key());
+                if (unwrapped(raw) != list || at(raw) != w.header().at()) {
+                    put(w.key(), list, w.header().at()); // else the entry in place is still right
+                }
             }
         }
     }
 
-    private void put(Key key, byte[] value, long at) {
+    private void put(Key key, Object value, long at) {
         if (at == Expiry.NONE) {
             dropVolatile(map.put(key, value));
         } else {

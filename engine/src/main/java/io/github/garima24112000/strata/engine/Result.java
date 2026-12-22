@@ -14,6 +14,9 @@ public sealed interface Result {
     /** The null bulk string. */
     Nil NIL = new Nil();
 
+    /** The null array ({@code *-1}): a pop with a count of an absent key. */
+    NilArray NIL_ARRAY = new NilArray();
+
     /** A status line such as {@code OK} or {@code PONG}. */
     record Status(String text) implements Result {
         public Status {
@@ -50,12 +53,17 @@ public sealed interface Result {
     record Nil() implements Result {
     }
 
+    /** The null array ({@code *-1}). */
+    record NilArray() implements Result {
+    }
+
     /** An integer reply. */
     record Int(long value) implements Result {
     }
 
     /**
-     * An array of bulk strings and nils ({@code MGET}; ADR-009, section 7a). Each element is the
+     * An array of bulk strings and nils ({@code MGET}, {@code LRANGE}, pops with a count; ADR-009,
+     * section 7a). Each element is the
      * stored value's own array, shared with the store and never changed (ADR-003, section 1a), or
      * null for nil: building it copies no value. The array of references is owned by the result
      * from construction on. Equality is by content.

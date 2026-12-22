@@ -128,7 +128,8 @@ final class ManualConsole {
                 b.append("\noverlay: ").append(listed(v.overlay().entrySet().stream()
                         .sorted(Map.Entry.comparingByKey())
                         .map(e -> e.getKey() + " -> seq " + e.getValue().seq()
-                                + (e.getValue().value() == null ? " (delete)" : " (" + e.getValue().value().length + " bytes)")
+                                + (e.getValue().deleted() ? " (delete)" : e.getValue().list() != null
+                                        ? " (list of " + e.getValue().list().elements().size() + ")" : " (" + e.getValue().value().length + " bytes)")
                                 + (e.getValue().at() == Expiry.NONE ? "" : " expires at " + e.getValue().at()))
                         .toList()));
                 List<String> held = new ArrayList<>();

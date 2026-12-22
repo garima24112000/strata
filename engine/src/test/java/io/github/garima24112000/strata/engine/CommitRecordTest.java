@@ -42,14 +42,19 @@ class CommitRecordTest {
         assertEquals(3, new Effect.Delete(key("key")).stagedBytes());
         assertEquals(3 + 8, new Effect.Expire(key("key"), 123).stagedBytes());
         assertEquals(3 + 8, new Effect.Expire(key("key"), Expiry.NONE).stagedBytes());
+        ListHeader header = new ListHeader(1, 0, 2, Expiry.NONE);
+        assertEquals(3 + 33, new Effect.ListWrite(key("key"), header).stagedBytes());
+        assertEquals(3 + 41 + 5, new Effect.ListWrite(key("key"), header, 0, new byte[][] {bytes("ab"), bytes("cde")}).stagedBytes());
     }
 
     @Test
     void mostStagedBytesBoundWhatEachCommandCanStage() {
         assertEquals(1 + 1, Cmd.set("k", "v").mostStagedBytes());
         assertEquals(1 + 1 + 8, Cmd.setPx("k", "v", 10).mostStagedBytes());
-        assertEquals(1 + 8, Cmd.expire("k", 10).mostStagedBytes());
-        assertEquals(1 + 8, Cmd.persist("k").mostStagedBytes());
+        assertEquals(1 + 33, Cmd.expire("k", 10).mostStagedBytes(), "a list's expiry is written with its header (ADR-010, section 6)");
+        assertEquals(1 + 33, Cmd.persist("k").mostStagedBytes());
+        assertEquals(1 + 41 + 3, Cmd.lpush("k", "a", "bc").mostStagedBytes());
+        assertEquals(1 + 33, Cmd.lpop("k", 1_000).mostStagedBytes());
         assertEquals(2, Cmd.del("a", "b").mostStagedBytes());
         assertEquals(0, Cmd.get("k").mostStagedBytes());
     }

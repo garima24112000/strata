@@ -46,7 +46,8 @@ abstract class CommittedStoreContract {
     }
 
     private static String show(CommittedStore.Found f) {
-        return Cmd.text(f.value()) + (f.at() == Expiry.NONE ? "" : "@" + f.at());
+        String what = f.list() == null ? Cmd.text(f.value()) : f.list().toString();
+        return what + (f.at() == Expiry.NONE ? "" : "@" + f.at());
     }
 
     /** Applies the record, then applies it again and checks that nothing changed. */
@@ -113,5 +114,90 @@ abstract class CommittedStoreContract {
             seen.add(v.key().toString());
         }
         assertEquals(10, seen.size(), seen.toString());
+    }
+
+    // ---- lists (ADR-010, section 1)
+
+    static Effect list(String key, long generation, long head, long tail, long at, long first, String... elements) {
+        return new Effect.ListWrite(key(key), new ListHeader(generation, head, tail, at), first, Cmd.elements(elements));
+    }
+
+    /** The list's elements, read by its header; also checks a read of every part of it. */
+    static List<String> elements(CommittedStore store, String key) {
+        ListHeader h = store.find(key(key)).list();
+        int n = (int) h.length();
+        byte[][] all = new byte[n][];
+        store.range(key(key), h.generation(), h.head(), h.tail(), all, 0);
+        for (int from = 0; from < n; from++) {
+            byte[][] part = new byte[n + 1][];
+            store.range(key(key), h.generation(), h.head() + from, h.tail(), part, 1);
+            for (int i = from; i < n; i++) {
+                assertEquals(Cmd.text(all[i]), Cmd.text(part[1 + i - from]));
+            }
+        }
+        return java.util.Arrays.stream(all).map(Cmd::text).toList();
+    }
+
+    @Test
+    void listWritesChangeOnlyWhatTheyNameAndMayBeAppliedTwice() {
+        CommittedStore store = newStore();
+        applyTwice(store, record(1, list("l", 1, 0, 3, Expiry.NONE, 0, "a", "b", "c")));
+        applyTwice(store, record(2, list("l", 1, -2, 3, Expiry.NONE, -2, "y", "z")));
+        assertEquals(List.of("y", "z", "a", "b", "c"), elements(store, "l"));
+        applyTwice(store, record(3, list("l", 1, -1, 2, 500, 0))); // one popped at each end, and an expiry
+        assertEquals(List.of("z", "a", "b"), elements(store, "l"));
+        assertEquals(500, store.find(key("l")).at());
+        assertEquals(1, store.volatileCount());
+        applyTwice(store, record(4, list("l", 1, -1, 3, 500, 2, "d")));
+        assertEquals(List.of("z", "a", "b", "d"), elements(store, "l"));
+        applyTwice(store, record(5, list("l", 1, -1, 3, Expiry.NONE, 0)));
+        assertEquals(0, store.volatileCount());
+        applyTwice(store, record(6, new Effect.Delete(key("l"))));
+        assertNull(store.find(key("l")));
+    }
+
+    /** L-6: an index popped and pushed again holds the newer element. */
+    @Test
+    void aReusedIndexHoldsTheNewestElement() {
+        CommittedStore store = newStore();
+        store.apply(record(1, list("l", 1, 0, 2, Expiry.NONE, 0, "a", "b")));
+        for (int i = 2; i < 40; i += 4) {
+            applyTwice(store, record(i, list("l", 1, 1, 2, Expiry.NONE, 1)));
+            applyTwice(store, record(i + 1, list("l", 1, 0, 2, Expiry.NONE, 0, "a" + i)));
+            applyTwice(store, record(i + 2, list("l", 1, 0, 1, Expiry.NONE, 0)));
+            applyTwice(store, record(i + 3, list("l", 1, 0, 2, Expiry.NONE, 1, "b" + i)));
+            assertEquals(List.of("a" + i, "b" + i), elements(store, "l"));
+        }
+    }
+
+    /** A list created again has a new generation, and shows nothing of the old one. */
+    @Test
+    void aNewGenerationReplacesTheEntryWhateverItsType() {
+        CommittedStore store = newStore();
+        store.apply(record(1, list("l", 1, 0, 2, 900, 0, "a", "b")));
+        applyTwice(store, record(2, list("l", 2, -1, 0, Expiry.NONE, -1, "x")));
+        assertEquals(List.of("x"), elements(store, "l"));
+        assertEquals(0, store.volatileCount());
+        applyTwice(store, record(3, put("l", "s", 700)));
+        assertEquals(Map.of("l", "s@700"), contents(store));
+        applyTwice(store, record(4, list("l", 4, 0, 1, Expiry.NONE, 0, "y")));
+        assertEquals(List.of("y"), elements(store, "l"));
+        assertEquals(0, store.volatileCount());
+    }
+
+    /** L-5, and headers and elements that do not fit together: bugs, never applied silently. */
+    @Test
+    void aListWriteThatDoesNotFitIsRefused() {
+        CommittedStore store = newStore();
+        assertThrows(IllegalStateException.class, () -> store.apply(record(5, list("absent", 1, 0, 1, Expiry.NONE, 0))));
+        store.apply(record(6, put("s", "v", Expiry.NONE)));
+        assertThrows(IllegalStateException.class, () -> store.apply(record(7, list("s", 1, 0, 1, Expiry.NONE, 0))));
+        store.apply(record(8, list("l", 8, 0, 2, Expiry.NONE, 0, "a", "b")));
+        assertThrows(IllegalStateException.class, () -> store.apply(record(9, list("l", 7, 0, 3, Expiry.NONE, 2, "c"))));
+        assertThrows(IllegalStateException.class, () -> store.apply(record(9, new Effect.Expire(key("l"), 10))));
+        assertThrows(IllegalStateException.class, () -> store.apply(record(9, list("l", 8, 0, 4, Expiry.NONE, 3, "d"))), "a hole");
+        assertThrows(IllegalStateException.class, () -> store.range(key("l"), 7, 0, 1, new byte[1][], 0));
+        assertThrows(IllegalStateException.class, () -> store.range(key("l"), 8, 0, 9, new byte[9][], 0));
+        assertThrows(IllegalArgumentException.class, () -> new ListHeader(8, 3, 3, Expiry.NONE), "a list is never empty (L-4)");
     }
 }

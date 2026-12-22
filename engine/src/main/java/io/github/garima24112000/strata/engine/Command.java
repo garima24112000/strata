@@ -94,6 +94,74 @@ public sealed interface Command {
     }
 
     /**
+     * {@code LPUSH key element [element ...]} ({@code left}) or {@code RPUSH} (ADR-010, section 5). The
+     * elements are in the order sent: {@code LPUSH l a b} leaves b first.
+     */
+    record Push(Key key, boolean left, byte[][] elements) implements Command {
+        public Push {
+            Objects.requireNonNull(key, "key");
+            if (elements.length == 0) {
+                throw new IllegalArgumentException("a push needs at least one element");
+            }
+        }
+
+        @Override
+        public boolean writeClass() {
+            return true;
+        }
+
+        /** Key, header, first index and elements (ADR-010, section 6). */
+        @Override
+        public long mostStagedBytes() {
+            long bytes = key.length() + (long) ListHeader.STAGED_BYTES + Long.BYTES;
+            for (byte[] e : elements) {
+                bytes += e.length;
+            }
+            return bytes;
+        }
+    }
+
+    /**
+     * {@code LPOP key [count]} ({@code left}) or {@code RPOP key [count]}; {@code count} is
+     * {@link #NO_COUNT} when none was sent, which changes the reply's shape (ADR-010, section 5).
+     */
+    record Pop(Key key, boolean left, long count) implements Command {
+        public static final long NO_COUNT = -1;
+
+        public Pop {
+            Objects.requireNonNull(key, "key");
+            if (count < NO_COUNT) {
+                throw new IllegalArgumentException("count must not be negative: " + count);
+            }
+        }
+
+        @Override
+        public boolean writeClass() {
+            return true;
+        }
+
+        /** Key and header, whatever the count. */
+        @Override
+        public long mostStagedBytes() {
+            return key.length() + (long) ListHeader.STAGED_BYTES;
+        }
+    }
+
+    /** {@code LRANGE key start stop}: both ends included; a negative index counts from the end. */
+    record ListRange(Key key, long start, long stop) implements Command {
+        public ListRange {
+            Objects.requireNonNull(key, "key");
+        }
+    }
+
+    /** {@code LLEN key}. */
+    record ListLength(Key key) implements Command {
+        public ListLength {
+            Objects.requireNonNull(key, "key");
+        }
+    }
+
+    /**
      * {@code EXPIRE key seconds} or {@code PEXPIRE key milliseconds}: {@code amount} as sent (any
      * 64-bit integer); the executor checks its range with its own time (ADR-009, section 5).
      */
@@ -108,9 +176,10 @@ public sealed interface Command {
             return true;
         }
 
+        /** Key and header: a list's expiry is written with its whole header (ADR-010, section 1). */
         @Override
         public long mostStagedBytes() {
-            return key.length() + (long) Long.BYTES;
+            return key.length() + (long) ListHeader.STAGED_BYTES;
         }
     }
 
@@ -125,9 +194,10 @@ public sealed interface Command {
             return true;
         }
 
+        /** Key and header: a list's expiry is written with its whole header (ADR-010, section 1). */
         @Override
         public long mostStagedBytes() {
-            return key.length() + (long) Long.BYTES;
+            return key.length() + (long) ListHeader.STAGED_BYTES;
         }
     }
 

@@ -22,8 +22,9 @@ import net.jqwik.api.statistics.Statistics;
  * ADR-009, section 9: {@link OrderingProperties}' scripts with time. Random scripts over one to four
  * sessions and three keys mix SET (plain, NX, XX, with or without PX/EX; values that are integers,
  * near either end of 64 bits, or not integers), GET, MGET, DEL, EXISTS, EXPIRE, PEXPIRE, PERSIST,
- * TTL, PTTL, INCR, DECR, INCRBY (small, or by either extreme), MSET (a key may be named twice) and PING
- * with commit-stage steps,
+ * TTL, PTTL, INCR, DECR, INCRBY (small, or by either extreme), MSET (a key may be named twice), LPUSH, RPUSH,
+ * LPOP, RPOP (with and without a count), LRANGE, LLEN (ADR-010; the same keys, so types collide and
+ * lists empty often) and PING with commit-stage steps,
  * clock steps (forward and back 0 to 5,000 ms) and expiry-slice steps, against {@link ExpiryModel}.
  *
  * <p>After every step: each session's replies (text, seq, position, time), L, C, F, the pending log,
@@ -35,14 +36,15 @@ import net.jqwik.api.statistics.Statistics;
  */
 class ExpiryProperties {
 
-    enum Op { SET, GET, DEL, EXISTS, EXPIRE, PEXPIRE, PERSIST, TTL, PTTL, PING, INCR, DECR, INCRBY, MGET, MSET }
+    enum Op { SET, GET, DEL, EXISTS, EXPIRE, PEXPIRE, PERSIST, TTL, PTTL, PING, INCR, DECR, INCRBY, MGET, MSET,
+        LPUSH, RPUSH, LPOP, RPOP, LRANGE, LLEN }
 
     sealed interface Step permits Send, Release, ReleaseAll, Fail, Clock, Slices {
     }
 
     /**
      * {@code condition}: 0 none, 1 NX, 2 XX; for INCRBY: 0 by {@code time}, 1 by 2^63 - 1, 2 by -2^63.
-     * {@code time}: SET's ms (0: none; negative: EX of -time seconds), EXPIRE's amount.
+     * For a pop: 0 no count, 1 a count of 0 to 3, 2 a count of 10. {@code time}: SET's ms (0: none; negative: EX of -time seconds), EXPIRE's amount.
      */
     record Send(int session, Op op, List<String> keys, int condition, long time) implements Step {
     }
@@ -66,7 +68,8 @@ class ExpiryProperties {
     }
 
     record Coverage(boolean expiredPendingRead, boolean expiredCommittedRead, boolean failure, boolean noOpWrite,
-            boolean removed, boolean counterError, boolean counterKeepingAnExpiry, boolean msetRepeatedKey) {
+            boolean removed, boolean counterError, boolean counterKeepingAnExpiry, boolean msetRepeatedKey,
+            boolean wrongType, boolean listEmptied, boolean popOfAPendingList) {
     }
 
     private static final Arbitrary<List<String>> KEYS = Arbitraries.of("a", "b", "c").list()
@@ -83,7 +86,8 @@ class ExpiryProperties {
             Arbitraries.frequency(Tuple.of(25, Op.SET), Tuple.of(14, Op.GET), Tuple.of(7, Op.DEL),
                     Tuple.of(7, Op.EXISTS), Tuple.of(6, Op.EXPIRE), Tuple.of(6, Op.PEXPIRE), Tuple.of(6, Op.PERSIST),
                     Tuple.of(6, Op.TTL), Tuple.of(6, Op.PTTL), Tuple.of(4, Op.PING), Tuple.of(6, Op.INCR),
-                    Tuple.of(4, Op.DECR), Tuple.of(6, Op.INCRBY), Tuple.of(7, Op.MGET), Tuple.of(7, Op.MSET)),
+                    Tuple.of(4, Op.DECR), Tuple.of(6, Op.INCRBY), Tuple.of(7, Op.MGET), Tuple.of(7, Op.MSET), Tuple.of(12, Op.LPUSH), Tuple.of(12, Op.RPUSH), Tuple.of(12, Op.LPOP),
+                    Tuple.of(12, Op.RPOP), Tuple.of(12, Op.LRANGE), Tuple.of(5, Op.LLEN)),
             KEYS,
             Arbitraries.frequency(Tuple.of(60, 0), Tuple.of(20, 1), Tuple.of(20, 2)),
             Arbitraries.oneOf(SET_TIME, EXPIRE_TIME))
@@ -117,6 +121,12 @@ class ExpiryProperties {
         Statistics.label("counter error").collect(c.counterError() ? "yes" : "no");
         Statistics.label("counter on a value with an expiry").collect(c.counterKeepingAnExpiry() ? "yes" : "no");
         Statistics.label("MSET with a repeated key").collect(c.msetRepeatedKey() ? "yes" : "no");
+        Statistics.label("WRONGTYPE").collect(c.wrongType() ? "yes" : "no");
+        Statistics.label("list emptied by a pop").collect(c.listEmptied() ? "yes" : "no");
+        Statistics.label("pop of a pending list").collect(c.popOfAPendingList() ? "yes" : "no");
+        Statistics.label("WRONGTYPE").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
+        Statistics.label("list emptied by a pop").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
+        Statistics.label("pop of a pending list").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
         Statistics.label("read of an expired pending entry").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
         Statistics.label("read of an expired committed entry").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
         Statistics.label("failure").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
@@ -152,7 +162,8 @@ class ExpiryProperties {
             assertEquals(List.of(), h.fatals, "the executor stopped");
         }
         return new Coverage(model.sawExpiredPendingRead, model.sawExpiredCommittedRead, model.sawFailure, model.sawNoOpWrite,
-                removed, model.sawCounterError, model.sawCounterKeepingAnExpiry, model.sawMsetRepeatedKey);
+                removed, model.sawCounterError, model.sawCounterKeepingAnExpiry, model.sawMsetRepeatedKey, model.sawWrongType,
+                model.sawListEmptied, model.sawPopOfAPendingList);
     }
 
     private static void apply(Step step, int index, int sessions, Harness h, ManualClock clock, List<Client> clients,
@@ -238,6 +249,31 @@ class ExpiryProperties {
                         client.send(Cmd.mset(kv));
                         model.mset(now, session, s.keys(), values);
                     }
+                    case LPUSH, RPUSH -> {
+                        boolean left = s.op() == Op.LPUSH;
+                        List<String> elements = new ArrayList<>();
+                        for (int k = 0; k < s.keys().size(); k++) {
+                            elements.add("e" + index + "." + k);
+                        }
+                        client.send(new Command.Push(Cmd.key(key), left, Cmd.elements(elements.toArray(String[]::new))));
+                        model.push(now, session, key, left, elements);
+                    }
+                    case LPOP, RPOP -> {
+                        boolean left = s.op() == Op.LPOP;
+                        long count = s.condition() == 0 ? -1 : s.condition() == 1 ? Math.floorMod(s.time(), 4) : 10;
+                        client.send(new Command.Pop(Cmd.key(key), left, count));
+                        model.pop(now, session, key, left, count);
+                    }
+                    case LRANGE -> {
+                        long start = s.condition() == 0 ? 0 : Math.floorMod(s.time(), 9) - 4;
+                        long stop = s.condition() == 0 ? -1 : Math.floorMod(s.time() / 9, 9) - 4;
+                        client.send(Cmd.lrange(key, start, stop));
+                        model.lrange(now, session, key, start, stop);
+                    }
+                    case LLEN -> {
+                        client.send(Cmd.llen(key));
+                        model.llen(now, session, key);
+                    }
                 }
             }
             case Release r -> {
@@ -298,7 +334,7 @@ class ExpiryProperties {
             }
         }
         Map<String, String> modelAll = new TreeMap<>();
-        model.committed.forEach((k, e) -> modelAll.put(k, e.value() + "@" + ExpiryModel.at(e.at())));
+        model.committed.forEach((k, e) -> modelAll.put(k, e.shown() + "@" + ExpiryModel.at(e.at())));
         assertEquals(modelAll, engine.allCommitted(), "committed entries (E-1: applied whatever their expiry) " + when);
         Snapshot expected = new Snapshot(model.last, model.commit, model.failure, model.now, model.pendingSeqs(),
                 model.overlay(), model.visibleCommitted(), engine.allCommitted(), heldIn(model, cs.length));
@@ -313,11 +349,11 @@ class ExpiryProperties {
     private static Snapshot snapshot(StoreView v, Client[] clients) {
         Map<String, String> overlay = new TreeMap<>();
         v.overlay().forEach((k, e) -> overlay.put(k.toString(),
-                e.seq() + "=" + (e.value() == null ? "null@-" : Cmd.text(e.value()) + "@" + ExpiryModel.at(e.at()))));
+                e.seq() + "=" + (e.deleted() ? "null@-" : shown(e.value(), e.list()) + "@" + ExpiryModel.at(e.at()))));
         Map<String, String> visible = new TreeMap<>();
         Map<String, String> all = new TreeMap<>();
         v.committedEntries().forEach((k, e) -> {
-            String text = Cmd.text(e.value()) + "@" + ExpiryModel.at(e.at());
+            String text = shown(e.value(), e.list()) + "@" + ExpiryModel.at(e.at());
             all.put(k.toString(), text);
             if (Expiry.live(e.at(), v.now())) {
                 visible.put(k.toString(), text);
@@ -329,6 +365,10 @@ class ExpiryProperties {
         }
         return new Snapshot(v.lastAssigned(), v.commitPoint(), v.failurePoint(), v.now(), v.pendingSeqs(), overlay, visible,
                 all, held);
+    }
+
+    private static String shown(byte[] value, StoreView.ListEntry list) {
+        return list == null ? Cmd.text(value) : list.elements().stream().map(Cmd::text).toList().toString();
     }
 
     private static List<Integer> heldIn(ExpiryModel model, int sessions) {
@@ -344,6 +384,7 @@ class ExpiryProperties {
             case Result.Status s -> "+" + s.text();
             case Result.Bulk b -> "$" + new String(b.value(), StandardCharsets.UTF_8);
             case Result.Nil n -> "$nil";
+            case Result.NilArray n -> "*nil";
             case Result.Int i -> ":" + i.value();
             case Result.Err e -> "-" + e.text();
             case Result.Array a -> java.util.Arrays.stream(a.values())

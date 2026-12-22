@@ -82,6 +82,46 @@ final class Cmd {
         return new Command.Incr(key(key), by);
     }
 
+    static Command lpush(String key, String... elements) {
+        return new Command.Push(key(key), true, elements(elements));
+    }
+
+    static Command rpush(String key, String... elements) {
+        return new Command.Push(key(key), false, elements(elements));
+    }
+
+    static Command lpop(String key) {
+        return new Command.Pop(key(key), true, Command.Pop.NO_COUNT);
+    }
+
+    static Command rpop(String key) {
+        return new Command.Pop(key(key), false, Command.Pop.NO_COUNT);
+    }
+
+    static Command lpop(String key, long count) {
+        return new Command.Pop(key(key), true, count);
+    }
+
+    static Command rpop(String key, long count) {
+        return new Command.Pop(key(key), false, count);
+    }
+
+    static Command lrange(String key, long start, long stop) {
+        return new Command.ListRange(key(key), start, stop);
+    }
+
+    static Command llen(String key) {
+        return new Command.ListLength(key(key));
+    }
+
+    static byte[][] elements(String... values) {
+        return Arrays.stream(values).map(Cmd::bytes).toArray(byte[][]::new);
+    }
+
+    static Result wrongType() {
+        return new Result.Err("WRONGTYPE Operation against a key holding the wrong kind of value");
+    }
+
     static Command mget(String... keys) {
         return new Command.Mget(Arrays.stream(keys).map(Cmd::key).toList());
     }

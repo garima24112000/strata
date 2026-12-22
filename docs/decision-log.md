@@ -620,3 +620,12 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   shows what the tests already prove, but nothing else produces real usage data, which the plan's
   completion list requires.
 - Alternatives considered: ADR-010, sections 1 and 12.
+
+### 2026-12-21 · Step 5.2 · EXPIRE and PERSIST take write credit for a header
+- Decision: `EXPIRE`, `PEXPIRE` and `PERSIST` take at least key + 33 bytes of pending-write credit
+  (it was key + 8), and the surplus on a string is returned at execution
+  ([ADR-010](adr/010-lists-hashes.md), section 6).
+- Why: on a list they stage the list's header (33 bytes), and credit is taken before the key's type
+  is known. An inline `PERSIST l` is 10 bytes, so with the old bound it returned more than it took,
+  which stops the server. ADR-010 as accepted did not list these three commands.
+- Alternatives considered: a separate record for a list's expiry (a second write path for the header).
