@@ -176,7 +176,7 @@ public sealed interface Command {
             return true;
         }
 
-        /** Key and header: a list's expiry is written with its whole header (ADR-010, section 1). */
+        /** Key and header: a list's or a hash's expiry is written with its whole header, and a list's is the larger (ADR-010, section 1). */
         @Override
         public long mostStagedBytes() {
             return WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) ListHeader.STAGED_BYTES;
@@ -194,7 +194,7 @@ public sealed interface Command {
             return true;
         }
 
-        /** Key and header: a list's expiry is written with its whole header (ADR-010, section 1). */
+        /** Key and header: a list's or a hash's expiry is written with its whole header, and a list's is the larger (ADR-010, section 1). */
         @Override
         public long mostStagedBytes() {
             return WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) ListHeader.STAGED_BYTES;
@@ -273,6 +273,82 @@ public sealed interface Command {
                 bytes += WriteCharge.PER_KEY + p.key().length() + (long) p.value().length;
             }
             return bytes;
+        }
+    }
+
+    /**
+     * {@code HSET key field value [field value ...]} (ADR-010, section 5): {@code fields[i]} takes
+     * {@code values[i]}, in the order sent; a field named twice takes its last value.
+     */
+    record HashSet(Key key, Key[] fields, byte[][] values) implements Command {
+        public HashSet {
+            Objects.requireNonNull(key, "key");
+            if (fields.length == 0 || fields.length != values.length) {
+                throw new IllegalArgumentException("HSET needs a value for each of at least one field");
+            }
+        }
+
+        @Override
+        public boolean writeClass() {
+            return true;
+        }
+
+        /** Key, header, fields and values: a repeated field only makes the write smaller. */
+        @Override
+        public long mostStagedBytes() {
+            long bytes = WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) HashHeader.STAGED_BYTES;
+            for (int i = 0; i < fields.length; i++) {
+                bytes += WriteCharge.PER_FIELD + fields[i].length() + (long) values[i].length;
+            }
+            return bytes;
+        }
+    }
+
+    /** {@code HGET key field}. */
+    record HashGet(Key key, Key field) implements Command {
+        public HashGet {
+            Objects.requireNonNull(key, "key");
+            Objects.requireNonNull(field, "field");
+        }
+    }
+
+    /** {@code HDEL key field [field ...]}; a field named twice counts once (ADR-010, section 5). */
+    record HashDelete(Key key, List<Key> fields) implements Command {
+        public HashDelete {
+            Objects.requireNonNull(key, "key");
+            fields = List.copyOf(fields);
+            if (fields.isEmpty()) {
+                throw new IllegalArgumentException("HDEL needs at least one field");
+            }
+        }
+
+        @Override
+        public boolean writeClass() {
+            return true;
+        }
+
+        /** Key, header and the names of the fields. */
+        @Override
+        public long mostStagedBytes() {
+            long bytes = WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) HashHeader.STAGED_BYTES;
+            for (Key field : fields) {
+                bytes += WriteCharge.PER_FIELD + field.length();
+            }
+            return bytes;
+        }
+    }
+
+    /** {@code HGETALL key}: every field and its value, in no defined order (ADR-010, section 5). */
+    record HashGetAll(Key key) implements Command {
+        public HashGetAll {
+            Objects.requireNonNull(key, "key");
+        }
+    }
+
+    /** {@code HLEN key}. */
+    record HashLength(Key key) implements Command {
+        public HashLength {
+            Objects.requireNonNull(key, "key");
         }
     }
 

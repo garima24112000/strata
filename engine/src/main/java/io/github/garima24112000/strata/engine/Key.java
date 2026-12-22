@@ -12,8 +12,8 @@ import java.util.Objects;
  * hashes collide.
  *
  * <p>Ownership: {@link #of} takes the array without copying it. From then on nothing may change it;
- * the caller keeps no reference it reads or writes again. The array is never handed out; {@link
- * #toByteArray} returns a copy.
+ * the caller keeps no reference it reads or writes again. {@link #toByteArray} returns a copy; only a
+ * reply that names a hash's fields gets the array itself ({@link #shared}), and replies never change theirs.
  */
 public final class Key implements Comparable<Key> {
     private static final int SHOWN = 64;
@@ -39,6 +39,11 @@ public final class Key implements Comparable<Key> {
     /** A copy of the key's bytes. */
     public byte[] toByteArray() {
         return bytes.clone();
+    }
+
+    /** The key's own array, for a reply: shared like a stored value, only read (ADR-003, section 1a). */
+    byte[] shared() {
+        return bytes;
     }
 
     @Override

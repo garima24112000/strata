@@ -256,9 +256,10 @@ or fails:
 | Per write | 832 | the record, ticket, reply slot, command, and the connection's share |
 | Per key changed | 384 | the effect, the overlay entry, and a pending list or hash |
 | Per list element pushed | 48 | its array and its place in the pending run |
+| Per hash field set or removed | 192 | its name, its pending change, and the arrays around them |
 
 - **Measured against the charge.** `PendingWriteChargeTest`: live heap per pending write, after a collection,
-  with 32 connections of 1,024 unanswered commands each (20 large commands for the last two rows):
+  with 32 connections of 1,024 unanswered commands each (20 large commands for the rows of 5,000 and more):
 
   | Write | Heap, threads / event loop | Charged | Least headroom |
   |---|---|---|---|
@@ -267,6 +268,9 @@ or fails:
   | `LPUSH`, distinct keys | 1,005 / 927 B | 1,314 B | 31% |
   | `MSET` of 5,000 pairs | 1,179,552 / 1,150,396 B | 1,965,832 B | 67% |
   | `LPUSH` of 50,000 elements | 1,634,381 / 1,620,694 B | 2,451,265 B | 50% |
+  | `HSET` of one field, distinct keys | 1,085 / 1,000 B | 1,443 B | 33% |
+  | `HSET` of one new field, one hash | 833 / 741 B | 1,443 B | 73% |
+  | `HSET` of 5,000 fields | 748,907 / 729,397 B | 1,006,249 B | 34% |
 
   The test fails if any case holds more than it is charged. A first choice of 640, 384 and 40 left only 10% on
   distinct-key pushes and was raised.
@@ -559,10 +563,10 @@ overlay's runs; list commands; `WRONGTYPE` for existing commands; the null array
 
 **Step 5.3: hashes, expiry of both types, large values.** `HashWrite`; the field overlay; hash commands.
 
-- `HashTest`, `HashVisibilityTest` (timeline c), `CollectionExpiryTest` (section 4).
+- `HashTest`, `HashVisibilityTest` (timeline c), `CollectionExpiryTest` (section 4), `HashCostTest` (T23).
 - `HashCommandsTest` on both layers. `aHugeHgetallIsStreamed`: 4 fields of 32 MiB, with live heap
   growth of at most 16 MiB while the client reads.
-- `scripts/bench-multikey.sh` gains `LRANGE`, `HGETALL` and large pops; heap histograms of both types.
+- `scripts/bench-multikey.sh --collections` measures `LRANGE`, `HGETALL` and large pops; heap histograms of both types.
 
 **Step 5.4: `INFO`, `DBSIZE`, client suites, matrix.** `InfoTest` (exact field list; committed state
 only; answers while the stage is paused), `DbSizeTest`, `JedisSuiteTest`, `compat/redis-py/`,
@@ -614,6 +618,9 @@ and gone; binary and 1 MiB elements; 100,000 elements; `DBSIZE`; `INFO` of an un
 | T18 (+L) | A push's credit is its request bytes only | `ListCommandsTest.anInlinePushNeverReturnsMoreThanItTook` | 5.2 |
 | T19 | `MGET` fails as a whole on a key of another type | `WrongTypeTest.mgetGivesNilForOtherTypes` | 5.2 |
 | T20 | A reused index is resolved by the oldest entry | `ListIndexReuseTest.popAndPushAtTheSameIndexReadsTheNewest` | 5.2 |
+| T21 (+L) | A pending write is charged its bytes only | `PendingWriteChargeTest.aSmallSetHoldsAtMostItsCharge` | 5.3 |
+| T22 | The start script does not end the process when the heap runs out | `OutOfMemoryExitTest.theServerProcessExitsWhenItsHeapRunsOut` | 5.3 |
+| T23 | An `HSET` copies the whole hash into the overlay | `HashCostTest.aPendingHsetCopiesNothing` | 5.3 |
 
 ## 11. Manual test at the end of Section 5
 

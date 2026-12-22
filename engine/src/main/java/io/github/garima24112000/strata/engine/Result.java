@@ -62,7 +62,7 @@ public sealed interface Result {
     }
 
     /**
-     * An array of bulk strings and nils ({@code MGET}, {@code LRANGE}, pops with a count; ADR-009,
+     * An array of bulk strings and nils ({@code MGET}, {@code LRANGE}, {@code HGETALL}, pops with a count; ADR-009,
      * section 7a). Each element is the
      * stored value's own array, shared with the store and never changed (ADR-003, section 1a), or
      * null for nil: building it copies no value. The array of references is owned by the result

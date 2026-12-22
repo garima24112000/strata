@@ -653,3 +653,8 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   it that the error had not already put in doubt.
 - Alternatives considered: relying on the fatal-error handler (it failed in the measurement); `-XX:+CrashOnOutOfMemoryError`
   (writes a core dump, which can be as large as the heap).
+
+### 2026-12-22 · Step 5.3 · The charge for a hash field: 192 B
+- Decision: each field an `HSET` sets or an `HDEL` removes adds 192 B to the pending-write credit.
+- Why: a pending field held about 148 B in an `HSET` of 5,000; 192 leaves at least 33% on every `HSET` case.
+- Alternatives considered: 288, the first guess before measuring (100% headroom on large `HSET`s, so half as many admitted).

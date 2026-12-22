@@ -741,7 +741,7 @@ public final class CommandExecutor implements AutoCloseable {
             case Command.Reject r -> other(new Result.Err(r.error()), r.closeConnection());
             case Command.Get g -> {
                 Lookup l = lookup(g.key());
-                if (l.list() != null) {
+                if (l.otherThanString()) {
                     yield wrongType(l);
                 }
                 yield read(l.value() == null ? Result.NIL : new Result.Bulk(l.value()), l.dependency());
@@ -749,10 +749,32 @@ public final class CommandExecutor implements AutoCloseable {
             case Command.ListRange r -> listRange(r);
             case Command.ListLength n -> {
                 Lookup l = lookup(n.key());
-                if (l.value() != null) {
+                if (l.otherThanList()) {
                     yield wrongType(l);
                 }
                 yield read(new Result.Int(l.list() == null ? 0 : l.list().length()), l.dependency());
+            }
+            case Command.HashGet g -> {
+                Lookup l = lookup(g.key());
+                if (l.otherThanHash()) {
+                    yield wrongType(l);
+                }
+                byte[] value = l.hash() == null ? null : field(g.key(), l.hash(), g.field());
+                yield read(value == null ? Result.NIL : new Result.Bulk(value), l.dependency());
+            }
+            case Command.HashGetAll g -> {
+                Lookup l = lookup(g.key());
+                if (l.otherThanHash()) {
+                    yield wrongType(l);
+                }
+                yield read(new Result.Array(l.hash() == null ? new byte[0][] : fields(g.key(), l.hash())), l.dependency());
+            }
+            case Command.HashLength n -> {
+                Lookup l = lookup(n.key());
+                if (l.otherThanHash()) {
+                    yield wrongType(l);
+                }
+                yield read(new Result.Int(l.hash() == null ? 0 : l.hash().count()), l.dependency());
             }
             case Command.Ttl t -> ttl(t);
             case Command.Mget m -> mget(m.keys());
@@ -774,6 +796,8 @@ public final class CommandExecutor implements AutoCloseable {
             case Command.Mset m -> failurePoint != NONE ? rejected() : mset(m);
             case Command.Push p -> failurePoint != NONE ? rejected() : push(p);
             case Command.Pop p -> failurePoint != NONE ? rejected() : pop(p);
+            case Command.HashSet s -> failurePoint != NONE ? rejected() : hashSet(s);
+            case Command.HashDelete d -> failurePoint != NONE ? rejected() : hashDelete(d);
         };
         if (slot.seq() != NONE) {
             pendingTickets.addLast(ticket); // write() added the record; the two deques stay in step
@@ -825,8 +849,11 @@ public final class CommandExecutor implements AutoCloseable {
         return write(List.of(withExpiry(p.key(), l, Expiry.NONE)), new Result.Int(1));
     }
 
-    /** A new expiry for a live entry: a string's {@code Expire}, or a list's header (ADR-010, section 4). */
+    /** A new expiry for a live entry: a string's {@code Expire}, or the header of a list or a hash (ADR-010, section 4). */
     private static Effect withExpiry(Key key, Lookup l, long at) {
+        if (l.hash() != null) {
+            return new Effect.HashWrite(key, new HashHeader(l.hash().generation(), l.hash().count(), at));
+        }
         ListHeader h = l.list();
         return h == null ? new Effect.Expire(key, at)
                 : new Effect.ListWrite(key, new ListHeader(h.generation(), h.head(), h.tail(), at));
@@ -847,7 +874,7 @@ public final class CommandExecutor implements AutoCloseable {
      */
     private Session.Slot push(Command.Push p) {
         Lookup l = lookup(p.key());
-        if (l.value() != null) {
+        if (l.otherThanList()) {
             return wrongType(l);
         }
         ListHeader old = l.list();
@@ -885,7 +912,7 @@ public final class CommandExecutor implements AutoCloseable {
      */
     private Session.Slot pop(Command.Pop p) {
         Lookup l = lookup(p.key());
-        if (l.value() != null) {
+        if (l.otherThanList()) {
             return wrongType(l);
         }
         boolean counted = p.count() != Command.Pop.NO_COUNT;
@@ -908,7 +935,7 @@ public final class CommandExecutor implements AutoCloseable {
     /** {@code LRANGE}, with Redis's index rules: negative from the end, then cut to the list; both ends included. */
     private Session.Slot listRange(Command.ListRange r) {
         Lookup l = lookup(r.key());
-        if (l.value() != null) {
+        if (l.otherThanList()) {
             return wrongType(l);
         }
         ListHeader h = l.list();
@@ -931,13 +958,89 @@ public final class CommandExecutor implements AutoCloseable {
     }
 
     /**
+     * ADR-010, sections 1 and 5: one write that stages the new header and each distinct field once, with
+     * its last value, whatever the hash's size. It always changes data, so it always gets a seq (G-4).
+     * The reply counts the fields the hash did not have.
+     */
+    private Session.Slot hashSet(Command.HashSet s) {
+        Lookup l = lookup(s.key());
+        if (l.otherThanHash()) {
+            return wrongType(l);
+        }
+        HashHeader old = l.hash();
+        Key[] fields = s.fields();
+        byte[][] values = s.values();
+        if (fields.length > 1) {
+            LinkedHashMap<Key, byte[]> last = LinkedHashMap.newLinkedHashMap(fields.length);
+            for (int i = 0; i < fields.length; i++) {
+                last.put(fields[i], values[i]);
+            }
+            if (last.size() < fields.length) {
+                fields = last.keySet().toArray(Key[]::new);
+                values = last.values().toArray(byte[][]::new);
+            }
+        }
+        long added = 0;
+        for (Key field : fields) {
+            added += old == null || field(s.key(), old, field) == null ? 1 : 0;
+        }
+        HashHeader header = old == null ? new HashHeader(lastAssigned + 1, added, Expiry.NONE)
+                : new HashHeader(old.generation(), old.count() + added, old.at());
+        return write(List.of(new Effect.HashWrite(s.key(), header, fields, values, Effect.HashWrite.NO_FIELDS)), new Result.Int(added));
+    }
+
+    /**
+     * ADR-010, sections 3 and 5: removes the fields the hash has, each counted once. Removing the last one
+     * deletes the key (L-4); removing none is a read of what it consulted (G-4).
+     */
+    private Session.Slot hashDelete(Command.HashDelete d) {
+        Lookup l = lookup(d.key());
+        if (l.otherThanHash()) {
+            return wrongType(l);
+        }
+        HashHeader old = l.hash();
+        HashSet<Key> removed = new HashSet<>();
+        if (old != null) {
+            for (Key field : d.fields()) {
+                if (field(d.key(), old, field) != null) {
+                    removed.add(field);
+                }
+            }
+        }
+        if (removed.isEmpty()) {
+            return read(new Result.Int(0), l.dependency());
+        }
+        Effect effect = removed.size() == old.count() ? new Effect.Delete(d.key())
+                : new Effect.HashWrite(d.key(), new HashHeader(old.generation(), old.count() - removed.size(), old.at()),
+                        Effect.HashWrite.NO_FIELDS, Effect.HashWrite.NO_VALUES, removed.toArray(Key[]::new));
+        return write(List.of(effect), new Result.Int(removed.size()));
+    }
+
+    /** One field of a hash a command just looked up, or null if it does not have it. */
+    private byte[] field(Key key, HashHeader hash, Key field) {
+        PendingValue pending = overlay.get(key);
+        return pending != null ? pending.hash().field(key, field, committed) : committed.field(key, hash.generation(), field);
+    }
+
+    /** Every field of a hash a command just looked up, each name then its value: references, no copies. */
+    private byte[][] fields(Key key, HashHeader hash) {
+        PendingValue pending = overlay.get(key);
+        if (pending != null) {
+            return pending.hash().all(key, committed);
+        }
+        FieldArray out = new FieldArray(hash.count());
+        committed.fields(key, hash.generation(), out::add);
+        return out.full();
+    }
+
+    /**
      * ADR-009, section 6. A value that is not a strict integer, or a result that overflows, is an
      * error that changes nothing: no seq, and a read of the entry it consulted (section 2c), because
      * the error is a fact about that value. The new value keeps the old one's expiry.
      */
     private Session.Slot incr(Command.Incr c) {
         Lookup l = lookup(c.key());
-        if (l.list() != null) {
+        if (l.otherThanString()) {
             return wrongType(l);
         }
         long current = 0;
@@ -1074,17 +1177,22 @@ public final class CommandExecutor implements AutoCloseable {
 
     /**
      * The overlay entry an effect leaves: an Expire keeps the value the key has before it. A list
-     * write changes the key's pending list in place; it is the only effect of its write.
+     * or hash write changes the key's pending list or hash in place; it is the only effect of its write.
      */
     private PendingValue resulting(long seq, Effect e) {
         return switch (e) {
-            case Effect.Put p -> new PendingValue(seq, p.value(), null, p.at());
-            case Effect.Delete d -> new PendingValue(seq, null, null, Expiry.NONE);
-            case Effect.Expire x -> new PendingValue(seq, lookup(x.key()).value(), null, x.at());
+            case Effect.Put p -> new PendingValue(seq, p.value(), null, null, p.at());
+            case Effect.Delete d -> new PendingValue(seq, null, null, null, Expiry.NONE);
+            case Effect.Expire x -> new PendingValue(seq, lookup(x.key()).value(), null, null, x.at());
             case Effect.ListWrite w -> {
                 PendingList list = pendingList(seq, w);
                 list.apply(seq, w);
-                yield new PendingValue(seq, null, list, w.header().at());
+                yield new PendingValue(seq, null, list, null, w.header().at());
+            }
+            case Effect.HashWrite w -> {
+                PendingHash hash = pendingHash(seq, w);
+                hash.apply(seq, w);
+                yield new PendingValue(seq, null, null, hash, w.header().at());
             }
         };
     }
@@ -1102,6 +1210,15 @@ public final class CommandExecutor implements AutoCloseable {
         return new PendingList(committed.find(w.key()).list());
     }
 
+    /** The pending hash a write changes: a new one, the one in the overlay, or one over the committed hash. */
+    private PendingHash pendingHash(long seq, Effect.HashWrite w) {
+        if (w.header().generation() == seq) {
+            return new PendingHash(seq);
+        }
+        PendingValue pending = overlay.get(w.key());
+        return pending != null ? pending.hash() : new PendingHash(committed.find(w.key()).hash());
+    }
+
     private Session.Slot read(Result result, long dependency) {
         return new Session.Slot(result, dependency, NONE, lastAssigned, now, false);
     }
@@ -1114,7 +1231,7 @@ public final class CommandExecutor implements AutoCloseable {
         return other(new Result.Err(String.format(READ_ONLY, failurePoint)), false);
     }
 
-    private static final Lookup ABSENT = new Lookup(null, null, Expiry.NONE, NONE);
+    private static final Lookup ABSENT = new Lookup(null, null, null, Expiry.NONE, NONE);
 
     /**
      * What a command sees for a key at the executor's time: the overlay's latest pending entry, else
@@ -1126,9 +1243,9 @@ public final class CommandExecutor implements AutoCloseable {
         PendingValue pending = overlay.get(key);
         if (pending != null) {
             if (pending.deleted() || !Expiry.live(pending.at(), now)) {
-                return new Lookup(null, null, Expiry.NONE, pending.seq());
+                return new Lookup(null, null, null, Expiry.NONE, pending.seq());
             }
-            return new Lookup(pending.value(), pending.header(), pending.at(), pending.seq());
+            return new Lookup(pending.value(), pending.listHeader(), pending.hashHeader(), pending.at(), pending.seq());
         }
         CommittedStore.Found found = committed.find(key);
         if (found == null) {
@@ -1141,7 +1258,7 @@ public final class CommandExecutor implements AutoCloseable {
             }
             return ABSENT;
         }
-        return new Lookup(found.value(), found.list(), found.at(), NONE);
+        return new Lookup(found.value(), found.list(), found.hash(), found.at(), NONE);
     }
 
     /** Moves every pending write with seq at most {@code seq} into committed state, in seq order. */
@@ -1157,6 +1274,9 @@ public final class CommandExecutor implements AutoCloseable {
                     overlay.remove(e.key()); // a later pending write to the key keeps it in the overlay
                 } else if (latest != null && latest.list() != null) {
                     latest.list().committed(head.seq()); // only this write's own run leaves (ADR-010, section 2)
+                } else if (latest != null && latest.hash() != null && e instanceof Effect.HashWrite w
+                        && w.header().generation() == latest.hashHeader().generation()) {
+                    latest.hash().committed(head.seq(), w); // only this write's own changes leave
                 }
             }
         }
@@ -1277,13 +1397,16 @@ public final class CommandExecutor implements AutoCloseable {
             for (Effect e : r.effects()) {
                 StoreView.PendingEntry before = latest.get(e.key());
                 latest.put(e.key(), switch (e) {
-                    case Effect.Put p -> new StoreView.PendingEntry(r.seq(), p.value(), null, p.at());
-                    case Effect.Delete d -> new StoreView.PendingEntry(r.seq(), null, null, Expiry.NONE);
+                    case Effect.Put p -> new StoreView.PendingEntry(r.seq(), p.value(), null, null, p.at());
+                    case Effect.Delete d -> new StoreView.PendingEntry(r.seq(), null, null, null, Expiry.NONE);
                     // An Expire keeps the value before it; that may come from committed state.
                     case Effect.Expire x -> new StoreView.PendingEntry(r.seq(),
-                            before != null ? before.value() : committed.find(x.key()).value(), null, x.at());
+                            before != null ? before.value() : committed.find(x.key()).value(), null, null, x.at());
                     case Effect.ListWrite w -> new StoreView.PendingEntry(r.seq(), null,
                             recomputed(r.seq(), w, before != null ? before.list() : listEntry(w.key(), committed.find(w.key()))),
+                            null, w.header().at());
+                    case Effect.HashWrite w -> new StoreView.PendingEntry(r.seq(), null, null,
+                            recomputed(r.seq(), w, before != null ? before.hash() : hashEntry(w.key(), committed.find(w.key()))),
                             w.header().at());
                 });
             }
@@ -1297,7 +1420,9 @@ public final class CommandExecutor implements AutoCloseable {
             for (Map.Entry<Key, StoreView.PendingEntry> e : latest.entrySet()) {
                 PendingValue o = overlay.get(e.getKey());
                 if (o.seq() != e.getValue().seq() || !Arrays.equals(o.value(), e.getValue().value())
-                        || o.at() != e.getValue().at() || !sameList(listEntry(e.getKey(), o), e.getValue().list())) {
+                        || o.at() != e.getValue().at() || !sameList(listEntry(e.getKey(), o), e.getValue().list())
+                        || !sameHash(hashEntry(e.getKey(), o), e.getValue().hash())
+                        || (o.hash() != null && o.hashHeader().count() != e.getValue().hash().fields().size())) {
                     problems.add("overlay entry for " + e.getKey() + " is not the latest pending write");
                 }
             }
@@ -1331,9 +1456,54 @@ public final class CommandExecutor implements AutoCloseable {
                 && Arrays.deepEquals(a.elements().toArray(), b.elements().toArray());
     }
 
+    /** A hash write applied to a whole hash, copied: the plain way, to compare the overlay with. */
+    private static StoreView.HashEntry recomputed(long seq, Effect.HashWrite w, StoreView.HashEntry before) {
+        Map<Key, byte[]> all = w.header().generation() == seq ? new HashMap<>() : new HashMap<>(before.fields());
+        for (int i = 0; i < w.fields().length; i++) {
+            all.put(w.fields()[i], w.values()[i]);
+        }
+        for (Key field : w.removed()) {
+            all.remove(field);
+        }
+        return new StoreView.HashEntry(w.header().generation(), all);
+    }
+
+    private static boolean sameHash(StoreView.HashEntry a, StoreView.HashEntry b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
+        if (a.generation() != b.generation() || !a.fields().keySet().equals(b.fields().keySet())) {
+            return false;
+        }
+        return a.fields().entrySet().stream().allMatch(e -> Arrays.equals(e.getValue(), b.fields().get(e.getKey())));
+    }
+
+    /** A copy of a pending hash for {@link StoreView}; null for another type. */
+    private StoreView.HashEntry hashEntry(Key key, PendingValue p) {
+        return p.hash() == null ? null : hashEntry(p.hashHeader().generation(), p.hash().all(key, committed));
+    }
+
+    /** A copy of a committed hash for {@link StoreView}; null for another type or no entry. */
+    private StoreView.HashEntry hashEntry(Key key, CommittedStore.Found found) {
+        if (found == null || found.hash() == null) {
+            return null;
+        }
+        FieldArray all = new FieldArray(found.hash().count());
+        committed.fields(key, found.hash().generation(), all::add);
+        return hashEntry(found.hash().generation(), all.full());
+    }
+
+    private static StoreView.HashEntry hashEntry(long generation, byte[][] namesAndValues) {
+        Map<Key, byte[]> fields = new LinkedHashMap<>();
+        for (int i = 0; i < namesAndValues.length; i += 2) {
+            fields.put(Key.of(namesAndValues[i]), namesAndValues[i + 1]);
+        }
+        return new StoreView.HashEntry(generation, fields);
+    }
+
     /** A copy of a pending list for {@link StoreView}; null for another type. */
     private StoreView.ListEntry listEntry(Key key, PendingValue p) {
-        ListHeader h = p.header();
+        ListHeader h = p.listHeader();
         return h == null ? null : new StoreView.ListEntry(h.generation(), h.head(),
                 Arrays.asList(p.list().copy(key, h.head(), h.tail(), committed)));
     }
@@ -1373,7 +1543,7 @@ public final class CommandExecutor implements AutoCloseable {
         @Override
         public Map<Key, PendingEntry> overlay() {
             Map<Key, PendingEntry> copy = new LinkedHashMap<>();
-            overlay.forEach((k, p) -> copy.put(k, new PendingEntry(p.seq(), p.value(), listEntry(k, p), p.at())));
+            overlay.forEach((k, p) -> copy.put(k, new PendingEntry(p.seq(), p.value(), listEntry(k, p), hashEntry(k, p), p.at())));
             return copy;
         }
 
@@ -1387,7 +1557,7 @@ public final class CommandExecutor implements AutoCloseable {
         @Override
         public Map<Key, Entry> committedEntries() {
             Map<Key, Entry> copy = new LinkedHashMap<>();
-            committed.forEach((k, found) -> copy.put(k, new Entry(found.value(), listEntry(k, found), found.at())));
+            committed.forEach((k, found) -> copy.put(k, new Entry(found.value(), listEntry(k, found), hashEntry(k, found), found.at())));
             return copy;
         }
 
@@ -1432,23 +1602,40 @@ public final class CommandExecutor implements AutoCloseable {
     }
 
     /**
-     * What a command saw for a key: its string, or its list's header (both null if absent or
-     * expired), expiry, and dependency.
+     * What a command saw for a key: its string, or the header of its list or hash (all null if
+     * absent or expired), expiry, and dependency.
      */
-    private record Lookup(byte[] value, ListHeader list, long at, long dependency) {
+    private record Lookup(byte[] value, ListHeader list, HashHeader hash, long at, long dependency) {
         boolean present() {
+            return value != null || list != null || hash != null;
+        }
+
+        /** Present, and not a string: {@code WRONGTYPE} for a string command. An absent key is no type's. */
+        boolean otherThanString() {
+            return list != null || hash != null;
+        }
+
+        boolean otherThanList() {
+            return value != null || hash != null;
+        }
+
+        boolean otherThanHash() {
             return value != null || list != null;
         }
     }
 
-    /** An overlay entry: the latest pending seq, and the resulting string or list (both null for a delete). */
-    private record PendingValue(long seq, byte[] value, PendingList list, long at) {
+    /** An overlay entry: the latest pending seq, and the resulting string, list or hash (all null for a delete). */
+    private record PendingValue(long seq, byte[] value, PendingList list, PendingHash hash, long at) {
         boolean deleted() {
-            return value == null && list == null;
+            return value == null && list == null && hash == null;
         }
 
-        ListHeader header() {
+        ListHeader listHeader() {
             return list == null ? null : list.header();
+        }
+
+        HashHeader hashHeader() {
+            return hash == null ? null : hash.header();
         }
     }
 

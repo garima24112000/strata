@@ -36,6 +36,21 @@ public interface CommittedStore {
      */
     void range(Key key, long generation, long from, long to, byte[][] out, int offset);
 
+    /**
+     * The value of one field of the hash {@code key}, or null if the hash has no such field. The array
+     * is the store's own, never changed.
+     *
+     * @throws IllegalStateException if the key does not hold a hash of that generation
+     */
+    byte[] field(Key key, long generation, Key field);
+
+    /**
+     * Calls {@code action} for every field of the hash {@code key}, in no particular order.
+     *
+     * @throws IllegalStateException if the key does not hold a hash of that generation
+     */
+    void fields(Key key, long generation, BiConsumer<Key, byte[]> action);
+
     /** Removes the entry for {@code key}: the executor found it expired and removable. */
     void removeExpired(Key key);
 
@@ -55,10 +70,10 @@ public interface CommittedStore {
     String check();
 
     /**
-     * What a store holds for a key: a string ({@code value}) or a list's header ({@code list}), the
-     * other being null, and the expiry ({@link Expiry#NONE} for none).
+     * What a store holds for a key: a string ({@code value}), a list's header ({@code list}) or a
+     * hash's ({@code hash}), the others being null, and the expiry ({@link Expiry#NONE} for none).
      */
-    record Found(byte[] value, ListHeader list, long at) {
+    record Found(byte[] value, ListHeader list, HashHeader hash, long at) {
     }
 
     /** A key with an expiry. */

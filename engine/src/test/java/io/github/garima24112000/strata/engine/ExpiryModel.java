@@ -11,7 +11,7 @@ import java.util.TreeMap;
 /**
  * A plain sequential model of ADR-003 with ADR-009's time and expiry, written from the ADRs' text,
  * not from the engine. Keys and elements are strings; an
- * entry is a string or a list of strings (ADR-010), written whole by every write that changes it,
+ * entry is a string, a list of strings or a hash (ADR-010), written whole by every write that changes it,
  * with an expiry ({@code at},
  * or {@link #NONE}); results are the text a client would see. The model keeps its own floored time:
  * each command reads the clock once.
@@ -27,18 +27,26 @@ final class ExpiryModel {
     record Out(String text, long seq, long position, long time) {
     }
 
-    /** A string ({@code value}) or a list ({@code list}); the other is null. */
-    record Entry(String value, List<String> list, long at) {
+    /** A string ({@code value}), a list ({@code list}) or a hash ({@code hash}); the others are null. */
+    record Entry(String value, List<String> list, Map<String, String> hash, long at) {
+        Entry(String value, List<String> list, long at) {
+            this(value, list, null, at);
+        }
+
+        Entry(Map<String, String> hash, long at) {
+            this(null, null, hash, at);
+        }
+
         Entry(String value, long at) {
             this(value, null, at);
         }
 
         Entry withExpiry(long newAt) {
-            return new Entry(value, list, newAt);
+            return new Entry(value, list, hash, newAt);
         }
 
         String shown() {
-            return list == null ? value : list.toString();
+            return list != null ? list.toString() : hash != null ? new TreeMap<>(hash).toString() : value;
         }
 
         boolean liveAt(long t) {
@@ -77,6 +85,8 @@ final class ExpiryModel {
     boolean sawWrongType;
     boolean sawListEmptied;
     boolean sawPopOfAPendingList;
+    boolean sawHashEmptied;
+    boolean sawReadOfAPendingHash;
 
     ExpiryModel(int sessions, long start) {
         this.now = start;
@@ -120,7 +130,7 @@ final class ExpiryModel {
     void get(long clock, int session, String key) {
         read(clock);
         Seen seen = see(key);
-        if (wrongType(session, seen, false)) {
+        if (wrongType(session, seen, Kind.STRING)) {
             return;
         }
         add(session, new Slot(seen.live() == null ? "$nil" : "$" + seen.live().value(), seen.seq(), 0, last, now));
@@ -226,7 +236,7 @@ final class ExpiryModel {
             return;
         }
         Seen seen = see(key);
-        if (wrongType(session, seen, false)) {
+        if (wrongType(session, seen, Kind.STRING)) {
             return;
         }
         long current = 0;
@@ -288,15 +298,18 @@ final class ExpiryModel {
         long dependency = 0;
         for (int i = 0; i < keys.size(); i++) {
             Seen seen = see(keys.get(i));
-            text.append(i == 0 ? "" : ",").append(seen.live() == null || seen.live().list() != null ? "$nil" : "$" + seen.live().value());
+            text.append(i == 0 ? "" : ",").append(seen.live() == null || seen.live().value() == null ? "$nil" : "$" + seen.live().value());
             dependency = Math.max(dependency, seen.seq());
         }
         add(session, new Slot(text.append("]").toString(), dependency, 0, last, now));
     }
 
+    private enum Kind { STRING, LIST, HASH }
+
     /** ADR-010, G-2: the error depends on the value it found. */
-    private boolean wrongType(int session, Seen seen, boolean wantList) {
-        if (seen.live() == null || (seen.live().list() != null) == wantList) {
+    private boolean wrongType(int session, Seen seen, Kind want) {
+        if (seen.live() == null || (want == Kind.STRING ? seen.live().value() != null
+                : want == Kind.LIST ? seen.live().list() != null : seen.live().hash() != null)) {
             return false;
         }
         sawWrongType = true;
@@ -312,7 +325,7 @@ final class ExpiryModel {
             return;
         }
         Seen seen = see(key);
-        if (wrongType(session, seen, true)) {
+        if (wrongType(session, seen, Kind.LIST)) {
             return;
         }
         List<String> list = new ArrayList<>(seen.live() == null ? List.of() : seen.live().list());
@@ -331,7 +344,7 @@ final class ExpiryModel {
             return;
         }
         Seen seen = see(key);
-        if (wrongType(session, seen, true)) {
+        if (wrongType(session, seen, Kind.LIST)) {
             return;
         }
         if (seen.live() == null || count == 0) {
@@ -356,7 +369,7 @@ final class ExpiryModel {
     void lrange(long clock, int session, String key, long start, long stop) {
         read(clock);
         Seen seen = see(key);
-        if (wrongType(session, seen, true)) {
+        if (wrongType(session, seen, Kind.LIST)) {
             return;
         }
         List<String> list = seen.live() == null ? List.of() : seen.live().list();
@@ -372,10 +385,86 @@ final class ExpiryModel {
     void llen(long clock, int session, String key) {
         read(clock);
         Seen seen = see(key);
-        if (wrongType(session, seen, true)) {
+        if (wrongType(session, seen, Kind.LIST)) {
             return;
         }
         add(session, new Slot(":" + (seen.live() == null ? 0 : seen.live().list().size()), seen.seq(), 0, last, now));
+    }
+
+    /** HSET: counts the fields the hash did not have; always a write; the hash keeps its expiry. */
+    void hset(long clock, int session, String key, List<String> fields, List<String> values) {
+        read(clock);
+        if (failure != 0) {
+            add(session, new Slot(readOnly(failure), 0, 0, last, now));
+            return;
+        }
+        Seen seen = see(key);
+        if (wrongType(session, seen, Kind.HASH)) {
+            return;
+        }
+        Map<String, String> hash = new TreeMap<>(seen.live() == null ? Map.of() : seen.live().hash());
+        int before = hash.size();
+        for (int i = 0; i < fields.size(); i++) {
+            hash.put(fields.get(i), values.get(i));
+        }
+        long seq = write(session, Map.of(key, new Entry(hash, seen.live() == null ? NONE : seen.live().at())));
+        add(session, new Slot(":" + (hash.size() - before), seq, seq, seq, now));
+    }
+
+    /** HDEL: removing nothing is a read; removing the last field deletes the key. */
+    void hdel(long clock, int session, String key, List<String> fields) {
+        read(clock);
+        if (failure != 0) {
+            add(session, new Slot(readOnly(failure), 0, 0, last, now));
+            return;
+        }
+        Seen seen = see(key);
+        if (wrongType(session, seen, Kind.HASH)) {
+            return;
+        }
+        Map<String, String> hash = new TreeMap<>(seen.live() == null ? Map.of() : seen.live().hash());
+        int before = hash.size();
+        hash.keySet().removeAll(fields);
+        if (hash.size() == before) {
+            sawNoOpWrite = true;
+            add(session, new Slot(":0", seen.seq(), 0, last, now));
+            return;
+        }
+        sawHashEmptied |= hash.isEmpty();
+        Map<String, Entry> effects = new LinkedHashMap<>();
+        effects.put(key, hash.isEmpty() ? null : new Entry(hash, seen.live().at()));
+        long seq = write(session, effects);
+        add(session, new Slot(":" + (before - hash.size()), seq, seq, seq, now));
+    }
+
+    void hget(long clock, int session, String key, String field) {
+        read(clock);
+        Seen seen = see(key);
+        if (wrongType(session, seen, Kind.HASH)) {
+            return;
+        }
+        String value = seen.live() == null ? null : seen.live().hash().get(field);
+        add(session, new Slot(value == null ? "$nil" : "$" + value, seen.seq(), 0, last, now));
+    }
+
+    /** HGETALL: the pairs in field order, marked "*{": the engine's order is not defined. */
+    void hgetall(long clock, int session, String key) {
+        read(clock);
+        Seen seen = see(key);
+        if (wrongType(session, seen, Kind.HASH)) {
+            return;
+        }
+        sawReadOfAPendingHash |= seen.seq() != 0 && seen.live() != null;
+        add(session, new Slot("*" + (seen.live() == null ? "{}" : seen.live().shown()), seen.seq(), 0, last, now));
+    }
+
+    void hlen(long clock, int session, String key) {
+        read(clock);
+        Seen seen = see(key);
+        if (wrongType(session, seen, Kind.HASH)) {
+            return;
+        }
+        add(session, new Slot(":" + (seen.live() == null ? 0 : seen.live().hash().size()), seen.seq(), 0, last, now));
     }
 
     void ping(long clock, int session) {

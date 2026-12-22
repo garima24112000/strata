@@ -112,6 +112,23 @@ class RedisCliTest {
         }
     }
 
+    /** ADR-010, section 5: hashes from redis-cli. One field where the order would show. */
+    @Test
+    void hashes() throws Exception {
+        try (TestServer t = new TestServer()) {
+            assertEquals("2\n", out(t, "HSET", "h", "a", "1", "b", "2"));
+            assertEquals("0\n", out(t, "HSET", "h", "a", "9"));
+            assertEquals("9\n", out(t, "HGET", "h", "a"));
+            assertEquals("(nil)\n", out(t, "--no-raw", "HGET", "h", "none"));
+            assertEquals("1\n", out(t, "HDEL", "h", "b", "b", "none"));
+            assertEquals("1) \"a\"\n2) \"9\"\n", out(t, "--no-raw", "HGETALL", "h"));
+            assertEquals("1\n", out(t, "HLEN", "h"));
+            assertEquals("(empty array)\n", out(t, "--no-raw", "HGETALL", "missing"));
+            assertEquals("(error) WRONGTYPE Operation against a key holding the wrong kind of value\n", out(t, "--no-raw", "LLEN", "h"));
+            assertEquals("(error) ERR wrong number of arguments for 'hset' command\n", out(t, "--no-raw", "HSET", "h", "a", "1", "b"));
+        }
+    }
+
     /** {@code printf ... | redis-cli}: commands from standard input, one per line, answered in order. */
     @Test
     void pipedInput() throws Exception {

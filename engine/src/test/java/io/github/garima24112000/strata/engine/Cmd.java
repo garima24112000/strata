@@ -114,6 +114,51 @@ final class Cmd {
         return new Command.ListLength(key(key));
     }
 
+    /** {@code HSET key f1 v1 f2 v2 ...}: alternating fields and values. */
+    static Command hset(String key, String... fieldsAndValues) {
+        if (fieldsAndValues.length % 2 != 0) {
+            throw new IllegalArgumentException("fields and values alternate: " + Arrays.toString(fieldsAndValues));
+        }
+        Key[] fields = new Key[fieldsAndValues.length / 2];
+        byte[][] values = new byte[fields.length][];
+        for (int i = 0; i < fields.length; i++) {
+            fields[i] = key(fieldsAndValues[2 * i]);
+            values[i] = bytes(fieldsAndValues[2 * i + 1]);
+        }
+        return new Command.HashSet(key(key), fields, values);
+    }
+
+    static Command hget(String key, String field) {
+        return new Command.HashGet(key(key), key(field));
+    }
+
+    static Command hdel(String key, String... fields) {
+        return new Command.HashDelete(key(key), Arrays.stream(fields).map(Cmd::key).toList());
+    }
+
+    static Command hgetall(String key) {
+        return new Command.HashGetAll(key(key));
+    }
+
+    static Command hlen(String key) {
+        return new Command.HashLength(key(key));
+    }
+
+    /**
+     * {@code HGETALL}'s reply as text, sorted by field, because its order is not defined (ADR-010,
+     * section 5). A field that appears twice is an error, not merged.
+     */
+    static java.util.SortedMap<String, String> pairs(Result result) {
+        byte[][] all = ((Result.Array) result).values();
+        java.util.SortedMap<String, String> pairs = new java.util.TreeMap<>();
+        for (int i = 0; i < all.length; i += 2) {
+            if (pairs.put(text(all[i]), text(all[i + 1])) != null) {
+                throw new AssertionError("field " + text(all[i]) + " appears twice");
+            }
+        }
+        return pairs;
+    }
+
     static byte[][] elements(String... values) {
         return Arrays.stream(values).map(Cmd::bytes).toArray(byte[][]::new);
     }

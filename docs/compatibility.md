@@ -13,7 +13,7 @@ yet** (Section 2): every write is lost when the server stops.
 |---|---|---|---|
 | `EXAMPLE` | Supported / Partial / Unsupported | | link |
 
-## Commands (steps 2.3, 4.1, 4.2, 4.3 and 5.2)
+## Commands (steps 2.3, 4.1, 4.2, 4.3, 5.2 and 5.3)
 
 Names are case-insensitive. Tests run over real sockets.
 
@@ -36,6 +36,10 @@ Names are case-insensitive. Tests run over real sockets.
 | `LPOP key [count]`, `RPOP key [count]` | Supported | As in Redis: without a count one element or nil; with a count an array, the null array `*-1` for an absent key (also with count 0), and an empty array for count 0 on a list; a count that is negative or not an integer is `-ERR value is out of range, must be positive`, checked before the key (compat.sh: `list-pop-without-count`, `list-pop-with-count`, `list-pop-absent-with-count`, `list-pop-count-errors`). The pop that empties a list deletes the key. The elements are sent only after the pop is committed; if its commit fails the reply is `-UNCERTAIN`, without them (ADR-010, section 3) | `ListTest`, `ListVisibilityTest`, `ListCommandsTest` |
 | `LRANGE key start stop` | Supported | As in Redis: both ends included, negative indexes from the end, out-of-range ends cut to the list, an empty array for an absent key; both indexes must be canonical integers, checked before the key (compat.sh: `lrange-every-pair-of-indexes`, `lrange-not-an-integer`). Long replies are streamed like `MGET`'s | [ListRangeTest](../engine/src/test/java/io/github/garima24112000/strata/engine/ListRangeTest.java), `ListCommandsTest.longListsAndLongElementsAreStreamed` |
 | `LLEN key` | Supported | `:0` for an absent key, as in Redis | `ListTest`, `ListCommandsTest` |
+| `HSET key field value [field value ...]` | Supported | As in Redis: replies with the number of new fields; a field named twice takes its last value; a new hash has no expiry, an existing one keeps its own; a field without a value is an arity error (compat.sh: `hset-counts-new-fields`, `hset-repeated-field`, `hash-arity`, `hash-ttl-kept-by-hset-and-hdel`). It always gets a seq, even when every value is equal | [HashTest](../engine/src/test/java/io/github/garima24112000/strata/engine/HashTest.java), [HashCommandsTest](../server/src/test/java/io/github/garima24112000/strata/server/HashCommandsTest.java) |
+| `HGET key field`, `HLEN key` | Supported | As in Redis: nil, or `:0`, for an absent key or field (compat.sh: `hget-present-and-absent`) | `HashTest`, `HashCommandsTest` |
+| `HDEL key field [field ...]` | Supported | As in Redis: the number of fields removed, one named twice counting once; removing the last field deletes the key (compat.sh: `hdel-counts-a-field-once`, `hash-emptied-is-gone`). Removing none is not a write | `HashTest`, `HashCommandsTest` |
+| `HGETALL key` | Supported | The same fields and values as Redis, an empty array for an absent key. **The order is not defined**; Redis returned insertion order for the small hashes tried. compat.sh compares it as a set of pairs (`hash-of-100000-fields`) | `HashTest`, [HashVisibilityTest](../engine/src/test/java/io/github/garima24112000/strata/engine/HashVisibilityTest.java), `HashCommandsTest` |
 | `QUIT` | Supported | Arguments are ignored, as in Redis. Commands pipelined after it are not executed, as in Redis (compat.sh: `quit-with-args`, `quit-then-more`) | `ConnectionEndTest.nothingAfterQuitIsExecuted` |
 
 ### Errors
@@ -44,7 +48,7 @@ Names are case-insensitive. Tests run over real sockets.
 |---|---|---|
 | Unknown command | `-ERR unknown command '<name>'`; with arguments, followed by `, with args beginning with: '<arg>' ...`, arguments being added while that list is under 128 characters. The name and each argument are escaped and cut at 32 bytes (ADR-008, section 9) | Same for a name and arguments of printable ASCII up to 32 bytes each, other than `'`, `"` and `\`. Redis cuts the name at 128 bytes and the arguments at 128 characters in total, and prints client bytes raw, stopping at a NUL (compat.sh: `unknown-long-arg`, `unknown-long-name`, `unknown-binary-arg`) |
 | Wrong number of arguments | `-ERR wrong number of arguments for '<command>' command` | same |
-| A command for one type on a key that holds another | `-WRONGTYPE Operation against a key holding the wrong kind of value`: `GET` and the counters on a list, the list commands on a string. `MGET` gives nil for such a key; `SET` and `MSET` replace it; `DEL`, `EXISTS`, `EXPIRE`, `PEXPIRE`, `TTL`, `PTTL` and `PERSIST` work on every type. The error changes nothing, and it waits for the commit of the value it found ([WrongTypeTest](../engine/src/test/java/io/github/garima24112000/strata/engine/WrongTypeTest.java)) | same (compat.sh: `string-commands-on-a-list`, `list-commands-on-a-string`, `set-and-mset-replace-a-list`) |
+| A command for one type on a key that holds another | `-WRONGTYPE Operation against a key holding the wrong kind of value`: `GET` and the counters on a list or a hash, the list commands on a string or a hash, the hash commands on a string or a list. `MGET` gives nil for such a key; `SET` and `MSET` replace it; `DEL`, `EXISTS`, `EXPIRE`, `PEXPIRE`, `TTL`, `PTTL` and `PERSIST` work on every type. The error changes nothing, and it waits for the commit of the value it found ([WrongTypeTest](../engine/src/test/java/io/github/garima24112000/strata/engine/WrongTypeTest.java)) | same (compat.sh: `string-commands-on-a-list`, `list-commands-on-a-string`, `set-and-mset-replace-a-list`) |
 | The commit of a write, or of a write a reply depended on, failed | `-UNCERTAIN persistence failed at seq F; ...` | no equivalent |
 | A write after such a failure | `-READONLY persistence failed at seq F; no writes are accepted until restart` | `-READONLY` exists for replicas, with another text |
 | More than 10,000 connections | `-ERR max number of clients reached`, then close | same (compat.sh: `max-clients-reached`, against `redis-server --maxclients 1`) |
@@ -79,7 +83,7 @@ depends on the current time (that boundary is tested in the engine with a manual
 | Client | Version | What is tested |
 |---|---|---|
 | `redis-cli` | 8.12.2 | Each supported command, errors, piped input (`printf ... \| redis-cli`), a 500-command piped batch, every byte value through `-x` and `--no-raw`, and the worked timelines ([RedisCliTest](../server/src/test/java/io/github/garima24112000/strata/server/RedisCliTest.java), `FailureEndToEndTest`). These tests fail when `redis-cli` is missing. |
-| Jedis | 7.5.3 (test dependency) | `SET`, `GET`, `DEL`, `EXISTS`, counters, lists, `mget`, `mset` (its arity error sent with `sendCommand`, because Jedis's `mset` refuses an odd count itself), binary values, pipelines, a pipelined `SET` then `GET` held by a commit, and both worked timelines including the failed commit, where Jedis raises the `-UNCERTAIN` and `-READONLY` errors as `JedisDataException` ([JedisTest](../server/src/test/java/io/github/garima24112000/strata/server/JedisTest.java), [FailureEndToEndTest](../server/src/test/java/io/github/garima24112000/strata/server/FailureEndToEndTest.java)). With its default settings Jedis sent nothing on connecting besides the commands it was given. |
+| Jedis | 7.5.3 (test dependency) | `SET`, `GET`, `DEL`, `EXISTS`, counters, lists, hashes, `mget`, `mset` (its arity error sent with `sendCommand`, because Jedis's `mset` refuses an odd count itself), binary values, pipelines, a pipelined `SET` then `GET` held by a commit, and both worked timelines including the failed commit, where Jedis raises the `-UNCERTAIN` and `-READONLY` errors as `JedisDataException` ([JedisTest](../server/src/test/java/io/github/garima24112000/strata/server/JedisTest.java), [FailureEndToEndTest](../server/src/test/java/io/github/garima24112000/strata/server/FailureEndToEndTest.java)). With its default settings Jedis sent nothing on connecting besides the commands it was given. |
 
 A client's read timeout covers the whole wait, the commit included: a Jedis `GET` whose reply waited
 for a commit that did not come failed with a read timeout with Jedis's default settings.
@@ -148,7 +152,7 @@ From [ADR-002](adr/002-io-model.md), section 4, implemented in step 2.3 (`Credit
 server on free loopback ports, sends the same raw bytes to both, and compares the replies byte for
 byte and how each connection ended (closed, open, reset). The cases are in
 [CompatCompare](../server/src/test/java/io/github/garima24112000/strata/server/CompatCompare.java):
-the supported commands, errors, expiry, counters, `MGET`, `MSET`, lists, inline commands, pipelines, input split byte by byte and between
+the supported commands, errors, expiry, counters, `MGET`, `MSET`, lists, hashes, inline commands, pipelines, input split byte by byte and between
 CR and LF, half-close, `QUIT`, protocol errors, and the reply to a connection beyond the limit. It
 needs `redis-server`, so it is not part of `scripts/ci.sh`; it must pass before a section closes.
 

@@ -31,7 +31,7 @@ public interface StoreView {
     Map<Key, PendingEntry> overlay();
 
     /**
-     * Committed state: each key's string (null for a key that holds a list), including entries that have expired but are not yet
+     * Committed state: each key's string (null for a key that holds a list or a hash), including entries that have expired but are not yet
      * removed (ADR-009, section 3a: they are absent to every reader).
      */
     Map<Key, byte[]> committed();
@@ -58,21 +58,25 @@ public interface StoreView {
     List<String> invariantViolations();
 
     /**
-     * An overlay entry: the latest pending write's seq, and the key's resulting string or list (both
+     * An overlay entry: the latest pending write's seq, and the key's resulting string, list or hash (all
      * null for a delete) and expiry ({@link Expiry#NONE} for none).
      */
-    record PendingEntry(long seq, byte[] value, ListEntry list, long at) {
+    record PendingEntry(long seq, byte[] value, ListEntry list, HashEntry hash, long at) {
         public boolean deleted() {
-            return value == null && list == null;
+            return value == null && list == null && hash == null;
         }
     }
 
-    /** A committed entry: its string or list, and expiry ({@link Expiry#NONE} for none). */
-    record Entry(byte[] value, ListEntry list, long at) {
+    /** A committed entry: its string, list or hash, and expiry ({@link Expiry#NONE} for none). */
+    record Entry(byte[] value, ListEntry list, HashEntry hash, long at) {
     }
 
     /** A whole list, copied for the view: its generation, the index of its first element, its elements. */
     record ListEntry(long generation, long head, List<byte[]> elements) {
+    }
+
+    /** A whole hash, copied for the view: its generation, and its fields with their values. */
+    record HashEntry(long generation, Map<Key, byte[]> fields) {
     }
 
     /**

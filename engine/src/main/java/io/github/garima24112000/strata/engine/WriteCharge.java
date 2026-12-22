@@ -17,6 +17,8 @@ final class WriteCharge {
     static final int PER_KEY = 384;
     /** Every list element it pushes: the header, padding and references of the element's array. */
     static final int PER_ELEMENT = 48;
+    /** Every hash field it sets or removes: the name, the change in the overlay, the array headers. */
+    static final int PER_FIELD = 192;
 
     private WriteCharge() {
     }

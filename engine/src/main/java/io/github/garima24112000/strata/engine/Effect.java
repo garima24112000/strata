@@ -92,4 +92,42 @@ public sealed interface Effect {
             return bytes;
         }
     }
+
+    /**
+     * The key holds the hash {@code header} describes, after {@code fields[i]} took {@code values[i]} and
+     * the fields {@code removed} went (ADR-010, section 1). It carries only what changes: each field
+     * at most once over both; {@code EXPIRE} and {@code PERSIST} carry none. A header whose generation is this
+     * write's own seq starts a new hash; otherwise the hash of that generation must be there.
+     */
+    record HashWrite(Key key, HashHeader header, Key[] fields, byte[][] values, Key[] removed) implements Effect {
+        static final Key[] NO_FIELDS = {};
+        static final byte[][] NO_VALUES = {};
+
+        public HashWrite {
+            Objects.requireNonNull(key, "key");
+            Objects.requireNonNull(header, "header");
+            Objects.requireNonNull(removed, "removed");
+            if (fields.length != values.length) {
+                throw new IllegalArgumentException(fields.length + " fields with " + values.length + " values");
+            }
+        }
+
+        /** A write of the header only. */
+        public HashWrite(Key key, HashHeader header) {
+            this(key, header, NO_FIELDS, NO_VALUES, NO_FIELDS);
+        }
+
+        /** Key, header, the names of the fields set and removed, and the values (ADR-010, section 6). */
+        @Override
+        public long stagedBytes() {
+            long bytes = WriteCharge.PER_KEY + key.length() + (long) HashHeader.STAGED_BYTES;
+            for (int i = 0; i < fields.length; i++) {
+                bytes += WriteCharge.PER_FIELD + fields[i].length() + (long) values[i].length;
+            }
+            for (Key field : removed) {
+                bytes += WriteCharge.PER_FIELD + field.length();
+            }
+            return bytes;
+        }
+    }
 }

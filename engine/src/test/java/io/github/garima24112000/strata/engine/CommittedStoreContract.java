@@ -46,7 +46,7 @@ abstract class CommittedStoreContract {
     }
 
     private static String show(CommittedStore.Found f) {
-        String what = f.list() == null ? Cmd.text(f.value()) : f.list().toString();
+        String what = f.list() != null ? f.list().toString() : f.hash() != null ? f.hash().toString() : Cmd.text(f.value());
         return what + (f.at() == Expiry.NONE ? "" : "@" + f.at());
     }
 
@@ -199,5 +199,85 @@ abstract class CommittedStoreContract {
         assertThrows(IllegalStateException.class, () -> store.range(key("l"), 7, 0, 1, new byte[1][], 0));
         assertThrows(IllegalStateException.class, () -> store.range(key("l"), 8, 0, 9, new byte[9][], 0));
         assertThrows(IllegalArgumentException.class, () -> new ListHeader(8, 3, 3, Expiry.NONE), "a list is never empty (L-4)");
+    }
+
+    // ---- hashes (ADR-010, section 1)
+
+    /** {@code sets}: alternating fields and values. */
+    static Effect hash(String key, long generation, long count, long at, String[] sets, String... removed) {
+        Command.HashSet s = sets.length == 0 ? null : (Command.HashSet) Cmd.hset(key, sets);
+        return new Effect.HashWrite(key(key), new HashHeader(generation, count, at), s == null ? new Key[0] : s.fields(),
+                s == null ? new byte[0][] : s.values(), java.util.Arrays.stream(removed).map(Cmd::key).toArray(Key[]::new));
+    }
+
+    static String[] sets(String... fieldsAndValues) {
+        return fieldsAndValues;
+    }
+
+    /** The hash's fields, read all at once; also checks a read of each one. */
+    static Map<String, String> fields(CommittedStore store, String key) {
+        HashHeader h = store.find(key(key)).hash();
+        Map<String, String> all = new TreeMap<>();
+        store.fields(key(key), h.generation(), (f, v) -> assertNull(all.put(f.toString(), Cmd.text(v)), f + " twice"));
+        assertEquals(h.count(), all.size(), "the header's count (L-3)");
+        all.forEach((f, v) -> assertEquals(v, Cmd.text(store.field(key(key), h.generation(), key(f)))));
+        assertNull(store.field(key(key), h.generation(), key("no such field")));
+        return all;
+    }
+
+    @Test
+    void hashWritesChangeOnlyTheFieldsTheyNameAndMayBeAppliedTwice() {
+        CommittedStore store = newStore();
+        applyTwice(store, record(1, hash("h", 1, 2, Expiry.NONE, sets("f", "1", "g", "2"))));
+        applyTwice(store, record(2, hash("h", 1, 3, Expiry.NONE, sets("f", "9", "i", "3"))));
+        assertEquals(Map.of("f", "9", "g", "2", "i", "3"), fields(store, "h"));
+        applyTwice(store, record(3, hash("h", 1, 2, 500, sets(), "g")));
+        assertEquals(Map.of("f", "9", "i", "3"), fields(store, "h"));
+        assertEquals(500, store.find(key("h")).at());
+        assertEquals(1, store.volatileCount());
+        applyTwice(store, record(4, hash("h", 1, 2, 500, sets("g", "again"), "f")));
+        assertEquals(Map.of("g", "again", "i", "3"), fields(store, "h"));
+        applyTwice(store, record(5, hash("h", 1, 2, Expiry.NONE, sets())));
+        assertEquals(0, store.volatileCount());
+        assertEquals(Map.of("g", "again", "i", "3"), fields(store, "h"));
+        applyTwice(store, record(6, new Effect.Delete(key("h"))));
+        assertNull(store.find(key("h")));
+    }
+
+    /** A hash created again has a new generation, and shows nothing of the old one, whatever the type. */
+    @Test
+    void aNewHashGenerationReplacesTheEntry() {
+        CommittedStore store = newStore();
+        store.apply(record(1, hash("k", 1, 2, 900, sets("a", "1", "b", "2"))));
+        applyTwice(store, record(2, hash("k", 2, 1, Expiry.NONE, sets("c", "3"))));
+        assertEquals(Map.of("c", "3"), fields(store, "k"));
+        assertEquals(0, store.volatileCount());
+        applyTwice(store, record(3, list("k", 3, 0, 1, Expiry.NONE, 0, "x")));
+        assertEquals(List.of("x"), elements(store, "k"));
+        applyTwice(store, record(4, hash("k", 4, 1, 700, sets("d", "4"))));
+        assertEquals(Map.of("d", "4"), fields(store, "k"));
+        assertEquals(1, store.volatileCount());
+        applyTwice(store, record(5, put("k", "s", Expiry.NONE)));
+        assertEquals(Map.of("k", "s"), contents(store));
+    }
+
+    /** L-3 and L-5: writes that do not fit the stored hash are bugs, never applied silently. */
+    @Test
+    void aHashWriteThatDoesNotFitIsRefused() {
+        CommittedStore store = newStore();
+        assertThrows(IllegalStateException.class, () -> store.apply(record(5, hash("absent", 1, 1, Expiry.NONE, sets()))));
+        store.apply(record(6, put("s", "v", Expiry.NONE)));
+        assertThrows(IllegalStateException.class, () -> store.apply(record(7, hash("s", 1, 1, Expiry.NONE, sets("f", "v")))));
+        store.apply(record(8, list("l", 8, 0, 1, Expiry.NONE, 0, "a")));
+        assertThrows(IllegalStateException.class, () -> store.apply(record(9, hash("l", 8, 1, Expiry.NONE, sets("f", "v")))));
+        store.apply(record(10, hash("h", 10, 1, Expiry.NONE, sets("f", "v"))));
+        assertThrows(IllegalStateException.class, () -> store.apply(record(11, hash("h", 9, 2, Expiry.NONE, sets("g", "v")))));
+        assertThrows(IllegalStateException.class, () -> store.apply(record(11, new Effect.Expire(key("h"), 10))));
+        assertThrows(IllegalStateException.class, () -> store.apply(record(11, list("h", 10, 0, 1, Expiry.NONE, 0, "a"))));
+        assertThrows(IllegalStateException.class, () -> store.apply(record(11, hash("h", 10, 5, Expiry.NONE, sets("g", "v")))), "count");
+        assertThrows(IllegalStateException.class, () -> store.field(key("h"), 9, key("f")));
+        assertThrows(IllegalStateException.class, () -> store.fields(key("h"), 9, (f, v) -> { }));
+        assertThrows(IllegalStateException.class, () -> store.field(key("l"), 8, key("f")));
+        assertThrows(IllegalArgumentException.class, () -> new HashHeader(8, 0, Expiry.NONE), "a hash is never empty (L-4)");
     }
 }

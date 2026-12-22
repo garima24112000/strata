@@ -61,6 +61,46 @@ class PendingWriteChargeTest {
         });
     }
 
+    @Test
+    void aSmallHsetHoldsAtMostItsCharge() throws Exception {
+        check("HSET, distinct keys", CONNECTIONS, PIPELINE, i -> new String[] {"HSET", key(i), "f", "v"});
+        check("HSET, one key, distinct fields", CONNECTIONS, PIPELINE, i -> new String[] {"HSET", "h", key(i), "v"});
+    }
+
+    @Test
+    void anHsetOfManyFieldsHoldsAtMostItsCharge() throws Exception {
+        int fields = 5_000;
+        check("HSET of " + fields + " fields", 4, 5, i -> {
+            String[] args = new String[2 + 2 * fields];
+            args[0] = "HSET";
+            args[1] = key(i);
+            for (int f = 0; f < fields; f++) {
+                args[2 + 2 * f] = key(f);
+                args[3 + 2 * f] = "v";
+            }
+            return args;
+        });
+    }
+
+    /** Every second command removes all but one field of the hash the command before it created. */
+    @Test
+    void anHdelOfManyFieldsHoldsAtMostItsCharge() throws Exception {
+        int fields = 5_000;
+        check("HSET of " + fields + " fields, then HDEL of all but one", 4, 6, i -> {
+            boolean set = i % 2 == 0;
+            String[] args = new String[set ? 2 + 2 * fields : 1 + fields];
+            args[0] = set ? "HSET" : "HDEL";
+            args[1] = key(i / 2);
+            for (int f = 0; f < (set ? fields : fields - 1); f++) {
+                args[2 + (set ? 2 * f : f)] = key(f);
+                if (set) {
+                    args[3 + 2 * f] = "v";
+                }
+            }
+            return args;
+        });
+    }
+
     private static String key(int i) {
         return String.format(Locale.ROOT, "%08d", i);
     }

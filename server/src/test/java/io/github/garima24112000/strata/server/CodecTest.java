@@ -29,6 +29,7 @@ class CodecTest {
     private static final long WRITE = 832;
     private static final long KEY = 384;
     private static final long ELEMENT = 48;
+    private static final long FIELD = 192;
 
 
     private static Command decode(String... args) {
@@ -87,6 +88,46 @@ class CodecTest {
         assertEquals(WRITE + KEY + 1 + 33, CommandCodec.writeCredit(decode("PERSIST", "l"), 10));
         assertEquals(WRITE + KEY + 1 + 33, CommandCodec.writeCredit(decode("EXPIRE", "l", "9"), 10));
         assertEquals(5_000, CommandCodec.writeCredit(decode("RPUSH", "l", "a"), 5_000));
+    }
+
+    /** compat.sh's comparison of HGETALL: the order of pairs is ignored, and nothing else is. */
+    @Test
+    void compatComparesHgetallAsPairs() {
+        java.util.function.Function<String, String> sorted = s -> new String(CompatCompare.withSortedPairs(
+                s.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1)), java.nio.charset.StandardCharsets.ISO_8859_1);
+        String ab = ":2\r\n*4\r\n$1\r\na\r\n$2\r\n\r\n\r\n$1\r\nb\r\n$0\r\n\r\n+OK\r\n$-1\r\n*0\r\n";
+        String ba = ":2\r\n*4\r\n$1\r\nb\r\n$0\r\n\r\n$1\r\na\r\n$2\r\n\r\n\r\n+OK\r\n$-1\r\n*0\r\n";
+        String swapped = ":2\r\n*4\r\n$1\r\nb\r\n$2\r\n\r\n\r\n$1\r\na\r\n$0\r\n\r\n+OK\r\n$-1\r\n*0\r\n";
+        assertEquals(sorted.apply(ab), sorted.apply(ba));
+        assertEquals(ab, sorted.apply(ab));
+        assertTrue(!sorted.apply(ab).equals(sorted.apply(swapped)), "values under the wrong fields");
+    }
+
+    @Test
+    void hashCommandsDecode() {
+        io.github.garima24112000.strata.engine.Key h = io.github.garima24112000.strata.engine.Key.of("h".getBytes());
+        io.github.garima24112000.strata.engine.Key f = io.github.garima24112000.strata.engine.Key.of("f".getBytes());
+        Command.HashSet set = (Command.HashSet) decode("hset", "h", "f", "1", "f", "2");
+        assertTrue(set.writeClass());
+        assertEquals(List.of(f, f), List.of(set.fields()), "a repeated field is the executor's business");
+        assertEquals("2", new String(set.values()[1]));
+        assertEquals(new Command.HashGet(h, f), decode("HGET", "h", "f"));
+        assertEquals(new Command.HashDelete(h, List.of(f, f)), decode("hDel", "h", "f", "f"));
+        assertTrue(decode("HDEL", "h", "f").writeClass());
+        assertEquals(new Command.HashGetAll(h), decode("HGETALL", "h"));
+        assertEquals(new Command.HashLength(h), decode("HLEN", "h"));
+        assertTrue(!decode("HGETALL", "h").writeClass());
+        Command wrong = new Command.Reject("ERR wrong number of arguments for 'hset' command", false);
+        assertEquals(wrong, decode("HSET", "h", "f"));
+        assertEquals(wrong, decode("HSET", "h", "f", "1", "g"));
+    }
+
+    /** ADR-010, sections 2 and 6: what HSET and HDEL can stage. */
+    @Test
+    void hashWriteCreditCoversWhatCanBeStaged() {
+        assertEquals(WRITE + KEY + 1 + 25 + 2 * FIELD + 6, CommandCodec.writeCredit(decode("HSET", "h", "a", "bc", "d", "ef"), 7));
+        assertEquals(WRITE + KEY + 1 + 25 + 2 * FIELD + 3, CommandCodec.writeCredit(decode("HDEL", "h", "a", "bc"), 7));
+        assertEquals(5_000, CommandCodec.writeCredit(decode("HSET", "h", "a", "b"), 5_000));
     }
 
     /** ADR-009, section 6: a counter's write credit covers its widest result and a kept expiry. */

@@ -342,4 +342,86 @@ class HistoryCheckerTest {
         assertEquals(1, problems.size(), problems.toString());
         assertTrue(problems.get(0).contains("received Err"), problems.toString());
     }
+
+    // ---- hashes (ADR-010)
+
+    private static Command hset(String key, String... fieldsAndValues) {
+        Key[] fields = new Key[fieldsAndValues.length / 2];
+        byte[][] values = new byte[fields.length][];
+        for (int i = 0; i < fields.length; i++) {
+            fields[i] = k(fieldsAndValues[2 * i]);
+            values[i] = fieldsAndValues[2 * i + 1].getBytes(StandardCharsets.UTF_8);
+        }
+        return new Command.HashSet(k(key), fields, values);
+    }
+
+    private static Command hdel(String key, String... fields) {
+        return new Command.HashDelete(k(key), java.util.Arrays.stream(fields).map(HistoryCheckerTest::k).toList());
+    }
+
+    private static Command hgetall(String key) {
+        return new Command.HashGetAll(k(key));
+    }
+
+    /** ADR-010's timeline (c), with the pairs in any order, then the hash emptied and replaced. */
+    @Test
+    void aValidHistoryOfHashesPasses() {
+        List<Op> ops = List.of(
+                new Op(0, 0, hset("h", "f", "1", "g", "2"), new Result.Int(2), 1, 1),
+                new Op(1, 0, hgetall("h"), elements("g", "2", "f", "1"), 0, 1),
+                new Op(0, 1, hset("h", "f", "9", "i", "3"), new Result.Int(1), 2, 2),
+                new Op(0, 2, hdel("h", "g", "g", "none"), new Result.Int(1), 3, 3),
+                new Op(1, 1, hgetall("h"), elements("i", "3", "f", "9"), 0, 3),
+                new Op(1, 2, new Command.HashGet(k("h"), k("f")), bulk("9"), 0, 3),
+                new Op(1, 3, new Command.HashGet(k("h"), k("g")), Result.NIL, 0, 3),
+                new Op(1, 4, new Command.HashLength(k("h")), new Result.Int(2), 0, 3),
+                new Op(1, 5, hdel("h", "g"), new Result.Int(0), 0, 3),
+                new Op(1, 6, lpop("h"), HistoryChecker.WRONG_TYPE, 0, 3),
+                new Op(0, 3, hdel("h", "f", "i"), new Result.Int(2), 4, 4),
+                new Op(1, 7, hgetall("h"), elements(), 0, 4),
+                new Op(0, 4, rpush("h", "a"), new Result.Int(1), 5, 5),
+                new Op(1, 8, hset("h", "f", "1"), HistoryChecker.WRONG_TYPE, 0, 5));
+        assertEquals(List.of(), HistoryChecker.check(ops, 0));
+    }
+
+    /** Each reply is wrong in one way: two positions mixed, a field missing, one given twice, a wrong value. */
+    @Test
+    void anHgetallThatMatchesNoSinglePositionIsCaught() {
+        for (Result wrong : List.of(elements("f", "9", "g", "2"), elements("f", "9"), elements("f", "9", "f", "9", "i", "3"),
+                elements("f", "1", "i", "3"), elements("f", "9", "i", "3", "g", "2"), elements("f", "9", "i"))) {
+            List<Op> ops = List.of(
+                    new Op(0, 0, hset("h", "f", "1", "g", "2"), new Result.Int(2), 1, 1),
+                    new Op(0, 1, hset("h", "f", "9", "i", "3"), new Result.Int(1), 2, 2),
+                    new Op(0, 2, hdel("h", "g"), new Result.Int(1), 3, 3),
+                    new Op(1, 0, hgetall("h"), wrong, 0, 3));
+            List<String> problems = HistoryChecker.check(ops, 0);
+            assertEquals(1, problems.size(), wrong + ": " + problems);
+            assertTrue(problems.get(0).contains("HGETALL"), problems.toString());
+        }
+    }
+
+    @Test
+    void wrongFieldCountsAndSeqsAreCaught() {
+        Op first = new Op(0, 0, hset("h", "f", "1", "g", "2"), new Result.Int(2), 1, 1);
+        for (Op wrong : List.of(
+                new Op(0, 1, hset("h", "f", "9", "i", "3"), new Result.Int(2), 2, 2), // pairs, not new fields
+                new Op(0, 1, hdel("h", "f", "f"), new Result.Int(2), 2, 2),           // a repeated field counted twice
+                new Op(0, 1, hdel("h", "none"), new Result.Int(0), 2, 2),             // a seq for no change
+                new Op(0, 1, hdel("h", "f"), new Result.Int(0), 0, 1),                // a present field not removed
+                new Op(0, 1, hset("h", "f", "1"), new Result.Int(0), 0, 1))) {        // HSET always gets a seq
+            List<String> problems = HistoryChecker.check(List.of(first, wrong), 0);
+            assertEquals(1, problems.size(), wrong + ": " + problems);
+        }
+    }
+
+    /** A hash changed at or after the failure point: never its new fields. */
+    @Test
+    void aFieldFromAFailedWriteIsCaught() {
+        Op first = new Op(0, 0, hset("h", "f", "1"), new Result.Int(1), 1, 1);
+        Op failed = new Op(0, 1, hset("h", "g", "2"), UNCERTAIN_W, 2, 2);
+        assertEquals(List.of(), HistoryChecker.check(List.of(first, failed, new Op(1, 0, hgetall("h"), UNCERTAIN_D, 0, 2),
+                new Op(1, 1, hgetall("h"), elements("f", "1"), 0, 2)), 2));
+        assertEquals(1, HistoryChecker.check(List.of(first, failed, new Op(1, 0, hgetall("h"), elements("f", "1", "g", "2"), 0, 2)),
+                2).size());
+    }
 }

@@ -129,6 +129,21 @@ public final class CommandCodec {
         if (is(name, "LLEN")) {
             return n == 1 ? new Command.ListLength(Key.of(args.get(1))) : arity("llen");
         }
+        if (is(name, "HSET")) {
+            return n >= 3 && n % 2 == 1 ? hashSet(args) : arity("hset");
+        }
+        if (is(name, "HGET")) {
+            return n == 2 ? new Command.HashGet(Key.of(args.get(1)), Key.of(args.get(2))) : arity("hget");
+        }
+        if (is(name, "HDEL")) {
+            return n >= 2 ? new Command.HashDelete(Key.of(args.get(1)), keys(args.subList(1, args.size()))) : arity("hdel");
+        }
+        if (is(name, "HGETALL")) {
+            return n == 1 ? new Command.HashGetAll(Key.of(args.get(1))) : arity("hgetall");
+        }
+        if (is(name, "HLEN")) {
+            return n == 1 ? new Command.HashLength(Key.of(args.get(1))) : arity("hlen");
+        }
         if (is(name, "QUIT")) {
             return new Command.Quit(); // Redis ignores QUIT's arguments
         }
@@ -152,6 +167,18 @@ public final class CommandCodec {
         return new Command.Pop(Key.of(args.get(1)), left, count);
     }
 
+    /** {@code HSET}'s arguments, a repeated field included: the executor keeps its last value. */
+    private static Command hashSet(List<byte[]> args) {
+        Key[] fields = new Key[(args.size() - 2) / 2];
+        byte[][] values = new byte[fields.length][];
+        for (int i = 0; i < fields.length; i++) {
+            fields[i] = Key.of(args.get(2 + 2 * i));
+            values[i] = args.get(3 + 2 * i);
+        }
+        return new Command.HashSet(Key.of(args.get(1)), fields, values);
+    }
+
+    /** Every argument after the first: keys, or a hash's field names. */
     private static List<Key> keys(List<byte[]> args) {
         List<Key> keys = new ArrayList<>(args.size() - 1);
         for (int i = 1; i < args.size(); i++) {
