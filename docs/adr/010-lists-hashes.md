@@ -245,8 +245,30 @@ runs or fields that carry seq s, and the whole overlay entry if its latest seq i
 ADR-003's rule (section 3) from whole keys to elements. **Failure** drops the overlay, as today; the
 committed value was never touched, so there is nothing to undo.
 
-**Known limit.** Credit counts bytes, not objects: a one-byte push takes about 50 B of credit and 242 B
-of heap (420 B with its held reply). Small `SET`s have the same gap. Section 12 accounts for it.
+**Known limit.** Credit counts bytes, not objects. On the whole server (step 5.3, results log) a pending
+one-byte push takes 43 to 50 B of credit and 581 to 846 B of heap, and a pending one-byte `SET` 2 to 9 B of
+credit and 445 to 530 B of heap. With commits stopped and thousands of connections, the default 4 GiB
+heap runs out before the 256 MiB of credit does.
+
+**Proposed, not decided (step 5.3): a fixed overhead in the write credit.** Every write takes, until it
+commits or fails, 512 B, plus 256 B per key it changes, plus 32 B per list element it pushes, on top of
+today's bytes. Hash fields would get their own figure, measured when hashes are built.
+
+- **Why these figures:** each is a round number above the measured heap: `SET` 777 B against about 530,
+  `RPUSH` 850 against 846, an `MSET` pair 265 against about 250, an element 33 against 28.
+- **Measured with a prototype:** the credit fills and the server keeps answering in every case tried, on
+  both layers.
+- **What it changes for clients:** one connection still gets 1,024 unanswered commands. Over the whole
+  server, about 345,000 small `SET`s or 316,000 small pushes can wait for a commit at once, which is
+  337 and 308 connections with full pipelines; further writers wait, first come, first served. Computed for the
+  largest commands: an `MSET` of 524,287 small pairs takes 139 MB of credit, so one runs at a time
+  (24 by request bytes today), and a push of 1,048,574 one-byte elements takes 34.6 MB, so 7 (36 today).
+- **What it does not cover:** reads held behind a pending write (306 B each, no write credit), requests
+  already parsed that wait for credit, and replies a client does not read (ADR-002, section 4). Those need
+  Section 12's accounting, so this is a bound on pending writes, not on the server's memory.
+- **Alternatives:** a smaller credit does not help, because a small `SET` keeps almost none of it, and it cannot go
+  below the 128 MiB request limit. A cap on the number of pending writes misses large `MSET`s. Leaving it to
+  Section 12 keeps the failure above until then.
 
 ## 3. Commit gating
 

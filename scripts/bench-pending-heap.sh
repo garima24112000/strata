@@ -83,5 +83,6 @@ for layer in $layers; do
     cleanup
     wait 2>/dev/null || true
     pids=()
+    sleep 40 # closed connections keep their local ports for a while; two runs in a row need too many
   done
 done
