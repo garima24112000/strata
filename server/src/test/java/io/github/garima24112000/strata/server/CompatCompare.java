@@ -187,6 +187,7 @@ public final class CompatCompare {
 
         expiryCases(c);
         counterAndMgetCases(c);
+        listCases(c);
 
         // Inline commands
         c.add(send("inline", "inline-ping", raw("PING\r\n")));
@@ -402,6 +403,88 @@ public final class CompatCompare {
         }
         c.add(send(g, "mset-two-thousand-pairs", cmd(pairs.toArray(String[]::new)), cmd("MGET", "s7-0", "s7-499", "s7-250"),
                 cmd("EXISTS", "s7-0", "s7-1", "s7-499", "s7-500")));
+    }
+
+    /**
+     * ADR-010, section 5: every row about lists and about keys of another type. TTLs only where
+     * rounding absorbs the delay; an expired key after a 50 ms pause.
+     */
+    private static void listCases(List<Case> c) {
+        String g = "lists";
+        c.add(send(g, "list-push-order-and-length", cmd("RPUSH", "q1", "a", "b", "c"), cmd("LPUSH", "q1", "x", "y"),
+                cmd("rpush", "q1", "d"), cmd("LRANGE", "q1", "0", "-1"), cmd("LLEN", "q1"), cmd("LLEN", "q1-absent")));
+        c.add(send(g, "list-pop-without-count", cmd("RPUSH", "q2", "a", "b", "c"), cmd("LPOP", "q2"), cmd("RPOP", "q2"),
+                cmd("LRANGE", "q2", "0", "-1"), cmd("LPOP", "q2-absent"), cmd("RPOP", "q2-absent")));
+        c.add(send(g, "list-pop-with-count", cmd("RPUSH", "q3", "a", "b", "c", "d", "e", "f"), cmd("LPOP", "q3", "2"),
+                cmd("RPOP", "q3", "2"), cmd("LPOP", "q3", "0"), cmd("RPOP", "q3", "1"), cmd("RPOP", "q3", "100"),
+                cmd("EXISTS", "q3")));
+        c.add(send(g, "list-pop-absent-with-count", cmd("LPOP", "q4", "1"), cmd("RPOP", "q4", "5"), cmd("LPOP", "q4", "0")));
+        List<byte[]> counts = new ArrayList<>(List.of(cmd("RPUSH", "q5", "a", "b")));
+        for (String count : List.of("-1", "abc", "01", "+1", "-0", "", " 1", "1.0", "9223372036854775808", "-9223372036854775808")) {
+            counts.add(cmd("LPOP", "q5", count));
+            counts.add(cmd("RPOP", "q5-absent", count));
+        }
+        counts.add(cmd("LPOP", "q5", "9223372036854775807"));
+        c.add(send(g, "list-pop-count-errors", counts.toArray(byte[][]::new)));
+        c.add(send(g, "list-emptied-is-gone", cmd("RPUSH", "q6", "a"), cmd("RPOP", "q6"), cmd("EXISTS", "q6"), cmd("LLEN", "q6"),
+                cmd("TTL", "q6"), cmd("LRANGE", "q6", "0", "-1"), cmd("SET", "q6", "s", "NX"), cmd("GET", "q6")));
+        List<byte[]> ranges = new ArrayList<>(List.of(cmd("RPUSH", "q7", "a", "b", "c", "d", "e")));
+        String min = Long.toString(Long.MIN_VALUE);
+        String max = Long.toString(Long.MAX_VALUE);
+        for (int start = -7; start <= 7; start++) {
+            for (int stop = -7; stop <= 7; stop++) {
+                ranges.add(cmd("LRANGE", "q7", Integer.toString(start), Integer.toString(stop)));
+            }
+        }
+        for (String[] r : new String[][] {{min, max}, {max, min}, {min, min}, {max, max}, {"0", max}, {min, "-1"}}) {
+            ranges.add(cmd("LRANGE", "q7", r[0], r[1]));
+        }
+        ranges.add(cmd("LRANGE", "q7-absent", "0", "-1"));
+        c.add(send(g, "lrange-every-pair-of-indexes", ranges.toArray(byte[][]::new)));
+        c.add(send(g, "lrange-not-an-integer", cmd("RPUSH", "q8", "a"), cmd("LRANGE", "q8", "x", "1"), cmd("LRANGE", "q8", "0", "01"),
+                cmd("LRANGE", "q8-absent", "0", "+1"), cmd("LRANGE", "q8", "9223372036854775808", "0"), cmd("SET", "q8s", "v"),
+                cmd("LRANGE", "q8s", "x", "1"), cmd("LRANGE", "q8", "", "1")));
+        c.add(send(g, "list-arity", cmd("LPUSH"), cmd("LPUSH", "q9"), cmd("RPUSH", "q9"), cmd("LPOP"), cmd("LPOP", "q9", "1", "2"),
+                cmd("RPOP"), cmd("RPOP", "q9", "1", "2"), cmd("LRANGE", "q9"), cmd("LRANGE", "q9", "0"),
+                cmd("LRANGE", "q9", "0", "1", "2"), cmd("LLEN"), cmd("LLEN", "q9", "q9"), cmd("EXISTS", "q9")));
+        // Every command against a key of the other type.
+        c.add(send(g, "string-commands-on-a-list", cmd("RPUSH", "q10", "a"), cmd("GET", "q10"), cmd("INCR", "q10"), cmd("DECR", "q10"),
+                cmd("INCRBY", "q10", "5"), cmd("INCRBY", "q10", "x"), cmd("SET", "q10b", "v"), cmd("MGET", "q10b", "q10", "q10-absent"),
+                cmd("SET", "q10", "w", "NX"), cmd("LRANGE", "q10", "0", "-1")));
+        c.add(send(g, "list-commands-on-a-string", cmd("SET", "q11", "v"), cmd("LPUSH", "q11", "a"), cmd("RPUSH", "q11", "a"),
+                cmd("LPOP", "q11"), cmd("RPOP", "q11"), cmd("LPOP", "q11", "2"), cmd("RPOP", "q11", "0"), cmd("LPOP", "q11", "-1"),
+                cmd("LRANGE", "q11", "0", "-1"), cmd("LLEN", "q11"), cmd("GET", "q11")));
+        c.add(send(g, "set-and-mset-replace-a-list", cmd("RPUSH", "q12", "a"), cmd("EXPIRE", "q12", "100"), cmd("SET", "q12", "s"),
+                cmd("GET", "q12"), cmd("TTL", "q12"), cmd("RPUSH", "q12b", "a"), cmd("SET", "q12b", "x", "XX"), cmd("GET", "q12b"),
+                cmd("RPUSH", "q12c", "a"), cmd("MSET", "q12c", "1", "q12d", "2"), cmd("MGET", "q12c", "q12d")));
+        c.add(send(g, "del-and-exists-on-lists", cmd("RPUSH", "q13", "a", "b"), cmd("SET", "q13s", "v"),
+                cmd("EXISTS", "q13", "q13", "q13s"), cmd("DEL", "q13", "q13s", "q13", "q13-absent"), cmd("EXISTS", "q13"),
+                cmd("RPUSH", "q13", "z"), cmd("LRANGE", "q13", "0", "-1")));
+        c.add(send(g, "list-ttl-kept-by-pushes-and-pops", cmd("RPUSH", "q14", "a", "b", "c"), cmd("TTL", "q14"),
+                cmd("EXPIRE", "q14", "100"), cmd("LPUSH", "q14", "z"), cmd("TTL", "q14"), cmd("RPOP", "q14", "2"), cmd("TTL", "q14"),
+                cmd("PERSIST", "q14"), cmd("TTL", "q14"), cmd("PERSIST", "q14"), cmd("EXPIRE", "q14", "0"), cmd("EXISTS", "q14")));
+        c.add(send(g, "list-created-again-has-no-ttl", cmd("RPUSH", "q15", "a"), cmd("EXPIRE", "q15", "100"), cmd("LPOP", "q15"),
+                cmd("RPUSH", "q15", "b"), cmd("TTL", "q15"), cmd("LRANGE", "q15", "0", "-1")));
+        c.add(steps(g, "expired-list-is-absent", new Send(concat(cmd("RPUSH", "q16", "a", "b"), cmd("PEXPIRE", "q16", "1"))),
+                new Pause(50), new Send(concat(cmd("LLEN", "q16"), cmd("LPOP", "q16", "1"), cmd("GET", "q16"), cmd("INCR", "q16")))));
+        c.add(send(g, "list-binary-empty-and-large-elements", cmd("RPUSH".getBytes(), "q17".getBytes(),
+                new byte[] {0, '\r', '\n', (byte) 0xff}, new byte[0], new byte[1 << 20]), cmd("LRANGE", "q17", "0", "-1"),
+                cmd("RPOP", "q17"), cmd("LPOP", "q17", "2")));
+        List<String> many = new ArrayList<>(List.of("RPUSH", "q18"));
+        for (int k = 0; k < 100_000; k++) {
+            many.add("element-" + k);
+        }
+        c.add(send(g, "list-of-100000-elements", cmd(many.toArray(String[]::new)), cmd("LRANGE", "q18", "0", "-1"),
+                cmd("LRANGE", "q18", "50000", "50002"), cmd("LPOP", "q18", "99999"), cmd("LLEN", "q18")));
+        List<byte[]> reuse = new ArrayList<>(List.of(cmd("RPUSH", "q19", "a", "b", "c")));
+        for (int k = 0; k < 50; k++) { // the same places popped and pushed again (ADR-010, L-6)
+            reuse.add(cmd("RPOP", "q19"));
+            reuse.add(cmd("RPUSH", "q19", "r" + k));
+            reuse.add(cmd("LPOP", "q19", "2"));
+            reuse.add(cmd("LPUSH", "q19", "l" + k, "m" + k));
+            reuse.add(cmd("LRANGE", "q19", "0", "-1"));
+        }
+        c.add(send(g, "list-popped-and-pushed-again", reuse.toArray(byte[][]::new)));
     }
 
     // ---- running

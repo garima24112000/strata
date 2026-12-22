@@ -102,6 +102,16 @@ class ListVisibilityTest {
     /** Timeline (b), step 4b (planted T8): the push commits and the pop fails, so the element is still there. */
     @Test
     void aFailedPopLeavesTheList() {
+        try (Harness h = with(rpush("l", "a", "b"))) { // the same with nothing else pending
+            Client b = h.client();
+            b.send(lpop("l"));
+            h.sync();
+            assertEquals(2, h.committedEntry("l").list().elements().size(), "a pending pop changed committed state");
+            h.stage.failNow();
+            h.sync();
+            assertEquals(List.of(uncertainWrite(2)), b.results());
+            assertEquals(List.of(array("a", "b")), readNow(h, lrange("l", 0, -1)));
+        }
         try (Harness h = with(rpush("l", "a"))) {
             Client a = h.client();
             Client b = h.client();
