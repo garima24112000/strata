@@ -1114,3 +1114,18 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix commit: none; below ADR-001's threshold for a real difference.
 - Regression test: none; a measurement.
 - Planted or real: real (a measurement; no bug).
+
+### 2026-12-21 · Step 5.1 · Pipelined SET on threads: 30 more minutes, cause still not established
+- Symptom: as in the entry above (threads `SET -P 16` 6.6% lower after Section 4).
+- What was tried: the CPU time each thread group used per `SET`, before (13c3b5b) and after (f469794),
+  4 rounds each on both layers. The idea was that if the executor is the limit on the threads layer,
+  its extra work per command must show up as lost throughput there.
+- Result: not conclusive. Another program kept the machine at a load of 60 to 270, so throughput was
+  about a tenth of normal. The executor used more CPU per `SET` after Section 4 on both layers
+  (medians 1,248 to 1,661 ns on threads, 1,391 to 1,512 ns on the event loop), but the rounds overlap
+  and the increase is larger than the 46 ns measured on a quieter machine.
+- Decision: the README's quick-check ranges now include the 8 rounds of 8e26d0d, with the reason
+  given there. No code changed.
+- To settle it: the same measurement on a quiet machine, together with step 5.5's before-and-after
+  `bench-servers.sh` run.
+- Planted or real: real (a measurement; no bug).

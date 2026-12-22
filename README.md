@@ -173,28 +173,37 @@ no idle step and no `redis-server`):
 scripts/bench-servers.sh --quick
 ```
 
-It ends with the summary. Compare with the results log (666a6b5, c7458fc and 6b342d8, the owner's
-8-core Mac). Each range below is the lowest to the highest single round of those three runs, 9
+It ends with the summary. Compare with the results log (666a6b5, c7458fc, 6b342d8 and 8e26d0d, the
+owner's 8-core Mac). Each range below is the lowest to the highest single round of those runs, 17
 rounds per server in all, rounded outward. Throughput, thousand requests/s:
 
 | Case | threads | event-loop |
 |---|---|---|
 | `SET`, 50 clients | 87–106 | 125–144 |
 | `GET`, 50 clients | 102–116 | 140–146 |
-| `SET`, `-P 16` | 644–704 | 682–722 |
-| `GET`, `-P 16` | 833–904 | 787–832 |
+| `SET`, `-P 16` | 573–704 | 682–722 |
+| `GET`, `-P 16` | 771–904 | 787–844 |
 
 These ranges were widened in step 3.4. The earlier ones came from the 5-round run and one 2-round
 check, and were too narrow for a 2-round check: on 6b342d8 both `SET` results with 50 clients came
 in 2–5% below them (medians; 3 of the 4 runs were flagged BUSY), and one threads `GET` round 3%
 above. A result a few percent outside these ranges, on a busy machine, is not by itself a
 regression; a whole case well outside, or "Rounds left out of the medians" not saying none, is
-worth a look. With 2 rounds the summary's "threads against event-loop" table says "not measured":
+worth a look.
+
+They were widened again in step 5.1, by adding the 8 rounds of 8e26d0d. Section 4 made every command
+do a little more on the executor (a clock reading, and expiry checks), and pipelined `SET` on the
+threads layer came out 6.6% lower (573–637 against 637–686 on the code before it, both on a quiet
+machine). That extra work may account for up to half of it; the cause is not established
+([journal](docs/journal.md), 2026-12-21). It is below ADR-001's 10% for a real difference, and the
+default server, the event loop, did not slow down.
+
+With 2 rounds the summary's "threads against event-loop" table says "not measured":
 ADR-001's rule needs at least 4.
 
 On another machine the numbers differ, but the event loop should be about a third faster than
-virtual threads with 50 clients, and pipelined the two should be within about 10% of each other
-(so far the event loop has been 6–9% below virtual threads for pipelined `GET`).
+virtual threads with 50 clients. Pipelined, the two have been within about 10% of each other, except
+for `SET` on 8e26d0d, where the event loop was 16% faster.
 
 ## Benchmark one command with a million keys
 
