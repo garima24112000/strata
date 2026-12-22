@@ -637,3 +637,19 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   one in the ring. Only flush and compaction compare seqs. Keeping them in the ring would cost 8
   bytes more per element (4.0 to 12.0 besides the elements' arrays) from now on, with no reader.
 - Alternatives considered: a `long[]` beside the ring now.
+
+### 2026-12-22 · Step 5.3 · The charge for a pending write: 832 B, 384 B per key, 48 B per element
+- Decision: the pending-write credit counts these on top of a write's bytes (ADR-002, section 4). Every figure is at
+  least 29% above the most heap measured for a small write on either layer, and a test compares the two.
+- Why: the charge must stay above the heap when an object grows by a field. A test that measures is what makes
+  a stated margin hold later.
+- Alternatives considered: 512, 256 and 32 (the prototype: 850 charged against 846 measured, no margin); 640, 384 and
+  40 (10% in the test).
+
+### 2026-12-22 · Step 5.3 · The start script ends the process when the heap runs out
+- Decision: `-XX:+ExitOnOutOfMemoryError` is in the production start script's default JVM options.
+- Why: after an `OutOfMemoryError` the server's own stop needs memory and can fail, and then a process
+  stays up that answers nobody. An exit (code 3) is something a supervisor or a client can see. Nothing is lost by
+  it that the error had not already put in doubt.
+- Alternatives considered: relying on the fatal-error handler (it failed in the measurement); `-XX:+CrashOnOutOfMemoryError`
+  (writes a core dump, which can be as large as the heap).

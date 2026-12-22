@@ -5,7 +5,7 @@ what bounds every queue and buffer between them.
 
 - Status: Accepted (2026-12-18)
 - Date: 2026-12-17
-- Step: 2.1 (design only; built in steps 2.2 to 2.4, extended in Sections 3, 6, 8 and 9); 3.4 (known limit of the reply overhead, section 4); 4.1 (amended by [ADR-009](009-expiry-counters-mset.md), section 13: timed park, streamed arrays, write credit)
+- Step: 2.1 (design only; built in steps 2.2 to 2.4, extended in Sections 3, 6, 8 and 9); 3.4 (known limit of the reply overhead, section 4); 4.1 (amended by [ADR-009](009-expiry-counters-mset.md), section 13: timed park, streamed arrays, write credit); 5.3 (the fixed charge per pending write, section 4)
 
 ## Context
 
@@ -232,7 +232,7 @@ configuration; they are revisited with Day 3's measurements.
 | Unanswered request bytes per connection | 16 MiB | same | same. A command is always admitted when the connection has nothing unanswered, so one large request (up to ADR-008's 128 MiB) cannot be stuck | same |
 | Output bytes per connection (soft) | 16 MiB | each reply's payload length plus a fixed 64 bytes per reply, added when the executor fills its slot (held for commit or released) → its bytes written to the socket | the connection stops reading; the stall rule below starts | that connection; freed by the client reading |
 | Executor command inbox | 16,384 commands | admission → taken by the executor | readers wait for a slot | readers of every connection; freed by the executor |
-| Pending writes overall | 256 MiB (at least the 128 MiB request limit) | admission of a write-class command, by its request bytes → the write commits or fails. A read, or a write that turns out to change nothing, returns its credit at execution; a write returns the surplus over its staged size at execution | readers of write-class commands wait, **first come, first served**; reads and PING carry on | writers of every connection; freed by the commit stage |
+| Pending writes overall | 256 MiB (at least the 128 MiB request limit) | admission of a write-class command, by the larger of its request bytes and the most it can stage, the fixed charge included (amended below) → the write commits or fails. A read, or a write that turns out to change nothing, returns its credit at execution; a write returns the surplus over its staged size at execution | readers of write-class commands wait, **first come, first served**; reads and PING carry on | writers of every connection; freed by the commit stage |
 | Executor control inbox | not bounded by count; bounded by construction | — | — | nobody |
 | Unsynced bytes under `everysec` | B (ADR-004, Section 6) | — | — | — |
 
@@ -298,6 +298,26 @@ instead; until then the ticket keeps the smaller of the two and never returns mo
 executor wait, the codec takes as write credit the larger of the request bytes and the most the
 command can stage (for example key + 20 digits + 8 bytes of expiry for a counter), so the staged size
 never exceeds what was taken and the surplus is returned at `executed` as before.
+
+**Amended in step 5.3: a fixed charge per pending write.** "Staged bytes" above now means the write's
+bytes plus a charge for the objects that hold them until it commits or fails: 832 B per write, 384 B
+per key it changes, and 48 B per list element it pushes. Hash fields have their own figure, in ADR-010, section 2,
+with the measurements. The order of taking and returning does not change: credit is taken at admission
+for the most the command can stage, the surplus returns at `executed`, the rest at `settled`.
+
+- **Why.** Bytes alone do not bound memory: a one-byte `SET` kept 2 to 9 B of credit and held 445 to 530 B
+  of heap, so with commits stopped the default 4 GiB heap ran out with 18 to 238 of the 256 MiB in use.
+- **Before and after**, with commits stopped: of the 8 floods measured before, 6 left a server that did not
+  answer; all 12 run now, those 8 among them, leave it answering.
+- **The margin** is checked by a test, not only stated: `PendingWriteChargeTest` measures the live heap
+  per pending write on both layers and fails if it exceeds the charge. The tightest case has 29% to spare.
+- **Still not bounded by this credit:** reads held behind a pending write (306 B each); requests already
+  parsed that wait for credit (most of the 2 GiB live in the `MSET` flood); and replies a client does not
+  read, beyond the output limit's overhead below. So this bounds pending writes, not the server's memory.
+  Section 12 owns the rest, with `maxmemory`.
+- **If the heap still runs out**, the start script's `-XX:+ExitOnOutOfMemoryError` ends the process with exit code 3.
+  Before, the handler for a fatal error could itself run out of memory, leaving a process that
+  accepted connections and answered nobody (`OutOfMemoryExitTest`).
 
 **Locks.** Per-connection credits and global credits have separate locks, so one connection's
 traffic does not contend with every other connection's. No thread ever holds two credit locks at

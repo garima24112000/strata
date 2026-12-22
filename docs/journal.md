@@ -1168,8 +1168,12 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
   slot, overlay entry). For `SET` the credit can never fill: 10,000 connections with 1,024 unanswered commands
   each are the only limit, 10.24 million writes. That takes thousands of connections, or a few hundred
   that send large `MSET`s. The process stays up because the handler of a fatal error needs memory too.
-- Fix commit: none yet. ADR-010, section 2 proposes a fixed overhead in the credit; it needs a decision.
-- Regression test: none yet; part of the fix.
+- Fix commits: 0d5779a, a fixed charge per write, key and element in the credit (ADR-002, section 4; ADR-010,
+  section 2); b6266aa, `-XX:+ExitOnOutOfMemoryError` in the start script. The first figures tried left 10%
+  above the measured heap and were raised before the commit; the least is now 29%.
+- Regression tests: `PendingWriteChargeTest`, which fails with the charge set to zero, and `OutOfMemoryExitTest`,
+  which fails without the flag. The 8 floods measured before the fix, and 4 more on threads, all
+  leave the server answering now.
 - Planted or real: real.
 
 ### 2026-12-22 · Step 5.3 · ListTest.elementsAreAnyBytes depended on thread timing

@@ -245,30 +245,47 @@ runs or fields that carry seq s, and the whole overlay entry if its latest seq i
 ADR-003's rule (section 3) from whole keys to elements. **Failure** drops the overlay, as today; the
 committed value was never touched, so there is nothing to undo.
 
-**Known limit.** Credit counts bytes, not objects. On the whole server (step 5.3, results log) a pending
-one-byte push takes 43 to 50 B of credit and 581 to 846 B of heap, and a pending one-byte `SET` 2 to 9 B of
-credit and 445 to 530 B of heap. With commits stopped and thousands of connections, the default 4 GiB
-heap runs out before the 256 MiB of credit does.
+**A fixed charge in the write credit** (step 5.3; ADR-002, section 4). Credit used to count bytes, not
+objects. A pending one-byte push took 43 to 50 B of credit and held 581 to 846 B of heap, and a pending one-byte
+`SET` 2 to 9 B against 445 to 530 B, so with commits stopped and thousands of connections the
+default 4 GiB heap ran out before the 256 MiB of credit did. Now every write also takes, until it commits
+or fails:
 
-**Proposed, not decided (step 5.3): a fixed overhead in the write credit.** Every write takes, until it
-commits or fails, 512 B, plus 256 B per key it changes, plus 32 B per list element it pushes, on top of
-today's bytes. Hash fields would get their own figure, measured when hashes are built.
+| Charge | Bytes | Pays for |
+|---|---|---|
+| Per write | 832 | the record, ticket, reply slot, command, and the connection's share |
+| Per key changed | 384 | the effect, the overlay entry, and a pending list or hash |
+| Per list element pushed | 48 | its array and its place in the pending run |
 
-- **Why these figures:** each is a round number above the measured heap: `SET` 777 B against about 530,
-  `RPUSH` 850 against 846, an `MSET` pair 265 against about 250, an element 33 against 28.
-- **Measured with a prototype:** the credit fills and the server keeps answering in every case tried, on
-  both layers.
-- **What it changes for clients:** one connection still gets 1,024 unanswered commands. Over the whole
-  server, about 345,000 small `SET`s or 316,000 small pushes can wait for a commit at once, which is
-  337 and 308 connections with full pipelines; further writers wait, first come, first served. Computed for the
-  largest commands: an `MSET` of 524,287 small pairs takes 139 MB of credit, so one runs at a time
-  (24 by request bytes today), and a push of 1,048,574 one-byte elements takes 34.6 MB, so 7 (36 today).
-- **What it does not cover:** reads held behind a pending write (306 B each, no write credit), requests
-  already parsed that wait for credit, and replies a client does not read (ADR-002, section 4). Those need
-  Section 12's accounting, so this is a bound on pending writes, not on the server's memory.
-- **Alternatives:** a smaller credit does not help, because a small `SET` keeps almost none of it, and it cannot go
+- **Measured against the charge.** `PendingWriteChargeTest`: live heap per pending write, after a collection,
+  with 32 connections of 1,024 unanswered commands each (20 large commands for the last two rows):
+
+  | Write | Heap, threads / event loop | Charged | Least headroom |
+  |---|---|---|---|
+  | `SET`, distinct 8-byte keys | 704 / 619 B | 1,225 B | 74% |
+  | `RPUSH`, distinct keys | 1,016 / 923 B | 1,314 B | 29% |
+  | `LPUSH`, distinct keys | 1,005 / 927 B | 1,314 B | 31% |
+  | `MSET` of 5,000 pairs | 1,179,552 / 1,150,396 B | 1,965,832 B | 67% |
+  | `LPUSH` of 50,000 elements | 1,634,381 / 1,620,694 B | 2,451,265 B | 50% |
+
+  The test fails if any case holds more than it is charged. A first choice of 640, 384 and 40 left only 10% on
+  distinct-key pushes and was raised.
+- **Before and after** (`scripts/bench-pending-heap.sh`, commits stopped, default limits). Before: 8 floods
+  measured, 6 on the event loop and 2 on threads; 6 of the 8 left a server that did not answer. After: 12
+  floods, 6 on each layer; in all 12 the credit fills and the server answers,
+  with 231 to 342 MiB live on the event loop and 877 to 995 MiB on threads for small writes, and up to 2,133 MiB for
+  `MSET`, most of it requests waiting for credit.
+- **What it changes for clients.** One connection still gets 1,024 unanswered commands. Over the whole server
+  219,130 small `SET`s or 204,288 small pushes can wait for a commit at once: 213 and 199 connections with full
+  pipelines. Further writers wait, first come, first served. Computed for the largest commands: an `MSET` of
+  524,287 small pairs takes about 206 MB, so one runs at a time (24 by request bytes before); a push of
+  1,048,574 one-byte elements takes about 51 MB, so 5 (36 before); a `DEL` naming about a million keys would take
+  more than the whole credit, so it takes all of it and runs alone.
+- **What it does not cover:** reads held behind a pending write (306 B each, no write credit), requests already
+  parsed that wait for credit, and replies a client does not read. Section 12's memory accounting owns those.
+- **Alternatives:** a smaller credit does not help, because a small `SET` kept almost none of it, and it cannot go
   below the 128 MiB request limit. A cap on the number of pending writes misses large `MSET`s. Leaving it to
-  Section 12 keeps the failure above until then.
+  Section 12 would have kept the failure until then.
 
 ## 3. Commit gating
 
@@ -430,7 +447,8 @@ prototype's wide `HGETALL` range is two runs, the slower one on a busier machine
   cursor both layers already use (ADR-009, section 7a). `Result` gains a null array for `*-1`.
 - **A held reply pins what it shows**: 4 B per element of references, plus any element popped or
   overwritten meanwhile. It counts as output by its encoded length, as `MGET` does.
-- **Write credit.** The codec takes the larger of the request bytes and the most the write can stage:
+- **Write credit.** The codec takes the larger of the request bytes and the most the write can stage, which
+  is section 2's fixed charge plus these bytes:
   key + 41 + elements for a push; key + 33 for a pop; key + 25 + fields and values for `HSET` and
   `HDEL`. An inline `RPUSH l a` is 10 bytes and stages 43 (planted T18).
   `EXPIRE`, `PEXPIRE` and `PERSIST` take key + 33, where ADR-009 had key + 8: on a list or a hash they
