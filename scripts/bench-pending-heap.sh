@@ -5,7 +5,7 @@
 #                                 [--kinds "set-one-key set-keys rpush-one-key rpush-keys mset-pairs rpush-elements"]
 #
 # For each layer and kind of write: starts the production server with its default limits and heap
-# (or --java-opts) and a commit stage that never commits, then three client processes that open
+# (or --java-opts), the start script's -XX:+ExitOnOutOfMemoryError, and a commit stage that never commits, then three client processes that open
 # connections and pipeline small writes until the pending-write credit is full, or every connection
 # the server allows has its 1,024 unanswered commands. Keys are 1 byte (one-key) or 8 bytes, all
 # different (keys, mset-pairs); values and elements are 1 byte; mset-pairs sends 50,000 pairs per
@@ -54,7 +54,7 @@ for layer in $layers; do
     dir="$out/$layer-$kind"
     mkdir -p "$dir"
     # shellcheck disable=SC2086
-    java $java_opts -Xlog:gc:file="$dir/gc.log" -cp "$cp" "$bench" server "$port" "$layer" >"$dir/server.out" 2>"$dir/server.err" &
+    java -XX:+ExitOnOutOfMemoryError $java_opts -Xlog:gc:file="$dir/gc.log" -cp "$cp" "$bench" server "$port" "$layer" >"$dir/server.out" 2>"$dir/server.err" &
     server_pid=$!; pids=("$server_pid")
     for _ in $(seq 1 200); do grep -q '^START' "$dir/server.out" && break; sleep 0.1; done
     connections=3300; commands=1024
