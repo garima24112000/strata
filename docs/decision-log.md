@@ -658,3 +658,18 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Decision: each field an `HSET` sets or an `HDEL` removes adds 192 B to the pending-write credit.
 - Why: a pending field held about 148 B in an `HSET` of 5,000; 192 leaves at least 33% on every `HSET` case.
 - Alternatives considered: 288, the first guess before measuring (100% headroom on large `HSET`s, so half as many admitted).
+
+### 2026-12-22 · Step 5.4 · No limit on how much one command may read or pop
+- Decision: `LRANGE`, `HGETALL` and pops with a count have no size limit of their own
+  ([ADR-010](adr/010-lists-hashes.md), question 4, accepted).
+- Why: measured on the real server in step 5.3, no large read or pop delays a `PING` on another connection longer
+  than Redis does (medians of 3 rounds; the table in ADR-010, section 6, and the results log, a176d2b).
+- Alternatives considered: a limit per command, which would refuse requests that Redis serves.
+
+### 2026-12-22 · Step 5.4 · Benchmarks: raw output is kept, and a script's limits are not overridden
+- Decision: raw benchmark output stays in the main clone's `build/`, also when the run used a temporary worktree.
+  A script's load or swap limit is never overridden without the maintainer's agreement: if it blocks a run, what is
+  using the machine is reported and the run waits. The rule is in the [engineering rules](engineering-rules.md).
+- Why: the throughput comparison of step 5.3 ran with the swap limit overridden, and its raw files were deleted with
+  its worktrees, so only the medians are left to check. **It is repeated on a quiet machine in step 5.5.**
+- Alternatives considered: accepting the comparison as it is (its noise hides a difference of a few percent).

@@ -448,7 +448,7 @@ next to the executor work of a prototype:
 The two columns do not measure the same thing: Redis's includes encoding and the socket. The
 prototype's wide `HGETALL` range is two runs, the slower one on a busier machine.
 
-- **No per-command limit now** (recommended, question 4). The executor only collects references; the
+- **No per-command limit** (question 4, accepted by the owner on 2026-12-22 on the measurements below). The executor only collects references; the
   connection layer encodes. Step 5.3 measures the real server and records it. If `HGETALL` of
   1,000,000 fields delays a `PING` for longer than Redis does, the limit is reconsidered then.
 - **Measured in step 5.3** (`scripts/bench-multikey.sh --collections`, results log): worst `PING` on another
@@ -722,7 +722,7 @@ completion list requires and which no other section can replace.
 | 3 | Dependencies are per key; `WRONGTYPE` depends on the pending value it found; pops are gated writes. |
 | 4 | TTLs belong to the key; E-5 covers a header with all its elements. |
 | 5 | Redis's semantics as observed; `HGETALL` order undefined. |
-| 6 | No per-command limit now; replies streamed. |
+| 6 | No per-command limit; replies streamed. |
 | 7 | `INFO` shows committed state and only what exists; `DBSIZE` is gated. |
 | 8 | Jedis and redis-py suites in `scripts/ci.sh`; the upstream redis-py selection before a section closes. |
 | 9 | The matrix is a table checked by a test; `CommittedStore` and `StartState` are the new seams. |
@@ -776,7 +776,7 @@ All ten recommendations were accepted as written.
 | 1 | How should lists and hashes be stored? | Option C: one small record per change, with a small header per key. Rewriting a big list on every push costs 104 MB each time. |
 | 2 | Should reading one hash field wait for a pending write to another field of the same hash? | Yes. It is simpler and never wrong, and the wait is about one commit. |
 | 3 | Should `HGETALL` promise an order? | No. Storage will sort fields by name later, so a promise now would have to be broken. |
-| 4 | Limit how much one command may read or pop? | Not now. Measure the real server in step 5.3 and decide again if it is worse than Redis. |
+| 4 | Limit how much one command may read or pop? | No limit (settled 2026-12-22). Step 5.3 measured the real server: no large read or pop delays a `PING` longer than Redis does (the table in section 6). |
 | 5 | Should `INFO` show a `redis_version`? | No. It would claim to be Redis. Some tools may complain; add it only if a tool you need does. |
 | 6 | May CI need Python, and PyPI on its first run? | Yes. It is the only way to test redis-py on every commit. After the first run it works offline. |
 | 7 | Run redis-py's own tests too? | Yes, but only before a section closes, because they are downloaded from GitHub. |

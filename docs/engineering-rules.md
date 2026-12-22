@@ -78,6 +78,13 @@ real bugs.
 - `scripts/ci.sh --publish` also posts the commit status "local-ci", which the main branch
   requires. Every step ends with it, after the step's last commit is pushed.
 
+## Benchmarks
+
+- Raw output is kept in the main clone's `build/` (ignored by git), also when the run used a temporary worktree:
+  it is copied there before the worktree is removed.
+- A script's load or swap limit is not overridden without the maintainer's agreement. If a limit blocks a run, what is
+  using the machine is reported, and the run waits.
+
 ## Git
 
 - Work is split into sections; each section has one branch, `section-NN-<short-name>` (for example
