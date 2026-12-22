@@ -30,6 +30,14 @@ tasks.test {
     // OutOfMemoryExitTest starts the server with its production start script.
     inputs.files(tasks.installDist).withPropertyName("installedServer")
     systemProperty("strata.production.install", layout.buildDirectory.dir("install/server").get().asFile.absolutePath)
+    // CompatibilityMatrixTest reads the command table and looks for the tests and cases it names.
+    systemProperty("strata.root", rootDir.absolutePath)
+    inputs.files(
+        rootProject.file("docs/compatibility.md"),
+        rootProject.file("scripts/compat/known-differences.tsv"),
+        rootProject.fileTree("compat/redis-py/suite") { include("*.py") },
+        rootProject.fileTree("engine/src/test/java") { include("**/*.java") },
+    ).withPropertyName("compatibilityMatrix").withPathSensitivity(PathSensitivity.RELATIVE)
     // The server suite against the virtual-thread layer, named here and not taken from ServerConfig's
     // default, so changing that default cannot change what this task covers (TestServer.taskLayer).
     systemProperty("strata.test.server", "threads")
