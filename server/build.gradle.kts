@@ -17,12 +17,19 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.reporting)
 }
 
-// The production server: ./gradlew :server:run --args='--port 6380'
+// The production server: ./gradlew :server:run --args='--port 6380', or the start script that
+// installDist writes (build/install/server/bin/server). A server whose heap has run out must exit, not
+// stay up without answering (ADR-002, section 4; OutOfMemoryExitTest): its own handler of a fatal error
+// needs heap too, so the JVM ends the process at the first OutOfMemoryError, with exit code 3.
 application {
     mainClass = "io.github.garima24112000.strata.server.Main"
+    applicationDefaultJvmArgs = listOf("-XX:+ExitOnOutOfMemoryError")
 }
 
 tasks.test {
+    // OutOfMemoryExitTest starts the server with its production start script.
+    inputs.files(tasks.installDist).withPropertyName("installedServer")
+    systemProperty("strata.production.install", layout.buildDirectory.dir("install/server").get().asFile.absolutePath)
     // The server suite against the virtual-thread layer, named here and not taken from ServerConfig's
     // default, so changing that default cannot change what this task covers (TestServer.taskLayer).
     systemProperty("strata.test.server", "threads")
