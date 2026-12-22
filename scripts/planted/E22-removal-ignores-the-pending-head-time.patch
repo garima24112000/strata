@@ -1,0 +1,13 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 122e628..64aabea 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -525,7 +525,7 @@ public final class CommandExecutor implements AutoCloseable {
+             return false;
+         }
+         CommitRecord head = pendingLog.peekFirst();
+-        return head == null || head.time() > e.at;
++        return true; // the pending log's head time is not compared
+     }
+ 
+     /** Reads the clock and moves the floor (ADR-009, section 1); logs jumps of more than 1 s. */

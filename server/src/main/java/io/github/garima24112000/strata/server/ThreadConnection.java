@@ -167,7 +167,7 @@ final class ThreadConnection extends Connection {
         }
         ticket.tookCommand(bytes);
         if (command.writeClass()) {
-            long credit = Math.min(bytes, server.config.pendingWriteBytes());
+            long credit = Math.min(CommandCodec.writeCredit(command, bytes), server.config.pendingWriteBytes());
             if (!server.credits.acquirePendingWrite(credit, credits)) {
                 ticket.abandoned();
                 return false;
@@ -240,7 +240,10 @@ final class ThreadConnection extends Connection {
         }
         try {
             Result result = reply.result();
-            if (ReplyCodec.isLargeBulk(result, LARGE_BULK)) {
+            if (result instanceof Result.Array) {
+                stream(result, buffer, buffered);
+                buffered.add(ticket); // its last bytes are in the buffer: returned when they are written
+            } else if (ReplyCodec.isLargeBulk(result, LARGE_BULK)) {
                 flush(buffer, buffered);
                 Result.Bulk bulk = (Result.Bulk) result;
                 writeAll(ByteBuffer.wrap(ReplyCodec.bulkHeader(bulk.value().length)));
@@ -263,6 +266,39 @@ final class ThreadConnection extends Connection {
             discard(buffer, buffered);
             close("write error: " + e.getMessage());
         }
+    }
+
+    /**
+     * An array reply, element by element (ADR-009, section 7a): small elements through the buffer,
+     * which is written whenever it fills; a value longer than {@link #LARGE_BULK} straight from its
+     * own array. No buffer is sized by the reply.
+     */
+    private void stream(Result result, ByteBuffer buffer, List<ConnectionTicket> buffered) throws IOException {
+        ReplyCodec.Cursor cursor = new ReplyCodec.Cursor(result);
+        while (!cursor.copyInto(buffer, LARGE_BULK)) {
+            byte[] body = cursor.largeBodyNext(LARGE_BULK);
+            flushOrThrow(buffer, buffered);
+            if (body != null) {
+                writeAll(ByteBuffer.wrap(body).asReadOnlyBuffer());
+            }
+        }
+    }
+
+    /** As {@link #flush}, but a write error or a closed connection is thrown to the caller. */
+    private void flushOrThrow(ByteBuffer buffer, List<ConnectionTicket> buffered) throws IOException {
+        if (isClosed()) {
+            throw new ClosedChannelException();
+        }
+        if (buffer.position() == 0) {
+            return;
+        }
+        buffer.flip();
+        writeAll(buffer);
+        buffer.clear();
+        for (ConnectionTicket t : buffered) {
+            t.outputDone();
+        }
+        buffered.clear();
     }
 
     /** Writes what is buffered, then returns those replies' output credit. */

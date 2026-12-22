@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.PriorityQueue;
 import java.util.Set;
+import java.util.SplittableRandom;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
@@ -44,6 +45,13 @@ import java.util.function.Function;
  * The executor reads the control inbox after taking each item from the command inbox and before
  * running it, so a task submitted with {@code call} sees every report posted before it.
  *
+ * <p>Time (ADR-009, section 1): the executor reads its clock once per command, before executing it,
+ * and keeps a floor so its time never decreases. Expired entries are absent to every command; they
+ * are removed lazily by the commands that find them and actively by slices of random samples of the
+ * volatile set, under ADR-009's removal rule (sections 3a and 4). When keys with an expiry exist, the
+ * idle executor parks with a time limit so that it can run slices; the park still ends only when the
+ * wake-up flag is set or the deadline passes.
+ *
  * <p>The executor never waits for anything but its inboxes. A broken commit-stage contract, or any
  * unexpected exception, stops it for good and is passed to the fatal handler: the server must stop
  * rather than release a wrong reply.
@@ -58,9 +66,16 @@ public final class CommandExecutor implements AutoCloseable {
     static final String UNCERTAIN_WRITE = "UNCERTAIN persistence failed at seq %d; the outcome of this write is unknown";
     static final String UNCERTAIN_DEPENDENT = "UNCERTAIN persistence failed at seq %d; this reply depended on a write at or after it";
     static final String READ_ONLY = "READONLY persistence failed at seq %d; no writes are accepted until restart";
+    static final String INVALID_EXPIRE = "ERR invalid expire time in '%s' command";
+    static final String NOT_AN_INTEGER = "ERR value is not an integer or out of range";
+    static final String OVERFLOW = "ERR increment or decrement would overflow";
+    /** A clock reading this far below the floor is logged as a backwards jump (ADR-009, section 1). */
+    static final long JUMP_MILLIS = 1000;
 
     private final CommitStage stage;
     private final Consumer<Throwable> onFatal;
+    private final ExecutorSettings settings;
+    private final Clock clock;
     private final Thread thread = Thread.ofPlatform().name("strata-executor").daemon(true).unstarted(this::run);
     private final AtomicLong sessionIds = new AtomicLong();
     private final CompletableFuture<Throwable> fatal = new CompletableFuture<>();
@@ -87,7 +102,7 @@ public final class CommandExecutor implements AutoCloseable {
     private final AtomicReference<String> reportedViolation = new AtomicReference<>();
 
     // Store state: executor thread only.
-    private final Map<Key, byte[]> committed = new HashMap<>();
+    private final CommittedState committed = new CommittedState();
     private final ArrayDeque<CommitRecord> pendingLog = new ArrayDeque<>();
     /** The ticket of each write in the pending log, in the same order. */
     private final ArrayDeque<Ticket> pendingTickets = new ArrayDeque<>();
@@ -98,6 +113,41 @@ public final class CommandExecutor implements AutoCloseable {
     private long failurePoint = NONE;
     /** Slots in every session's gate, held or not yet released. */
     private long heldSlots;
+
+    // Time and expiry (ADR-009): executor thread only.
+    /** The executor's time: the floor of every clock reading so far (clocks are never negative). */
+    private long now;
+    /** The last raw reading and when it was taken (System.nanoTime), to log forward jumps. */
+    private long lastRaw = Long.MIN_VALUE;
+    private long lastRawNanos;
+    /** Whether the clock is behind the floor by more than JUMP_MILLIS (logged once per jump). */
+    private boolean clockBehind;
+    private final SplittableRandom random;
+    /** Commands executed since the last slice, while the volatile set is not empty. */
+    private int commandsSinceSlice;
+    private int lastSliceExamined;
+    private int lastSliceRemoved;
+    /** Whether the last slice removed a key; true before the first, so it comes after sliceInterval commands. */
+    private boolean lastSliceRemovedAny = true;
+    /**
+     * The last slice removed nothing and found at least one expired entry it may not remove: no
+     * slice runs until the commit point moves or a failure is applied (ADR-009, section 4).
+     */
+    private boolean slicesBlocked;
+    /**
+     * When the idle executor runs its next slice (System.nanoTime): the idle tick after the last
+     * slice. Kept across wake-ups, so frequent wake-ups (calls, a trickle of commands) cannot keep
+     * postponing it.
+     */
+    private long nextIdleSliceNanos;
+    private long slices;
+    private long examined;
+    private long removedBySlices;
+    private long blockedSamples;
+    private long lazilyRemoved;
+    /** Slices run since the inbox was last checked, and the most ever (ADR-009, section 4: at most 1). */
+    private int slicesSinceInboxCheck;
+    private int mostSlicesBetweenInboxChecks;
     private final StoreView view = new View();
 
     private final CommitListener listener = new CommitListener() {
@@ -123,8 +173,17 @@ public final class CommandExecutor implements AutoCloseable {
      *     a broken commit-stage contract
      */
     public CommandExecutor(CommitStage stage, Consumer<Throwable> onFatal) {
+        this(stage, onFatal, ExecutorSettings.defaults());
+    }
+
+    /** As {@link #CommandExecutor(CommitStage, Consumer)}, with a clock and expiry settings (ADR-009). */
+    public CommandExecutor(CommitStage stage, Consumer<Throwable> onFatal, ExecutorSettings settings) {
         this.stage = Objects.requireNonNull(stage, "stage");
         this.onFatal = Objects.requireNonNull(onFatal, "onFatal");
+        this.settings = Objects.requireNonNull(settings, "settings");
+        this.clock = settings.clock();
+        this.random = new SplittableRandom(settings.seed());
+        this.nextIdleSliceNanos = System.nanoTime() + settings.idleTick().toNanos();
     }
 
     /** Starts the commit stage and the executor thread. */
@@ -173,6 +232,23 @@ public final class CommandExecutor implements AutoCloseable {
         Call<T> call = new Call<>(Objects.requireNonNull(task, "task"), new CompletableFuture<>());
         enqueue(call);
         return call.result;
+    }
+
+    /**
+     * Runs {@code n} active-expiry slices now, on the executor thread after everything submitted
+     * before, after one clock reading (as an idle slice does), and returns each slice's counts.
+     * For tests and the manual server's {@code expire} command (ADR-009, section 4). A slice runs
+     * even when slices are blocked, so that the blocked case can be observed.
+     */
+    public CompletableFuture<List<StoreView.Slice>> expireSlices(int n) {
+        return call(v -> {
+            readClock();
+            List<StoreView.Slice> done = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                done.add(slice(false));
+            }
+            return done;
+        });
     }
 
     /**
@@ -330,6 +406,7 @@ public final class CommandExecutor implements AutoCloseable {
             while (true) {
                 wakeRequested.set(false); // cleared before looking: a later wake-up sets it again
                 item = commandInbox.poll();
+                slicesSinceInboxCheck = 0;
                 // Read before the control inbox: once the stage is closed, all its reports are there.
                 boolean stageDone = stageClosed;
                 processControl();
@@ -339,14 +416,14 @@ public final class CommandExecutor implements AutoCloseable {
                         checkStoppedCleanly();
                         return;
                     }
-                    while (!wakeRequested.get()) {
-                        LockSupport.park(this);
-                    }
+                    idle();
                 } else if (item == DRAIN) {
                     drained.complete(null); // keep running: the stage's last reports are still to come
                 } else if (item instanceof Submission s) {
                     ticketTaken(s.ticket());
+                    readClock(); // one reading per command (ADR-009, section 1)
                     execute(s.session(), s.command(), s.ticket());
+                    afterCommand();
                 } else {
                     ((Call<?>) item).runOn(view);
                 }
@@ -356,6 +433,132 @@ public final class CommandExecutor implements AutoCloseable {
         } catch (Throwable t) {
             // The item in hand (taken from the inbox, not finished) is settled with the rest.
             die(t, item);
+        }
+    }
+
+    /**
+     * Nothing to do. Without keys that can expire (or while slices are blocked), park until woken,
+     * as always. Otherwise either run one slice now (the last one removed more than 25%: back to
+     * back, the inboxes are checked between slices by the caller's loop) or park until woken or the
+     * idle tick passes, then read the clock and run one slice. Every park ends only when the wake-up flag is set or the
+     * deadline passes: the permit alone is never trusted (journal, step 2.4; ADR-009, section 4).
+     */
+    private void idle() {
+        if (committed.volatileCount() == 0 || slicesBlocked) {
+            while (!wakeRequested.get()) {
+                LockSupport.park(this);
+            }
+            return;
+        }
+        if (lastSliceRemoved * 4 > lastSliceExamined) {
+            // Back to back, at the time of the last reading: an older time only makes removal more
+            // cautious, and the next tick's slice reads the clock again.
+            slice(true);
+            return;
+        }
+        long deadline = nextIdleSliceNanos;
+        while (!wakeRequested.get()) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                readClock();
+                slice(true);
+                return;
+            }
+            LockSupport.parkNanos(this, remaining);
+        }
+    }
+
+    /** Under load: a slice every sliceInterval commands while the last one removed a key, else every probeInterval. */
+    private void afterCommand() {
+        if (committed.volatileCount() == 0 || slicesBlocked) {
+            return;
+        }
+        commandsSinceSlice++;
+        if (commandsSinceSlice >= settings.sliceInterval()
+                && (lastSliceRemovedAny || commandsSinceSlice >= settings.probeInterval())) {
+            slice(true);
+        }
+    }
+
+    /**
+     * One slice (ADR-009, section 4): sliceSize random samples of the volatile set; each expired
+     * sample is removed if the removal rule allows it, else counted as blocked.
+     */
+    private StoreView.Slice slice(boolean scheduled) {
+        commandsSinceSlice = 0;
+        nextIdleSliceNanos = System.nanoTime() + settings.idleTick().toNanos();
+        if (scheduled) {
+            slicesSinceInboxCheck++;
+            mostSlicesBetweenInboxChecks = Math.max(mostSlicesBetweenInboxChecks, slicesSinceInboxCheck);
+        }
+        int seen = 0;
+        int removed = 0;
+        int blocked = 0;
+        for (int i = 0; i < settings.sliceSize() && committed.volatileCount() > 0; i++) {
+            ExpiringValue e = committed.sample(random);
+            seen++;
+            if (now > e.at) {
+                if (removable(e)) {
+                    committed.removeExpired(e);
+                    removed++;
+                } else {
+                    blocked++;
+                }
+            }
+        }
+        lastSliceExamined = seen;
+        lastSliceRemoved = removed;
+        lastSliceRemovedAny = removed > 0;
+        slicesBlocked = removed == 0 && blocked > 0;
+        slices++;
+        examined += seen;
+        removedBySlices += removed;
+        blockedSamples += blocked;
+        return new StoreView.Slice(seen, removed, blocked);
+    }
+
+    /**
+     * ADR-009's removal rule on the leader (section 3a, E-2, E-5): an expired committed entry may be
+     * removed only if its key has no overlay entry and every pending record was executed after its
+     * expiry. Records not yet executed will have times of at least now, which is past the expiry.
+     */
+    private boolean removable(ExpiringValue e) {
+        if (overlay.containsKey(e.key)) {
+            return false;
+        }
+        CommitRecord head = pendingLog.peekFirst();
+        return head == null || head.time() > e.at;
+    }
+
+    /** Reads the clock and moves the floor (ADR-009, section 1); logs jumps of more than 1 s. */
+    private long readClock() {
+        long raw = clock.millis();
+        long nanos = System.nanoTime();
+        if (lastRaw != Long.MIN_VALUE) {
+            long wallAdvance = raw - lastRaw;
+            long monotonicAdvance = (nanos - lastRawNanos) / 1_000_000;
+            if (wallAdvance - monotonicAdvance > JUMP_MILLIS) {
+                log("the clock jumped forwards by about " + (wallAdvance - monotonicAdvance)
+                        + " ms: keys expiring within the jump expire at once");
+            }
+        }
+        lastRaw = raw;
+        lastRawNanos = nanos;
+        if (raw >= now) {
+            now = raw;
+            clockBehind = false;
+        } else if (now - raw > JUMP_MILLIS && !clockBehind) {
+            clockBehind = true;
+            log("the clock reads " + (now - raw) + " ms before the executor's time: time stands still until it catches up");
+        }
+        return now;
+    }
+
+    private void log(String message) {
+        try {
+            settings.log().accept(message);
+        } catch (RuntimeException ignored) {
+            // a log line is never worth stopping the executor for
         }
     }
 
@@ -525,6 +728,8 @@ public final class CommandExecutor implements AutoCloseable {
                 Lookup l = lookup(g.key());
                 yield read(l.value() == null ? Result.NIL : new Result.Bulk(l.value()), l.dependency());
             }
+            case Command.Ttl t -> ttl(t);
+            case Command.Mget m -> mget(m.keys());
             case Command.Exists x -> {
                 long count = 0;
                 long dependency = NONE;
@@ -535,9 +740,12 @@ public final class CommandExecutor implements AutoCloseable {
                 }
                 yield read(new Result.Int(count), dependency);
             }
-            case Command.Set s -> failurePoint != NONE ? rejected()
-                    : write(List.of(new Effect(s.key(), s.value())), Result.OK);
+            case Command.Set s -> failurePoint != NONE ? rejected() : set(s);
             case Command.Del d -> failurePoint != NONE ? rejected() : delete(d.keys());
+            case Command.Expire x -> failurePoint != NONE ? rejected() : expire(x);
+            case Command.Persist p -> failurePoint != NONE ? rejected() : persist(p);
+            case Command.Incr c -> failurePoint != NONE ? rejected() : incr(c);
+            case Command.Mset m -> failurePoint != NONE ? rejected() : mset(m);
         };
         if (slot.seq() != NONE) {
             pendingTickets.addLast(ticket); // write() added the record; the two deques stay in step
@@ -546,6 +754,147 @@ public final class CommandExecutor implements AutoCloseable {
         session.gate.addLast(slot.with(ticket));
         heldSlots++;
         releaseHead(session);
+    }
+
+    /** ADR-009, section 5: the expiry is checked before the condition, as in Redis. */
+    private Session.Slot set(Command.Set s) {
+        long at = Expiry.NONE;
+        if (s.ttl() != 0) {
+            if (!expiryInRange(s.ttl(), s.unit())) {
+                return other(new Result.Err(String.format(INVALID_EXPIRE, "set")), false);
+            }
+            at = expiryAt(s.ttl(), s.unit());
+        }
+        if (s.condition() != Command.Condition.ALWAYS) {
+            Lookup l = lookup(s.key());
+            boolean present = l.value() != null;
+            if (present == (s.condition() == Command.Condition.NX)) {
+                return read(Result.NIL, l.dependency()); // changes nothing: a read of what it consulted
+            }
+        }
+        return write(List.of(new Effect.Put(s.key(), s.value(), at)), Result.OK);
+    }
+
+    /** ADR-009, section 5: range errors first (they do not depend on the key), then the key. */
+    private Session.Slot expire(Command.Expire x) {
+        if (!expiryInRange(x.amount(), x.unit())) {
+            return other(new Result.Err(String.format(INVALID_EXPIRE,
+                    x.unit() == Command.TimeUnit.SECONDS ? "expire" : "pexpire")), false);
+        }
+        long at = expiryAt(x.amount(), x.unit());
+        Lookup l = lookup(x.key());
+        if (l.value() == null) {
+            return read(new Result.Int(0), l.dependency());
+        }
+        Effect effect = at <= now ? new Effect.Delete(x.key()) : new Effect.Expire(x.key(), at);
+        return write(List.of(effect), new Result.Int(1));
+    }
+
+    private Session.Slot persist(Command.Persist p) {
+        Lookup l = lookup(p.key());
+        if (l.value() == null || l.at() == Expiry.NONE) {
+            return read(new Result.Int(0), l.dependency());
+        }
+        return write(List.of(new Effect.Expire(p.key(), Expiry.NONE)), new Result.Int(1));
+    }
+
+    /**
+     * ADR-009, section 6. A value that is not a strict integer, or a result that overflows, is an
+     * error that changes nothing: no seq, and a read of the entry it consulted (section 2c), because
+     * the error is a fact about that value. The new value keeps the old one's expiry.
+     */
+    private Session.Slot incr(Command.Incr c) {
+        Lookup l = lookup(c.key());
+        long current = 0;
+        if (l.value() != null) {
+            if (!StrictInteger.isValid(l.value())) {
+                return read(new Result.Err(NOT_AN_INTEGER), l.dependency());
+            }
+            current = StrictInteger.parse(l.value());
+        }
+        long result;
+        try {
+            result = Math.addExact(current, c.by());
+        } catch (ArithmeticException overflow) {
+            return read(new Result.Err(OVERFLOW), l.dependency());
+        }
+        byte[] digits = Long.toString(result).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        long at = l.value() == null ? Expiry.NONE : l.at();
+        return write(List.of(new Effect.Put(c.key(), digits, at)), new Result.Int(result));
+    }
+
+    /**
+     * ADR-009, section 7: every key at the same time; the elements are the stored arrays (no copy);
+     * the dependency is the highest seq among the overlay entries consulted.
+     */
+    private Session.Slot mget(List<Key> keys) {
+        byte[][] values = new byte[keys.size()][];
+        long dependency = NONE;
+        for (int i = 0; i < values.length; i++) {
+            Lookup l = lookup(keys.get(i));
+            values[i] = l.value();
+            dependency = Math.max(dependency, l.dependency());
+        }
+        return read(new Result.Array(values), dependency);
+    }
+
+    /**
+     * ADR-009, section 7: one write for every pair, so one seq, one record and one reply; one
+     * {@code Put} per distinct key with its last value, in the order of last occurrence, with no
+     * expiry (an existing TTL is cleared, as by {@code SET}). It always gets a seq, like {@code SET}.
+     */
+    private Session.Slot mset(Command.Mset m) {
+        LinkedHashMap<Key, byte[]> last = new LinkedHashMap<>();
+        for (Command.Mset.Pair p : m.pairs()) {
+            last.remove(p.key()); // a later occurrence moves the key to its place
+            last.put(p.key(), p.value());
+        }
+        List<Effect> effects = new ArrayList<>(last.size());
+        for (Map.Entry<Key, byte[]> e : last.entrySet()) {
+            effects.add(new Effect.Put(e.getKey(), e.getValue(), Expiry.NONE));
+        }
+        return write(effects, Result.OK);
+    }
+
+    /** ADR-009, section 5: PTTL is at - now; TTL rounds half up to seconds. */
+    private Session.Slot ttl(Command.Ttl t) {
+        Lookup l = lookup(t.key());
+        long reply;
+        if (l.value() == null) {
+            reply = -2;
+        } else if (l.at() == Expiry.NONE) {
+            reply = -1;
+        } else {
+            long ms = l.at() - now;
+            reply = t.unit() == Command.TimeUnit.MILLISECONDS ? ms : (ms + 500) / 1000;
+        }
+        return read(new Result.Int(reply), l.dependency());
+    }
+
+    /**
+     * Whether a relative time sent with a command is in range at the executor's time (Redis: seconds
+     * beyond ±2^63 / 1000 do not convert to milliseconds, and the sum with now may not pass 2^63 - 1).
+     * The executor's time is never negative, so the sum cannot pass -2^63.
+     */
+    private boolean expiryInRange(long amount, Command.TimeUnit unit) {
+        long ms = amount;
+        if (unit == Command.TimeUnit.SECONDS) {
+            if (amount > Long.MAX_VALUE / 1000 || amount < Long.MIN_VALUE / 1000) {
+                return false;
+            }
+            ms = amount * 1000;
+        }
+        return ms <= Long.MAX_VALUE - now;
+    }
+
+    /**
+     * The absolute expiry of a relative time that {@link #expiryInRange} accepted. It may be at or
+     * before now (then {@code EXPIRE} deletes the key); it is never {@link Expiry#NONE}, because the
+     * executor's time is never negative and a sum equal to -2^63 would need now = 0 and the most
+     * negative amount, which is at or before now and so deletes.
+     */
+    private long expiryAt(long amount, Command.TimeUnit unit) {
+        return now + (unit == Command.TimeUnit.SECONDS ? amount * 1000 : amount);
     }
 
     private Session.Slot delete(List<Key> keys) {
@@ -559,7 +908,7 @@ public final class CommandExecutor implements AutoCloseable {
             Lookup l = lookup(key);
             dependency = Math.max(dependency, l.dependency());
             if (l.value() != null) {
-                effects.add(new Effect(key, null));
+                effects.add(new Effect.Delete(key));
             }
         }
         if (effects.isEmpty()) {
@@ -570,39 +919,75 @@ public final class CommandExecutor implements AutoCloseable {
     }
 
     private Session.Slot write(List<Effect> effects, Result result) {
-        long seq = ++lastAssigned;
         long bytes = 0;
+        List<StoreView.PendingEntry> entries = new ArrayList<>(effects.size());
+        long seq = lastAssigned + 1;
         for (Effect e : effects) {
-            bytes += e.key().length() + (e.value() == null ? 0 : e.value().length);
+            bytes += e.stagedBytes();
+            entries.add(resulting(seq, e)); // from the state before this write
         }
-        CommitRecord record = new CommitRecord(seq, effects, bytes);
+        lastAssigned = seq;
+        CommitRecord record = new CommitRecord(seq, now, effects, bytes);
         pendingLog.addLast(record);
-        for (Effect e : effects) {
-            overlay.put(e.key(), new StoreView.PendingEntry(seq, e.value()));
+        for (int i = 0; i < effects.size(); i++) {
+            overlay.put(effects.get(i).key(), entries.get(i));
         }
         stage.submit(record);
-        return new Session.Slot(result, seq, seq, seq, false);
+        return new Session.Slot(result, seq, seq, seq, now, false);
+    }
+
+    /** The overlay entry an effect leaves: an Expire keeps the value the key has before it. */
+    private StoreView.PendingEntry resulting(long seq, Effect e) {
+        return switch (e) {
+            case Effect.Put p -> new StoreView.PendingEntry(seq, p.value(), p.at());
+            case Effect.Delete d -> new StoreView.PendingEntry(seq, null, Expiry.NONE);
+            case Effect.Expire x -> new StoreView.PendingEntry(seq, lookup(x.key()).value(), x.at());
+        };
     }
 
     private Session.Slot read(Result result, long dependency) {
-        return new Session.Slot(result, dependency, NONE, lastAssigned, false);
+        return new Session.Slot(result, dependency, NONE, lastAssigned, now, false);
     }
 
     private Session.Slot other(Result result, boolean closeConnection) {
-        return new Session.Slot(result, NONE, NONE, lastAssigned, closeConnection);
+        return new Session.Slot(result, NONE, NONE, lastAssigned, now, closeConnection);
     }
 
     private Session.Slot rejected() {
         return other(new Result.Err(String.format(READ_ONLY, failurePoint)), false);
     }
 
-    /** What a command sees for a key: the overlay's latest pending entry, else committed state. */
+    private static final Lookup ABSENT = new Lookup(null, Expiry.NONE, NONE);
+
+    /**
+     * What a command sees for a key at the executor's time: the overlay's latest pending entry, else
+     * committed state; an expired entry is absent. A pending entry is a dependency whether it is live
+     * or expired (ADR-009, section 2). An expired committed entry is removed here if the removal rule
+     * allows it (lazy expiry).
+     */
     private Lookup lookup(Key key) {
         StoreView.PendingEntry pending = overlay.get(key);
         if (pending != null) {
-            return new Lookup(pending.value(), pending.seq());
+            if (pending.value() == null || !Expiry.live(pending.at(), now)) {
+                return new Lookup(null, Expiry.NONE, pending.seq());
+            }
+            return new Lookup(pending.value(), pending.at(), pending.seq());
         }
-        return new Lookup(committed.get(key), NONE);
+        Object raw = committed.raw(key);
+        if (raw == null) {
+            return ABSENT;
+        }
+        if (raw instanceof ExpiringValue e) {
+            if (now > e.at) {
+                if (removable(e)) {
+                    committed.removeExpired(e);
+                    lazilyRemoved++;
+                }
+                return ABSENT;
+            }
+            return new Lookup(e.value, e.at, NONE);
+        }
+        return new Lookup((byte[]) raw, Expiry.NONE, NONE);
     }
 
     /** Moves every pending write with seq at most {@code seq} into committed state, in seq order. */
@@ -612,11 +997,7 @@ public final class CommandExecutor implements AutoCloseable {
             pendingLog.removeFirst();
             ticketSettled(pendingTickets.removeFirst());
             for (Effect e : head.effects()) {
-                if (e.isDelete()) {
-                    committed.remove(e.key());
-                } else {
-                    committed.put(e.key(), e.value());
-                }
+                committed.apply(e); // never consults the clock (E-1)
                 StoreView.PendingEntry latest = overlay.get(e.key());
                 if (latest != null && latest.seq() == head.seq()) {
                     overlay.remove(e.key()); // a later pending write to the key keeps it in the overlay
@@ -624,6 +1005,7 @@ public final class CommandExecutor implements AutoCloseable {
             }
         }
         commitPoint = seq;
+        slicesBlocked = false; // what blocked removal may have committed
         releaseWaiting();
     }
 
@@ -636,6 +1018,7 @@ public final class CommandExecutor implements AutoCloseable {
             ticketSettled(t); // discarded: its pending-write credit returns at once (ADR-003, section 6)
         }
         overlay.clear();
+        slicesBlocked = false;
         releaseWaiting();
     }
 
@@ -662,7 +1045,7 @@ public final class CommandExecutor implements AutoCloseable {
             }
             session.gate.removeFirst();
             heldSlots--;
-            session.deliver(new Reply(result, head.seq(), head.position(), head.closeConnection(), head.ticket()));
+            session.deliver(new Reply(result, head.seq(), head.position(), head.time(), head.closeConnection(), head.ticket()));
             ticketReleased(head.ticket());
             released = true;
         }
@@ -719,15 +1102,31 @@ public final class CommandExecutor implements AutoCloseable {
             }
             return problems;
         }
+        String volatileProblem = committed.checkVolatileSet();
+        if (!volatileProblem.isEmpty()) {
+            problems.add(volatileProblem);
+        }
         long expected = commitPoint + 1;
+        long previousTime = Long.MIN_VALUE;
         Map<Key, StoreView.PendingEntry> latest = new HashMap<>();
         for (CommitRecord r : pendingLog) {
             if (r.seq() != expected) {
                 problems.add("pending log has seq " + r.seq() + " where " + expected + " was expected");
             }
+            if (r.time() < previousTime) {
+                problems.add("pending record " + r.seq() + " has time " + r.time() + ", before the previous record's " + previousTime);
+            }
+            previousTime = r.time();
             expected = r.seq() + 1;
             for (Effect e : r.effects()) {
-                latest.put(e.key(), new StoreView.PendingEntry(r.seq(), e.value()));
+                StoreView.PendingEntry before = latest.get(e.key());
+                latest.put(e.key(), switch (e) {
+                    case Effect.Put p -> new StoreView.PendingEntry(r.seq(), p.value(), p.at());
+                    case Effect.Delete d -> new StoreView.PendingEntry(r.seq(), null, Expiry.NONE);
+                    // An Expire keeps the value before it; that may come from committed state.
+                    case Effect.Expire x -> new StoreView.PendingEntry(r.seq(),
+                            before != null ? before.value() : committedValue(x.key()), x.at());
+                });
             }
         }
         if (expected != lastAssigned + 1) {
@@ -738,12 +1137,18 @@ public final class CommandExecutor implements AutoCloseable {
         } else {
             for (Map.Entry<Key, StoreView.PendingEntry> e : latest.entrySet()) {
                 StoreView.PendingEntry o = overlay.get(e.getKey());
-                if (o.seq() != e.getValue().seq() || !Arrays.equals(o.value(), e.getValue().value())) {
+                if (o.seq() != e.getValue().seq() || !Arrays.equals(o.value(), e.getValue().value())
+                        || o.at() != e.getValue().at()) {
                     problems.add("overlay entry for " + e.getKey() + " is not the latest pending write");
                 }
             }
         }
         return problems;
+    }
+
+    private byte[] committedValue(Key key) {
+        Object raw = committed.raw(key);
+        return raw == null ? null : CommittedState.value(raw);
     }
 
     private final class View implements StoreView {
@@ -774,7 +1179,28 @@ public final class CommandExecutor implements AutoCloseable {
 
         @Override
         public Map<Key, byte[]> committed() {
-            return new LinkedHashMap<>(committed);
+            return committed.values();
+        }
+
+        @Override
+        public Map<Key, Entry> committedEntries() {
+            return committed.entries();
+        }
+
+        @Override
+        public long now() {
+            return now;
+        }
+
+        @Override
+        public int volatileCount() {
+            return committed.volatileCount();
+        }
+
+        @Override
+        public ExpiryStats expiryStats() {
+            return new ExpiryStats(slices, examined, removedBySlices, blockedSamples, lazilyRemoved,
+                    mostSlicesBetweenInboxChecks);
         }
 
         @Override
@@ -801,7 +1227,8 @@ public final class CommandExecutor implements AutoCloseable {
         }
     }
 
-    private record Lookup(byte[] value, long dependency) {
+    /** What a command saw for a key: its value (null if absent or expired), expiry, and dependency. */
+    private record Lookup(byte[] value, long at, long dependency) {
     }
 
     private record Waiting(long dependency, Session session) {

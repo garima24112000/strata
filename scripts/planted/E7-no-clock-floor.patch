@@ -1,0 +1,15 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 122e628..8102578 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -542,8 +542,8 @@ public final class CommandExecutor implements AutoCloseable {
+         }
+         lastRaw = raw;
+         lastRawNanos = nanos;
+-        if (raw >= now) {
+-            now = raw;
++        if (true) {
++            now = raw; // the raw reading, no floor
+             clockBehind = false;
+         } else if (now - raw > JUMP_MILLIS && !clockBehind) {
+             clockBehind = true;

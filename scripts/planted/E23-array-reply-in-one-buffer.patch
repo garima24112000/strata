@@ -1,0 +1,16 @@
+diff --git a/server/src/main/java/io/github/garima24112000/strata/server/ReplyCodec.java b/server/src/main/java/io/github/garima24112000/strata/server/ReplyCodec.java
+index bc3b666..8baecfb 100644
+--- a/server/src/main/java/io/github/garima24112000/strata/server/ReplyCodec.java
++++ b/server/src/main/java/io/github/garima24112000/strata/server/ReplyCodec.java
+@@ -160,8 +160,9 @@ public final class ReplyCodec {
+         Cursor(Result result) {
+             switch (result) {
+                 case Result.Array a -> {
+-                    elements = a.values();
+-                    next = -1;
++                    elements = null;
++                    part = new byte[Math.toIntExact(encodedLength(result))]; // the whole reply in one buffer
++                    RespEncoder.encode(toResp(result), ByteBuffer.wrap(part));
+                 }
+                 case Result.Bulk b -> {
+                     elements = new byte[][] {b.value()};

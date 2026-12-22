@@ -2,6 +2,7 @@ package io.github.garima24112000.strata.server;
 
 import io.github.garima24112000.strata.engine.Command;
 import io.github.garima24112000.strata.engine.Key;
+import io.github.garima24112000.strata.engine.StrictInteger;
 import io.github.garima24112000.strata.protocol.ArrayValue;
 import io.github.garima24112000.strata.protocol.BulkString;
 import io.github.garima24112000.strata.protocol.ErrorText;
@@ -26,8 +27,7 @@ public final class CommandCodec {
      */
     static final int SHOWN_ARGUMENT_CHARS = 128;
 
-    /** SET options of Redis that Strata will support later (Day 4); any other option is a syntax error. */
-    private static final List<String> LATER_SET_OPTIONS = List.of("EX", "PX", "EXAT", "PXAT", "NX", "XX", "KEEPTTL", "GET");
+    static final String NOT_AN_INTEGER = "ERR value is not an integer or out of range";
 
     private CommandCodec() {
     }
@@ -59,19 +59,49 @@ public final class CommandCodec {
             return n == 1 ? new Command.Get(Key.of(args.get(1))) : arity("get");
         }
         if (is(name, "SET")) {
-            if (n < 2) {
-                return arity("set");
-            }
-            if (n > 2) {
-                return setOption(args.get(3));
-            }
-            return new Command.Set(Key.of(args.get(1)), args.get(2));
+            return n < 2 ? arity("set") : set(args);
+        }
+        if (is(name, "EXPIRE")) {
+            return n < 2 ? arity("expire") : expire(args, "EXPIRE", Command.TimeUnit.SECONDS);
+        }
+        if (is(name, "PEXPIRE")) {
+            return n < 2 ? arity("pexpire") : expire(args, "PEXPIRE", Command.TimeUnit.MILLISECONDS);
+        }
+        if (is(name, "TTL")) {
+            return n == 1 ? new Command.Ttl(Key.of(args.get(1)), Command.TimeUnit.SECONDS) : arity("ttl");
+        }
+        if (is(name, "PTTL")) {
+            return n == 1 ? new Command.Ttl(Key.of(args.get(1)), Command.TimeUnit.MILLISECONDS) : arity("pttl");
+        }
+        if (is(name, "PERSIST")) {
+            return n == 1 ? new Command.Persist(Key.of(args.get(1))) : arity("persist");
         }
         if (is(name, "DEL")) {
             return n >= 1 ? new Command.Del(keys(args)) : arity("del");
         }
         if (is(name, "EXISTS")) {
             return n >= 1 ? new Command.Exists(keys(args)) : arity("exists");
+        }
+        if (is(name, "INCR")) {
+            return n == 1 ? new Command.Incr(Key.of(args.get(1)), 1) : arity("incr");
+        }
+        if (is(name, "DECR")) {
+            return n == 1 ? new Command.Incr(Key.of(args.get(1)), -1) : arity("decr");
+        }
+        if (is(name, "INCRBY")) {
+            if (n != 2) {
+                return arity("incrby");
+            }
+            // The increment is checked before the stored value, as in Redis (ADR-009, section 6).
+            return StrictInteger.isValid(args.get(2))
+                    ? new Command.Incr(Key.of(args.get(1)), StrictInteger.parse(args.get(2)))
+                    : new Command.Reject(NOT_AN_INTEGER, false);
+        }
+        if (is(name, "MGET")) {
+            return n >= 1 ? new Command.Mget(keys(args)) : arity("mget");
+        }
+        if (is(name, "MSET")) {
+            return n >= 2 && n % 2 == 0 ? new Command.Mset(pairs(args)) : arity("mset");
         }
         if (is(name, "QUIT")) {
             return new Command.Quit(); // Redis ignores QUIT's arguments
@@ -85,6 +115,15 @@ public final class CommandCodec {
             keys.add(Key.of(args.get(i)));
         }
         return keys;
+    }
+
+    /** {@code MSET}'s arguments as pairs, a repeated key included: the executor keeps its last value. */
+    private static List<Command.Mset.Pair> pairs(List<byte[]> args) {
+        List<Command.Mset.Pair> pairs = new ArrayList<>((args.size() - 1) / 2);
+        for (int i = 1; i < args.size(); i += 2) {
+            pairs.add(new Command.Mset.Pair(Key.of(args.get(i)), args.get(i + 1)));
+        }
+        return pairs;
     }
 
     /** ASCII case-insensitive comparison with a known name, without decoding the client's bytes. */
@@ -108,13 +147,101 @@ public final class CommandCodec {
         return new Command.Reject("ERR wrong number of arguments for '" + name + "' command", false);
     }
 
-    private static Command setOption(byte[] option) {
-        for (String later : LATER_SET_OPTIONS) {
-            if (is(option, later)) {
-                return new Command.Reject("ERR SET option " + later + " is not supported yet; only SET key value is", false);
+    /**
+     * {@code SET key value [NX | XX] [EX s | PX ms]} (ADR-009, section 5), checked in Redis's order:
+     * every option is scanned for syntax first (Redis's grammar, including the options Strata does
+     * not support), then Strata's unsupported options, then the number, then its sign. Overflow with
+     * the executor's time is checked at execution.
+     */
+    private static Command set(List<byte[]> args) {
+        boolean nx = false;
+        boolean xx = false;
+        boolean keepTtl = false;
+        String expiryKind = null; // EX, PX, EXAT or PXAT
+        byte[] expiryArg = null;
+        byte[] unsupported = null;
+        for (int i = 3; i < args.size(); i++) {
+            byte[] option = args.get(i);
+            boolean hasNext = i + 1 < args.size();
+            if (is(option, "NX") && !xx) {
+                nx = true;
+            } else if (is(option, "XX") && !nx) {
+                xx = true;
+            } else if (is(option, "GET")) {
+                unsupported = unsupported == null ? option : unsupported;
+            } else if (is(option, "KEEPTTL") && expiryKind == null) {
+                keepTtl = true;
+                unsupported = unsupported == null ? option : unsupported;
+            } else if (expiryOption(option) != null && !keepTtl && hasNext
+                    && (expiryKind == null || expiryKind.equals(expiryOption(option)))) {
+                expiryKind = expiryOption(option); // the same option again: the last one wins
+                if (expiryKind.endsWith("AT")) {
+                    unsupported = unsupported == null ? option : unsupported;
+                }
+                expiryArg = args.get(++i);
+            } else {
+                return new Command.Reject("ERR syntax error", false);
             }
         }
-        return new Command.Reject("ERR syntax error", false);
+        if (unsupported != null) {
+            return new Command.Reject("ERR SET option " + ErrorText.showBare(unsupported) + " is not supported", false);
+        }
+        Command.Condition condition = nx ? Command.Condition.NX : xx ? Command.Condition.XX : Command.Condition.ALWAYS;
+        long ttl = 0;
+        Command.TimeUnit unit = Command.TimeUnit.MILLISECONDS;
+        if (expiryKind != null) {
+            if (!StrictInteger.isValid(expiryArg)) {
+                return new Command.Reject(NOT_AN_INTEGER, false);
+            }
+            ttl = StrictInteger.parse(expiryArg);
+            if (ttl <= 0) {
+                return new Command.Reject("ERR invalid expire time in 'set' command", false);
+            }
+            unit = expiryKind.equals("EX") ? Command.TimeUnit.SECONDS : Command.TimeUnit.MILLISECONDS;
+        }
+        return new Command.Set(Key.of(args.get(1)), args.get(2), condition, ttl, unit);
+    }
+
+    private static String expiryOption(byte[] option) {
+        for (String kind : List.of("EX", "PX", "EXAT", "PXAT")) {
+            if (is(option, kind)) {
+                return kind;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * {@code EXPIRE key seconds} / {@code PEXPIRE key ms} (ADR-009, section 5): options first (an
+     * unknown one is Redis's error; {@code NX}, {@code XX}, {@code GT}, {@code LT} are refused as not
+     * supported), then the integer. Range checks need the executor's time.
+     */
+    private static Command expire(List<byte[]> args, String name, Command.TimeUnit unit) {
+        byte[] unsupported = null;
+        for (int i = 3; i < args.size(); i++) {
+            byte[] option = args.get(i);
+            if (is(option, "NX") || is(option, "XX") || is(option, "GT") || is(option, "LT")) {
+                unsupported = unsupported == null ? option : unsupported;
+            } else {
+                return new Command.Reject("ERR Unsupported option " + ErrorText.showBare(option), false);
+            }
+        }
+        if (unsupported != null) {
+            return new Command.Reject("ERR " + name + " option " + ErrorText.showBare(unsupported) + " is not supported", false);
+        }
+        if (!StrictInteger.isValid(args.get(2))) {
+            return new Command.Reject(NOT_AN_INTEGER, false);
+        }
+        return new Command.Expire(Key.of(args.get(1)), StrictInteger.parse(args.get(2)), unit);
+    }
+
+    /**
+     * The pending-write credit a write-class command takes (ADR-009, section 6; ADR-002, section 4):
+     * the larger of its request bytes and the most it can stage, so what it stages never exceeds
+     * what it took, and the surplus is returned at execution.
+     */
+    static long writeCredit(Command command, long requestBytes) {
+        return Math.max(requestBytes, command.mostStagedBytes());
     }
 
     private static Command unknown(byte[] name, List<byte[]> args) {

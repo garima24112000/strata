@@ -70,11 +70,199 @@ class HistoryCheckerTest {
         assertTrue(problems.get(1).contains("position went back"), problems.toString());
     }
 
+    private static Command setPx(String key, String value, long ms) {
+        return new Command.Set(k(key), value.getBytes(StandardCharsets.UTF_8), Command.Condition.ALWAYS, ms,
+                Command.TimeUnit.MILLISECONDS);
+    }
+
+    private static Command setNx(String key, String value) {
+        return new Command.Set(k(key), value.getBytes(StandardCharsets.UTF_8), Command.Condition.NX, 0,
+                Command.TimeUnit.MILLISECONDS);
+    }
+
+    private static Command pttl(String key) {
+        return new Command.Ttl(k(key), Command.TimeUnit.MILLISECONDS);
+    }
+
+    /** ADR-009, section 11: a write resolves its relative time with its own time; reads are judged at theirs. */
+    @Test
+    void aValidHistoryWithExpiryPasses() {
+        List<Op> ops = List.of(
+                new Op(0, 0, setPx("k", "v", 10), Result.OK, 1, 1, 1_000), // at = 1,010
+                new Op(1, 0, get("k"), bulk("v"), 0, 1, 1_005),
+                new Op(1, 1, pttl("k"), new Result.Int(0), 0, 1, 1_010), // live in its last millisecond
+                new Op(1, 2, get("k"), Result.NIL, 0, 1, 1_011),
+                new Op(1, 3, setNx("k", "w"), Result.OK, 2, 2, 1_011), // k has expired, so NX sets
+                new Op(1, 4, pttl("k"), new Result.Int(-1), 0, 2, 1_011));
+        assertEquals(List.of(), HistoryChecker.check(ops, 0));
+    }
+
+    /** Section 11: an absence produced by a write at or after F is as forbidden as its value. */
+    @Test
+    void aNilFromAnExpiredWriteAtOrAfterTheFailureIsCaught() {
+        List<Op> ops = List.of(
+                new Op(0, 0, set("k", "v1"), Result.OK, 1, 1, 1_000),
+                new Op(0, 1, setPx("k", "v2", 10), UNCERTAIN_W, 2, 2, 1_000),
+                new Op(1, 0, get("k"), Result.NIL, 0, 2, 1_020));
+        List<String> problems = HistoryChecker.check(ops, 2);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("received Nil"), problems.get(0));
+    }
+
+    /** Section 11: in execution order, times never decrease (on one client, and across positions). */
+    @Test
+    void timesThatDecreaseAreCaught() {
+        List<Op> onOneClient = List.of(
+                new Op(0, 0, get("k"), Result.NIL, 0, 0, 2_000),
+                new Op(0, 1, get("k"), Result.NIL, 0, 0, 1_000));
+        List<String> problems = HistoryChecker.check(onOneClient, 0);
+        assertTrue(problems.stream().anyMatch(p -> p.contains("time went back")), problems.toString());
+        List<Op> acrossPositions = List.of(
+                new Op(0, 0, get("k"), Result.NIL, 0, 0, 2_000), // executed before the write at position 1
+                new Op(1, 0, set("k", "v"), Result.OK, 1, 1, 1_000));
+        problems = HistoryChecker.check(acrossPositions, 0);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("the time of a command that executed earlier"), problems.get(0));
+    }
+
+    /** A write that got a seq must change something at its (p, t): here NX on a live key. */
+    @Test
+    void aSeqForAWriteThatChangesNothingIsCaught() {
+        List<Op> ops = List.of(
+                new Op(0, 0, set("k", "v1"), Result.OK, 1, 1, 1_000),
+                new Op(0, 1, setNx("k", "v2"), Result.OK, 2, 2, 1_000));
+        List<String> problems = HistoryChecker.check(ops, 0);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("NX on a live key"), problems.get(0));
+    }
+
+    private static Command incr(String key) {
+        return new Command.Incr(k(key), 1);
+    }
+
+    private static Command mget(String... keys) {
+        return new Command.Mget(java.util.Arrays.stream(keys).map(HistoryCheckerTest::k).toList());
+    }
+
+    private static Result array(String... values) {
+        byte[][] elements = new byte[values.length][];
+        for (int i = 0; i < values.length; i++) {
+            elements[i] = values[i] == null ? null : values[i].getBytes(StandardCharsets.UTF_8);
+        }
+        return new Result.Array(elements);
+    }
+
+    @Test
+    void aValidHistoryWithCountersAndMgetPasses() {
+        List<Op> ops = List.of(
+                new Op(0, 0, setPx("n", "5", 100_000), Result.OK, 1, 1, 1_000),
+                new Op(0, 1, incr("n"), new Result.Int(6), 2, 2, 1_000),
+                new Op(1, 0, pttl("n"), new Result.Int(99_990), 0, 2, 1_010), // the TTL is kept
+                new Op(1, 1, mget("n", "x", "n"), array("6", null, "6"), 0, 2, 1_010),
+                new Op(1, 2, set("s", "abc"), Result.OK, 3, 3, 1_010),
+                new Op(1, 3, incr("s"), new Result.Err("ERR value is not an integer or out of range"), 0, 3, 1_010),
+                new Op(1, 4, set("m", Long.toString(Long.MAX_VALUE)), Result.OK, 4, 4, 1_010),
+                new Op(1, 5, incr("m"), new Result.Err("ERR increment or decrement would overflow"), 0, 4, 1_010),
+                new Op(1, 6, incr("absent"), new Result.Int(1), 5, 5, 1_010));
+        assertEquals(List.of(), HistoryChecker.check(ops, 0));
+    }
+
+    /** ADR-009, section 11: a counter's result must come from the value at its own position. */
+    @Test
+    void anIncrComputedFromAValueAtAnotherPositionIsCaught() {
+        List<Op> ops = List.of(
+                new Op(0, 0, set("n", "5"), Result.OK, 1, 1),
+                new Op(1, 0, set("n", "10"), Result.OK, 2, 2),
+                new Op(0, 1, incr("n"), new Result.Int(6), 3, 3)); // computed from 5, at position 1
+        List<String> problems = HistoryChecker.check(ops, 0);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("received Int[value=6]") && problems.get(0).contains("Int[value=11]"), problems.get(0));
+    }
+
+    @Test
+    void aCounterErrorWithASeqAndASuccessWithoutOneAreCaught() {
+        List<String> withSeq = HistoryChecker.check(List.of(
+                new Op(0, 0, set("s", "abc"), Result.OK, 1, 1),
+                new Op(0, 1, incr("s"), new Result.Err("ERR value is not an integer or out of range"), 2, 2)), 0);
+        assertTrue(withSeq.stream().anyMatch(p -> p.contains("changes nothing")), withSeq.toString());
+        List<String> withoutSeq = HistoryChecker.check(List.of(
+                new Op(0, 0, incr("n"), new Result.Int(1), 0, 0)), 0);
+        assertEquals(1, withoutSeq.size(), withoutSeq.toString());
+    }
+
+    /**
+     * ADR-009, section 11: an MGET is one read at one (p, t). Two writes to two keys, and an MGET
+     * that shows the second key's new value with the first key's old one: no single position has that.
+     */
+    @Test
+    void anMgetMixingValuesFromTwoPositionsIsCaught() {
+        List<Op> ops = List.of(
+                new Op(0, 0, set("a", "1"), Result.OK, 1, 1),
+                new Op(0, 1, set("b", "1"), Result.OK, 2, 2),
+                new Op(0, 2, set("a", "2"), Result.OK, 3, 3),
+                new Op(0, 3, set("b", "2"), Result.OK, 4, 4),
+                new Op(1, 0, mget("a", "b"), array("1", "2"), 0, 4));
+        List<String> problems = HistoryChecker.check(ops, 0);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("MGET"), problems.get(0));
+    }
+
+    @Test
+    void anMgetThatShowsAnExpiredValueIsCaught() {
+        List<Op> ops = List.of(
+                new Op(0, 0, setPx("a", "1", 10), Result.OK, 1, 1, 1_000),
+                new Op(1, 0, mget("a"), array("1"), 0, 1, 1_011));
+        assertEquals(1, HistoryChecker.check(ops, 0).size());
+    }
+
     @Test
     void aGapInSeqsIsCaught() {
         List<Op> ops = List.of(
                 new Op(0, 0, set("k", "v1"), Result.OK, 1, 1),
                 new Op(0, 1, set("k", "v2"), Result.OK, 3, 3));
         assertEquals(List.of("seqs are not exactly 1..3: [1, 3]"), HistoryChecker.check(ops, 0));
+    }
+
+    private static Command mset(String... kv) {
+        List<Command.Mset.Pair> pairs = new java.util.ArrayList<>();
+        for (int i = 0; i < kv.length; i += 2) {
+            pairs.add(new Command.Mset.Pair(k(kv[i]), kv[i + 1].getBytes(StandardCharsets.UTF_8)));
+        }
+        return new Command.Mset(pairs);
+    }
+
+    /** ADR-009, section 11: MSET has one seq, all its keys change at it, and a repeated key keeps its last value. */
+    @Test
+    void aValidHistoryWithMsetPasses() {
+        List<Op> ops = List.of(
+                new Op(0, 0, setPx("a", "0", 100_000), Result.OK, 1, 1, 1_000),
+                new Op(0, 1, mset("a", "1", "b", "1", "a", "2"), Result.OK, 2, 2, 1_000),
+                new Op(1, 0, mget("a", "b"), array("2", "1"), 0, 2, 1_000),
+                new Op(1, 1, pttl("a"), new Result.Int(-1), 0, 2, 1_000), // MSET clears the TTL
+                new Op(0, 2, mset("a", "3", "b", "3"),
+                        new Result.Err("UNCERTAIN persistence failed at seq 3; the outcome of this write is unknown"), 3, 3, 1_000),
+                new Op(1, 2, mget("b", "a"), new Result.Err("UNCERTAIN persistence failed at seq 3; this reply depended on a write at or after it"), 0, 3, 1_000),
+                new Op(1, 3, mget("a", "b"), array("2", "1"), 0, 3, 1_000), // read-only: state at F - 1
+                new Op(0, 3, mset("c", "1"), new Result.Err("READONLY persistence failed at seq 3; no writes are accepted until restart"), 0, 3, 1_000));
+        assertEquals(List.of(), HistoryChecker.check(ops, 3));
+    }
+
+    /** ADR-009, section 11: an MGET with one key's new MSET value and another key's old one. */
+    @Test
+    void anMgetWithMixedOldAndNewMsetValuesIsCaught() {
+        List<Op> ops = List.of(
+                new Op(0, 0, mset("a", "old", "b", "old"), Result.OK, 1, 1),
+                new Op(0, 1, mset("a", "new", "b", "new"), Result.OK, 2, 2),
+                new Op(1, 0, mget("a", "b"), array("new", "old"), 0, 2));
+        List<String> problems = HistoryChecker.check(ops, 0);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("MGET"), problems.get(0));
+        List<String> firstValue = HistoryChecker.check(List.of(
+                new Op(0, 0, mset("a", "1", "a", "2"), Result.OK, 1, 1),
+                new Op(1, 0, get("a"), bulk("1"), 0, 1)), 0);
+        assertEquals(1, firstValue.size(), "a repeated key keeps its last value: " + firstValue);
+        List<String> noSeq = HistoryChecker.check(List.of(
+                new Op(0, 0, mset("a", "1"), Result.OK, 0, 0)), 0);
+        assertEquals(1, noSeq.size(), "an MSET always gets a seq: " + noSeq);
     }
 }

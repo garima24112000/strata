@@ -967,3 +967,150 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Regression test: `MainTest.theDefaultServerIsTheEventLoop`; `TestServer.taskLayer()` refuses a
   missing or unknown layer.
 - Planted or real: real (a hazard removed before it happened).
+
+### 2026-12-19 · Step 4.1 · Two design faults in the proposed expiry rules, found in review before any code
+- Symptom: (1) The proposed active-expiry pace (one slice of 32 every 100 commands) removes at most
+  32 keys per 100 commands while those commands can create 100 expiring keys, so expired keys would
+  accumulate without bound under steady load on a busy executor. (2) The proposal let followers,
+  flush and compaction remove expired entries by their own clock, but `Expire(key, at)` (from
+  `EXPIRE`/`PERSIST`) carries no value and needs the entry to exist when it is applied.
+- How found: owner's review of ADR-009 (Proposed); fault 1 with a simulation, fault 2 with a timeline.
+- Minimal reproduction: (1) unique keys, V = 100,000 live, 10 million commands, a slice every 100
+  commands: 7.0 million keys held and growing (results log, 2026-12-19). (2) k has `at` = 1005;
+  `PERSIST k` executes at 1000 and is logged; a follower whose clock reads 1010 removes k before the
+  record arrives, then cannot apply it; or a flush writes k as a tombstone at 1010 and a crash
+  replays the `PERSIST` onto nothing. Either way k is lost, though its client was told it is
+  permanent.
+- Root cause: (1) the pace was chosen from Redis's defaults without checking that removal can match
+  the worst-case creation rate: with one slice every N commands, expired keys level off at
+  V · N / (32 − N) only for N < 32. (2) "Expired" was taken to mean "removable", but removability
+  depends on which log records may still be applied, not on any clock.
+- Fix commit: ADR-009 amended and accepted in step 4.1 (slice every 8 commands with a gate; the
+  removal rule of section 3a with a time in every record); code in step 4.1.
+- Regression test: `ActiveExpiryTest.expiredKeysHeldLevelOffUnderSteadyCreation` (planted E20);
+  `ActiveExpiryTest.anExpiredEntryOlderThanAPendingRecordIsKept` (planted E22); Sections 6, 8, 11
+  and 16 tests listed in ADR-009, section 3a.
+- Planted or real: real (design), caught before implementation.
+
+### 2026-12-20 · Step 4.1 · The level-off test depended on how fast the commit thread ran
+- Symptom: `ActiveExpiryTest.expiredKeysHeldLevelOffUnderSteadyCreation` failed once in a build
+  that ran while another build used every core; under deliberate CPU load (one busy loop per core)
+  it failed 2 of 6 runs, holding up to 24,637 keys against a bound of 15,000 (13,333 expected).
+- How found: building each step-4.1 commit on its own in a temporary worktree; then reproduced
+  under load.
+- Minimal reproduction: the test as first written, with a commit stage that reports from its own
+  thread, run while every core is busy.
+- Root cause: the executor holds keys in two places the test counted, the volatile set and the
+  overlay, and an expired committed key cannot be removed while a pending record executed at or
+  before its expiry exists (ADR-009, section 3a). Both grow with the commit thread's lag: at about a
+  million commands a second, a few milliseconds without CPU leave thousands of writes pending. The
+  count measured the scheduler as much as active expiry.
+- Fix commit: the commit that adds this entry. Commits now come from the executor's own inbox: the
+  stage is paused, and after every 64 commands an executor call releases everything submitted, so
+  no write stays pending for more than 64 commands, whatever the scheduling. With the fixed seed the
+  run is deterministic: 13,364 keys held after 100,000 commands and 13,360 after 300,000, the same
+  with and without CPU load. The bound was not changed.
+- Regression test: the test itself; planted E20 still makes it fail.
+- Planted or real: real (a flaky test, not a product bug).
+
+### 2026-12-20 · Step 4.1 · Planted E18 was caught only by the property, not by its named test
+- Symptom: `scripts/planted.sh` on fb7869f reported E18 (commit application skips a `Put` whose
+  expiry has passed) as MISSED: `ActiveExpiryTest.commitApplicationIgnoresTheClock` passed with the
+  bug in place. `ExpiryProperties.modelAgrees` did fail (a committed key missing after the final
+  release).
+- How found: the planted run of the step's bugs (E1, E2, E4 to E7, E11, E12, E15, E17, E18, E20 to
+  E22, E24, Q17, and the remade Q2, Q4 to Q7, Q13): 21 of 22 caught.
+- Minimal reproduction: `SET k v PX 10` and `PEXPIRE k 1000` pending; the clock advances 100 ms; the
+  commits are released. With no command between the clock move and the release, the executor's own
+  time is still the time of the `SET`, so a bug that compares the `Put`'s expiry with that time
+  sees a live value and applies it.
+- Root cause: the test moved the clock but not the executor's time. The executor reads the clock
+  only when it runs a command (ADR-009, section 1), so "the clock has passed the expiry" was not
+  what the commit saw.
+- Fix: the test runs a `PING` from another client after advancing the clock and asserts the
+  executor's time before releasing (af3d989). `scripts/planted.sh E18` on af3d989: caught by its
+  named test.
+- Regression test: `ActiveExpiryTest.commitApplicationIgnoresTheClock` (planted E18).
+- Planted or real: planted (E18). Not counted as a real bug; the test was too weak.
+
+### 2026-12-20 · Step 4.1 · PLANTED: the step's planted bugs
+- E1, E2, E4, E5, E6, E7, E11, E12, E15, E17, E18, E20, E21, E22, E24 (new, ADR-009, section 14)
+  and Q17, with Q2, Q4, Q5, Q6, Q7 and Q13 remade for the new executor code, each applied alone by
+  `scripts/planted.sh`: all caught by their named tests (E18 after the fix above). Results log,
+  2026-12-20.
+- Planted or real: planted.
+
+### 2026-12-20 · Step 4.2 · The history checker crashed on a counter that got a seq but cannot succeed
+- Symptom: `HistoryCheckerTest.aCounterErrorWithASeqAndASuccessWithoutOneAreCaught` failed with a
+  `ClassCastException` (`Result$Err` to `Result$Int`) in `HistoryChecker.apply`, instead of the
+  checker reporting the problem.
+- How found: the checker's own self-test, written with the change, before it was committed.
+- Minimal reproduction: a history with `SET s abc` (seq 1) and `INCR s` with seq 2.
+- Root cause: `apply` computed the counter's new value from the model and cast it to an integer,
+  assuming that a counter with a seq succeeds; for a history where it cannot, `noChange` reports the
+  seq, and `apply` must then leave the state unchanged.
+- Fix commit: e0c413e (`apply` skips a counter the model says fails).
+- Regression test: `HistoryCheckerTest.aCounterErrorWithASeqAndASuccessWithoutOneAreCaught`.
+- Planted or real: real, in test code (the checker), caught before commit.
+
+### 2026-12-20 · Step 4.2 · PLANTED: E8, E9, E10, E13, E16 (+L), E23 (+L), E25, E26
+- E8, E9, E10, E13, E16, E16L, E23 and E23L (ADR-009, section 12) and two more for this step's
+  code: E25 (an array's counted output is the sum of its values' lengths, as an int) and E26 (the
+  threads writer drops the CRLF after a large element it wrote straight from its array). Each applied
+  alone by `scripts/planted.sh` on 03f4eb4 and 372bcda: all caught by their named tests (E16 and E16L
+  by the test's own timed wait for the pending-write credit to equal the staged bytes).
+  `ExpiryProperties.modelAgrees` also failed for E8, E9 and E13. Results log, 2026-12-20.
+- The first version of the E23 patch encoded the array through the cursor from inside the cursor's
+  own constructor, which would have recursed for every `MGET`, not only a large one; it was remade
+  before any run to allocate one buffer of the whole reply's length (`Math.toIntExact`), which is
+  the bug ADR-009 describes.
+- Planted or real: planted.
+
+### 2026-12-20 · Step 4.3 · The parallel run's controller could wait 10 s for a write it had already seen
+- Symptom: `ParallelClientsTest.repliesMatchTheHistoryRebuiltFromSeqAndPosition` failed once in ten
+  runs: client 0's socket read timed out, with the stage paused and 25 writes submitted but not
+  committed.
+- How found: repeating the new and changed concurrent tests five times on both layers before the
+  section's closing runs.
+- Minimal reproduction: the controller sends its `MSET` and its record is submitted before the
+  controller calls `awaitSubmitted(highestSubmitted() + 1, 10 s)`. The stage is paused and every
+  client is waiting for a reply, so no later record comes; the wait lasts its full 10 s, longer than
+  the clients' read limit.
+- Root cause: in fbcf14c the controller read the highest submitted seq after its own record might
+  already be in it, then waited for the next one. Test code only; the server was right.
+- Fix commit: the commit that adds this entry (read the highest seq, then search the submitted
+  records, then wait for a seq above the one read).
+- Regression test: the same test; 6 further runs on each layer passed.
+- Planted or real: real, in test code.
+
+### 2026-12-20 · Step 4.3 · PLANTED: E3, E14, E19 (+L), and the section's full run
+- E3 (`MSET` as one write per key, one seq each), E14 (a repeated key keeps its first value) and E19
+  with E19L (the server splits `MSET` into one `SET` per pair; ADR-009, section 12; how E19 is
+  written is in the decision log). Each applied alone by `scripts/planted.sh` on a5142cd: all caught
+  by their named tests on their own checks. E3 also fails `MsetConcurrentReadersTest` (an `MGET`
+  after the failure saw two `MSET`s), `oneSeqOneRecordOneReply` and `ExpiryProperties.modelAgrees`;
+  E19 also fails `MsetCommandsTest` and the history-checked parallel run.
+- The full run at the section's close, on cb96c47: all 70 bugs caught by their named tests, and the
+  unpatched code passed every test task first. Results log, 2026-12-21.
+- Planted or real: planted.
+
+### 2026-12-21 · Step 4.3 · Step 4.1's throughput drop was mostly load; pipelined SET on threads stays lower
+- Symptom: step 4.1's before/after check (2 rounds each, every run BUSY, load 3.8–5.8) put the branch
+  1–6% below main in 7 of 8 throughput cases. Rerun after a restart with swap 0 and 8 rounds per
+  commit, alternated: 6 of the 8 cases are within ±1.5% of main. Threads `SET -P 16` is 6.6% lower
+  with ranges that do not overlap (573–637 against 637–686 thousand/s) and threads `GET -P 16` 4.2%
+  lower with overlapping ranges; every event-loop case is within 1.2%. Under ADR-001's rule none of
+  the 16 comparisons is a real difference (the threshold is 10%). All 8 branch rounds of threads
+  `SET -P 16` are below the README's quick-check range (644–704).
+- How found: the section's closing bench-servers comparison (results log, 2026-12-21).
+- Minimal reproduction: `scripts/bench-servers.sh --quick` in worktrees at 13c3b5b and 8e26d0d,
+  alternated, at least 4 invocations each, on a quiet machine; compare threads `SET -P 16`.
+- Root cause: not established; nothing was changed. The candidate is the executor's per-command
+  cost for `SET` measured in step 4.1 (435 → 481 ns median, +46 ns: the extra expiry work per write).
+  Pipelined on the threads layer, at about 1.5 µs per request, +46 ns accounts for about 3% if the
+  executor thread is the limit there; the event loop's pipelined `SET` does not move, which fits a
+  limit elsewhere on that layer. The remaining 3–4% and the higher p99 of threads `SET -P 16`
+  (1.59 → 1.86 ms, ranges overlapping) are not explained.
+- Fix commit: none; below ADR-001's threshold for a real difference.
+- Regression test: none; a measurement.
+- Planted or real: real (a measurement; no bug).

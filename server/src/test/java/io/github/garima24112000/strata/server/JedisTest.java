@@ -38,6 +38,69 @@ class JedisTest {
         }
     }
 
+    /** ADR-009: Jedis's expiry calls, with the executor's clock frozen and moved by the test. */
+    @Test
+    void expiryCommands() throws Exception {
+        try (TestServer t = new TestServer(); Jedis j = jedis(t)) {
+            t.clock.freeze();
+            assertEquals("OK", j.set("k", "v", redis.clients.jedis.params.SetParams.setParams().ex(100)));
+            assertEquals(100L, j.ttl("k"));
+            assertEquals(100_000L, j.pttl("k"));
+            assertEquals(1L, j.persist("k"));
+            assertEquals(-1L, j.ttl("k"));
+            assertEquals(0L, j.persist("k"));
+            assertEquals(1L, j.expire("k", 10));
+            assertEquals(1L, j.pexpire("k", 20_000));
+            assertEquals(20_000L, j.pttl("k"));
+            assertNull(j.set("k", "w", redis.clients.jedis.params.SetParams.setParams().nx()));
+            assertEquals("OK", j.set("k", "w", redis.clients.jedis.params.SetParams.setParams().xx().px(5)));
+            t.clock.advance(6);
+            assertNull(j.get("k"));
+            assertEquals(-2L, j.ttl("k"));
+            assertEquals(0L, j.expire("k", 10));
+        }
+    }
+
+    /** ADR-009, sections 6 and 7: Jedis's counter calls and mget, and their errors as Jedis exceptions. */
+    @Test
+    void countersAndMget() throws Exception {
+        try (TestServer t = new TestServer(); Jedis j = jedis(t)) {
+            t.clock.freeze();
+            assertEquals(1L, j.incr("n"));
+            assertEquals(0L, j.decr("n"));
+            assertEquals(-7L, j.incrBy("n", -7));
+            assertEquals("OK", j.set("t", "5", redis.clients.jedis.params.SetParams.setParams().ex(100)));
+            assertEquals(6L, j.incr("t"));
+            assertEquals(100L, j.ttl("t"), "the TTL is kept");
+            assertEquals(java.util.Arrays.asList("-7", null, "6", "-7"), j.mget("n", "missing", "t", "n"));
+            j.set("max", Long.toString(Long.MAX_VALUE));
+            redis.clients.jedis.exceptions.JedisDataException overflow = org.junit.jupiter.api.Assertions.assertThrows(
+                    redis.clients.jedis.exceptions.JedisDataException.class, () -> j.incr("max"));
+            assertEquals("ERR increment or decrement would overflow", overflow.getMessage());
+            j.set("s", "abc");
+            redis.clients.jedis.exceptions.JedisDataException notInteger = org.junit.jupiter.api.Assertions.assertThrows(
+                    redis.clients.jedis.exceptions.JedisDataException.class, () -> j.incrBy("s", 1));
+            assertEquals("ERR value is not an integer or out of range", notInteger.getMessage());
+            assertEquals("abc", j.get("s"), "the connection is still usable and nothing changed");
+        }
+    }
+
+    /** ADR-009, section 7: Jedis's mset, a repeated key, the TTL cleared, and the arity error. */
+    @Test
+    void msetAndMget() throws Exception {
+        try (TestServer t = new TestServer(); Jedis j = jedis(t)) {
+            t.clock.freeze();
+            assertEquals("OK", j.set("a", "0", redis.clients.jedis.params.SetParams.setParams().ex(100)));
+            assertEquals("OK", j.mset("a", "1", "b", "2", "a", "3"));
+            assertEquals(java.util.Arrays.asList("3", "2", null), j.mget("a", "b", "c"));
+            assertEquals(-1L, j.ttl("a"), "MSET clears the TTL");
+            redis.clients.jedis.exceptions.JedisDataException arity = org.junit.jupiter.api.Assertions.assertThrows(
+                    redis.clients.jedis.exceptions.JedisDataException.class, () -> j.sendCommand(redis.clients.jedis.Protocol.Command.MSET, "a", "1", "b")); // j.mset checks pairs itself
+            assertEquals("ERR wrong number of arguments for 'mset' command", arity.getMessage());
+            assertEquals("3", j.get("a"), "the connection is still usable and nothing changed");
+        }
+    }
+
     @Test
     void pipelineOfManyCommands() throws Exception {
         try (TestServer t = new TestServer(); Jedis j = jedis(t)) {

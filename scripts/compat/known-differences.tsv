@@ -4,9 +4,10 @@
 unknown-long-arg	Error text: client bytes are shown escaped and cut at 32 bytes (ADR-008, section 9); Redis cuts at 128 characters in total. compatibility.md, Errors.
 unknown-long-name	Same reason as unknown-long-arg, for the command name. compatibility.md, Errors.
 unknown-binary-arg	Error text never carries raw client bytes (ADR-008, section 9); Redis prints them raw and stops at a NUL. compatibility.md, Errors.
-set-ex	SET options are not supported yet (Day 4). compatibility.md, Commands.
-set-nx	SET options are not supported yet (Day 4). compatibility.md, Commands.
-set-get-option	SET options are not supported yet (Day 4). compatibility.md, Commands.
+set-get-option	SET option GET is not supported (ADR-009, section 5): Strata refuses it by name. compatibility.md, Expiry.
+set-keepttl	SET option KEEPTTL is not supported (ADR-009, section 5): Strata refuses it by name. compatibility.md, Expiry.
+set-exat-pxat	SET options EXAT and PXAT are not supported (ADR-009, section 5): Strata refuses them by name. compatibility.md, Expiry.
+expire-nx-xx-gt-lt	EXPIRE and PEXPIRE options NX, XX, GT and LT are not supported (ADR-009, section 5): Strata refuses the first by name. compatibility.md, Expiry.
 inline-double-quotes	Quoted inline arguments are not supported (ADR-008, section 5). compatibility.md, Inline commands.
 inline-single-quotes	Quoted inline arguments are not supported (ADR-008, section 5). compatibility.md, Inline commands.
 inline-unbalanced-quotes	Both reply with a protocol error and close; the reason differs because Strata rejects every quote. compatibility.md, Inline commands.
@@ -22,3 +23,4 @@ proto-bulk-over-64mib	Strata limits a bulk string to 64 MiB (ADR-008, section 8)
 proto-bulk-without-crlf	Strata checks the CRLF after a bulk payload (ADR-008); Redis skips the two bytes unchecked. compatibility.md, Request framing.
 proto-cr-without-lf-in-header	Both reply with a protocol error and close; the reason differs. compatibility.md, Request framing.
 proto-negative-multibulk	Strata skips only *0 and *-1 (ADR-008, Q2); Redis skips any count of 0 or below. compatibility.md, Request framing.
+decrby-unknown	DECRBY is not in Section 4 (ADR-009, question Q11): Strata answers it as an unknown command. compatibility.md, Counters.

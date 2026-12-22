@@ -41,7 +41,7 @@ public final class Main {
     static StrataServer start(ServerConfig config, ServerLog log, Consumer<Throwable> onFatal) throws IOException {
         log.warn(NOT_PERSISTED);
         StrataServer server = StrataServer.start(config, new ImmediateCommitStage(), log, onFatal);
-        log.info("Strata listening on " + server.address() + " (RESP2: PING ECHO GET SET DEL EXISTS QUIT; connection layer: "
+        log.info("Strata listening on " + server.address() + " (RESP2: PING ECHO GET SET DEL EXISTS EXPIRE PEXPIRE TTL PTTL PERSIST INCR DECR INCRBY MGET MSET QUIT; connection layer: "
                 + layerName(config.connectionLayer()) + ")");
         return server;
     }

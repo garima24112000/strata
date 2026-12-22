@@ -34,7 +34,7 @@ abstract class CommitStageContract {
     }
 
     static CommitRecord record(long seq) {
-        return new CommitRecord(seq, List.of(new Effect(Key.of(new byte[] {(byte) seq}), new byte[] {1})), 2);
+        return new CommitRecord(seq, seq, List.of(new Effect.Put(Key.of(new byte[] {(byte) seq}), new byte[] {1}, Expiry.NONE)), 2);
     }
 
     /** Records every report, checking items 1 and 2 as they arrive. */

@@ -12,3 +12,31 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.launcher)
     testRuntimeOnly(libs.junit.platform.reporting)
 }
+
+// The executor's cost per command (step 4.1). Not a test and not in ci.sh; numbers go to the
+// results log.
+tasks.register<JavaExec>("executorCostBench") {
+    description = "Times the executor per command with a full inbox (no network)."
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass = "io.github.garima24112000.strata.engine.ExecutorCostBench"
+    maxHeapSize = "4g"
+    jvmArgs("-Xms4g", "-XX:+UseG1GC")
+}
+
+// Memory per key with and without an expiry (step 4.1): a class histogram of 1,000,000 keys each
+// way. Not a test and not in ci.sh; numbers go to the results log.
+tasks.register<JavaExec>("expiryMemoryBench") {
+    description = "Prints a heap class histogram for 1,000,000 keys without and with an expiry."
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass = "io.github.garima24112000.strata.engine.ExpiryMemoryBench"
+    maxHeapSize = "2g"
+    jvmArgs("-Xms2g", "-XX:+UseG1GC")
+}
+
+tasks.register<JavaExec>("mgetMemoryBench") {
+    description = "Prints the heap a held 1,048,575-element MGET reply costs and the executor's time per MGET."
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass = "io.github.garima24112000.strata.engine.MgetMemoryBench"
+    maxHeapSize = "2g"
+    jvmArgs("-Xms2g", "-XX:+UseG1GC")
+}

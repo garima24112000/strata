@@ -21,6 +21,43 @@ final class Cmd {
         return new Command.Set(key(key), bytes(value));
     }
 
+    static Command setPx(String key, String value, long ms) {
+        return new Command.Set(key(key), bytes(value), Command.Condition.ALWAYS, ms, Command.TimeUnit.MILLISECONDS);
+    }
+
+    static Command setEx(String key, String value, long seconds) {
+        return new Command.Set(key(key), bytes(value), Command.Condition.ALWAYS, seconds, Command.TimeUnit.SECONDS);
+    }
+
+    /** SET with a condition and an optional time (ms; 0 for none). */
+    static Command set(String key, String value, Command.Condition condition, long ms) {
+        return new Command.Set(key(key), bytes(value), condition, ms, Command.TimeUnit.MILLISECONDS);
+    }
+
+    static Command expire(String key, long seconds) {
+        return new Command.Expire(key(key), seconds, Command.TimeUnit.SECONDS);
+    }
+
+    static Command pexpire(String key, long ms) {
+        return new Command.Expire(key(key), ms, Command.TimeUnit.MILLISECONDS);
+    }
+
+    static Command ttl(String key) {
+        return new Command.Ttl(key(key), Command.TimeUnit.SECONDS);
+    }
+
+    static Command pttl(String key) {
+        return new Command.Ttl(key(key), Command.TimeUnit.MILLISECONDS);
+    }
+
+    static Command persist(String key) {
+        return new Command.Persist(key(key));
+    }
+
+    static Result invalidExpire(String command) {
+        return new Result.Err("ERR invalid expire time in '" + command + "' command");
+    }
+
     static Command get(String key) {
         return new Command.Get(key(key));
     }
@@ -31,6 +68,51 @@ final class Cmd {
 
     static Command exists(String... keys) {
         return new Command.Exists(Arrays.stream(keys).map(Cmd::key).toList());
+    }
+
+    static Command incr(String key) {
+        return new Command.Incr(key(key), 1);
+    }
+
+    static Command decr(String key) {
+        return new Command.Incr(key(key), -1);
+    }
+
+    static Command incrby(String key, long by) {
+        return new Command.Incr(key(key), by);
+    }
+
+    static Command mget(String... keys) {
+        return new Command.Mget(Arrays.stream(keys).map(Cmd::key).toList());
+    }
+
+    /** {@code MSET k1 v1 k2 v2 ...}: alternating keys and values. */
+    static Command mset(String... keysAndValues) {
+        if (keysAndValues.length == 0 || keysAndValues.length % 2 != 0) {
+            throw new IllegalArgumentException("keys and values alternate: " + Arrays.toString(keysAndValues));
+        }
+        List<Command.Mset.Pair> pairs = new java.util.ArrayList<>();
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            pairs.add(new Command.Mset.Pair(key(keysAndValues[i]), bytes(keysAndValues[i + 1])));
+        }
+        return new Command.Mset(pairs);
+    }
+
+    /** An array reply; a null string is a nil element. */
+    static Result array(String... values) {
+        byte[][] elements = new byte[values.length][];
+        for (int i = 0; i < values.length; i++) {
+            elements[i] = values[i] == null ? null : bytes(values[i]);
+        }
+        return new Result.Array(elements);
+    }
+
+    static Result notAnInteger() {
+        return new Result.Err("ERR value is not an integer or out of range");
+    }
+
+    static Result overflow() {
+        return new Result.Err("ERR increment or decrement would overflow");
     }
 
     static Command ping() {

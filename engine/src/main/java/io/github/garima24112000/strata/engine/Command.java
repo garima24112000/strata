@@ -36,16 +36,181 @@ public sealed interface Command {
         }
     }
 
-    /** {@code SET key value}, without options. */
-    record Set(Key key, byte[] value) implements Command {
+    /**
+     * The most bytes a write-class command can stage (ADR-009, section 6): its write credit is the
+     * larger of this and its request bytes, so a write never stages more than it took. 0 for a
+     * command that is not write-class.
+     */
+    default long mostStagedBytes() {
+        return 0;
+    }
+
+    /** {@code SET}'s condition (ADR-009, section 5). */
+    enum Condition {
+        /** No condition: always set. */
+        ALWAYS,
+        /** {@code NX}: only if the key is absent. */
+        NX,
+        /** {@code XX}: only if the key is present. */
+        XX,
+    }
+
+    /** The unit of a relative time argument. */
+    enum TimeUnit {
+        SECONDS,
+        MILLISECONDS,
+    }
+
+    /**
+     * {@code SET key value [NX | XX] [EX seconds | PX milliseconds]}. {@code ttl} is the relative
+     * time as sent (positive, checked by the codec), or 0 for none; the executor turns it into an
+     * absolute expiry with its own time and checks it for overflow (ADR-009, section 5).
+     */
+    record Set(Key key, byte[] value, Condition condition, long ttl, TimeUnit unit) implements Command {
         public Set {
             Objects.requireNonNull(key, "key");
             Objects.requireNonNull(value, "value");
+            Objects.requireNonNull(condition, "condition");
+            Objects.requireNonNull(unit, "unit");
+            if (ttl < 0) {
+                throw new IllegalArgumentException("ttl must be positive, or 0 for none: " + ttl);
+            }
+        }
+
+        /** {@code SET key value}, without options. */
+        public Set(Key key, byte[] value) {
+            this(key, value, Condition.ALWAYS, 0, TimeUnit.MILLISECONDS);
         }
 
         @Override
         public boolean writeClass() {
             return true;
+        }
+
+        @Override
+        public long mostStagedBytes() {
+            return key.length() + (long) value.length + (ttl == 0 ? 0 : Long.BYTES);
+        }
+    }
+
+    /**
+     * {@code EXPIRE key seconds} or {@code PEXPIRE key milliseconds}: {@code amount} as sent (any
+     * 64-bit integer); the executor checks its range with its own time (ADR-009, section 5).
+     */
+    record Expire(Key key, long amount, TimeUnit unit) implements Command {
+        public Expire {
+            Objects.requireNonNull(key, "key");
+            Objects.requireNonNull(unit, "unit");
+        }
+
+        @Override
+        public boolean writeClass() {
+            return true;
+        }
+
+        @Override
+        public long mostStagedBytes() {
+            return key.length() + (long) Long.BYTES;
+        }
+    }
+
+    /** {@code PERSIST key}. */
+    record Persist(Key key) implements Command {
+        public Persist {
+            Objects.requireNonNull(key, "key");
+        }
+
+        @Override
+        public boolean writeClass() {
+            return true;
+        }
+
+        @Override
+        public long mostStagedBytes() {
+            return key.length() + (long) Long.BYTES;
+        }
+    }
+
+    /**
+     * {@code INCR key} (by 1), {@code DECR key} (by -1) or {@code INCRBY key increment} (ADR-009,
+     * section 6). The stored value must be a strict integer; the result may not overflow; an absent
+     * key counts as 0; an existing expiry is kept.
+     */
+    record Incr(Key key, long by) implements Command {
+        /** The most digits a 64-bit integer takes, with its sign: {@code -9223372036854775808}. */
+        public static final int MOST_DIGITS = 20;
+
+        public Incr {
+            Objects.requireNonNull(key, "key");
+        }
+
+        @Override
+        public boolean writeClass() {
+            return true;
+        }
+
+        /** Key, the longest result and an expiry kept from the old value (ADR-009, section 6). */
+        @Override
+        public long mostStagedBytes() {
+            return key.length() + (long) MOST_DIGITS + Long.BYTES;
+        }
+    }
+
+    /**
+     * {@code MGET key [key ...]}: each key's value or nil, at one time; a key named twice appears
+     * twice (ADR-009, section 7).
+     */
+    record Mget(List<Key> keys) implements Command {
+        public Mget {
+            keys = List.copyOf(keys);
+            if (keys.isEmpty()) {
+                throw new IllegalArgumentException("MGET needs at least one key");
+            }
+        }
+    }
+
+    /**
+     * {@code MSET key value [key value ...]}: the pairs as sent, a key named twice included. The
+     * executor writes them as one write (one seq, one record, one reply), one {@link Effect.Put} per
+     * distinct key with its last value and no expiry (ADR-009, section 7).
+     */
+    record Mset(List<Pair> pairs) implements Command {
+        /** One key and the value sent with it. */
+        public record Pair(Key key, byte[] value) {
+            public Pair {
+                Objects.requireNonNull(key, "key");
+                Objects.requireNonNull(value, "value");
+            }
+        }
+
+        public Mset {
+            pairs = List.copyOf(pairs);
+            if (pairs.isEmpty()) {
+                throw new IllegalArgumentException("MSET needs at least one pair");
+            }
+        }
+
+        @Override
+        public boolean writeClass() {
+            return true;
+        }
+
+        /** Every pair's key and value: a repeated key only makes the write smaller. */
+        @Override
+        public long mostStagedBytes() {
+            long bytes = 0;
+            for (Pair p : pairs) {
+                bytes += p.key().length() + (long) p.value().length;
+            }
+            return bytes;
+        }
+    }
+
+    /** {@code TTL key} (seconds) or {@code PTTL key} (milliseconds). */
+    record Ttl(Key key, TimeUnit unit) implements Command {
+        public Ttl {
+            Objects.requireNonNull(key, "key");
+            Objects.requireNonNull(unit, "unit");
         }
     }
 
@@ -61,6 +226,15 @@ public sealed interface Command {
         @Override
         public boolean writeClass() {
             return true;
+        }
+
+        @Override
+        public long mostStagedBytes() {
+            long bytes = 0;
+            for (Key k : keys) {
+                bytes += k.length();
+            }
+            return bytes;
         }
     }
 

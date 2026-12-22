@@ -35,7 +35,7 @@ class ImmediateCommitStageTest extends CommitStageContract {
                     throw new AssertionError("no failure expected");
                 }
             });
-            stage.submit(new CommitRecord(1, java.util.List.of(new Effect(Cmd.key("k"), new byte[] {1})), 2));
+            stage.submit(new CommitRecord(1, 0, java.util.List.of(new Effect.Put(Cmd.key("k"), new byte[] {1}, Expiry.NONE)), 2));
             stage.close();
             assertEquals(1, reported.get(), "round " + round + ": the record submitted before close() is reported");
         }

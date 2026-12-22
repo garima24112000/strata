@@ -1,0 +1,13 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 122e628..dfc548c 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -753,7 +753,7 @@ public final class CommandExecutor implements AutoCloseable {
+ 
+     /** ADR-009, section 5: the expiry is checked before the condition, as in Redis. */
+     private Session.Slot set(Command.Set s) {
+-        long at = Expiry.NONE;
++        long at = s.condition() == Command.Condition.ALWAYS ? lookup(s.key()).at() : Expiry.NONE;
+         if (s.ttl() != 0) {
+             if (!expiryInRange(s.ttl(), s.unit())) {
+                 return other(new Result.Err(String.format(INVALID_EXPIRE, "set")), false);

@@ -1,0 +1,26 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 122e628..fb046b1 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -455,14 +455,13 @@ public final class CommandExecutor implements AutoCloseable {
+             return;
+         }
+         long deadline = nextIdleSliceNanos;
+-        while (!wakeRequested.get()) {
+-            long remaining = deadline - System.nanoTime();
+-            if (remaining <= 0) {
+-                readClock();
+-                slice(true);
+-                return;
+-            }
+-            LockSupport.parkNanos(this, remaining);
++        long remaining = deadline - System.nanoTime();
++        if (remaining > 0) {
++            LockSupport.parkNanos(this, remaining); // until the permit or the deadline; the flag is not checked
++        }
++        if (System.nanoTime() - deadline >= 0) {
++            readClock();
++            slice(true);
+         }
+     }
+ 

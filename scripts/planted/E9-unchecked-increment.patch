@@ -1,0 +1,18 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index f637ba8..99896ac 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -811,12 +811,7 @@ public final class CommandExecutor implements AutoCloseable {
+             }
+             current = StrictInteger.parse(l.value());
+         }
+-        long result;
+-        try {
+-            result = Math.addExact(current, c.by());
+-        } catch (ArithmeticException overflow) {
+-            return read(new Result.Err(OVERFLOW), l.dependency());
+-        }
++        long result = current + c.by();
+         byte[] digits = Long.toString(result).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+         long at = l.value() == null ? Expiry.NONE : l.at();
+         return write(List.of(new Effect.Put(c.key(), digits, at)), new Result.Int(result));

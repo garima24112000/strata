@@ -448,3 +448,153 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   accounting and its bound over all connections.
 - Alternatives considered: raising it to 250 now (cuts the accepted pipeline of `PING`s from about
   243,000 to about 66,000 without the accounting that would justify it).
+
+### 2026-12-20 · Step 4.1 · Refused option names are shown escaped but unquoted
+- Decision: `-ERR SET option KEEPTTL is not supported`, `-ERR EXPIRE option NX is not supported` and
+  `-ERR Unsupported option FOO` show the client's word through `ErrorText.showBare`: the escaping
+  and the 32-byte cut of ADR-008, section 9, without the surrounding quotes.
+- Why: ADR-009's accepted texts (section 5, question Q8, the manual test) and Redis's own
+  `Unsupported option FOO` print the word bare; `ErrorText.show` always quotes. The escaping is what
+  keeps raw client bytes out of an error reply, and it is unchanged.
+- Alternatives considered: quoting (`'KEEPTTL'`), which differs from Redis for `EXPIRE`'s unknown
+  options and from the accepted text.
+
+### 2026-12-20 · Step 4.1 · Small departures from ADR-009's names
+- Decision: the production clock is the constant `Clock.SYSTEM` (a method reference to
+  `System.currentTimeMillis`), not a `SystemClock` class. ADR-009's
+  `CreditsTest.aSetWithAnExpiryNeverReturnsMoreThanItTook` is
+  `ExpiryCommandsTest.aSetWithAnExpiryNeverReturnsMoreThanItTook`.
+- Why: a one-line interface constant needs no class. `CreditsTest` is tagged layer-independent and
+  runs only against the threads layer; the credit change touched both connection layers, so the
+  test runs where both are tested.
+- Alternatives considered: a `SystemClock` class (no difference in behaviour); moving the tag off
+  `CreditsTest` (its other tests start no server).
+
+### 2026-12-20 · Step 4.1 · Planted E21 parks on the permit without checking the flag at all
+- Decision: E21's patch makes the timed park wait on the thread's permit until its deadline without
+  reading the wake-up flag.
+- Why: ADR-009 words E21 as "checks the wake-up flag once, then parks on the permit alone". In the
+  interleaving its test forces, the commit report sets the flag before the executor reaches the
+  park, so any check of the flag saves it and the bug would never show. The patch is the timed form
+  of Q17, which is what the test is for.
+- Alternatives considered: checking the flag once before parking (not caught by the test, because
+  that version is not wrong in this interleaving).
+
+### 2026-12-20 · Step 4.1 · The history checker rejects a seq for a write that changes nothing
+- Decision: besides "a write-class command without a seq must change nothing" (ADR-009, section
+  11), the checker now also requires the converse: a write that got a seq must change something at
+  its position and time (`SET NX` on a live key, `EXPIRE` of an absent key, `PERSIST` with nothing
+  to persist, `DEL` of absent keys are errors if they got a seq).
+- Why: ADR-003 says a write that changes nothing gets no seq; without the converse, a wrong seq
+  would pass unnoticed. Self-test: `HistoryCheckerTest.aSeqForAWriteThatChangesNothingIsCaught`.
+- Alternatives considered: none.
+
+### 2026-12-20 · Step 4.1 · compat.sh compares by range inside the outcome
+- Decision: a compat case may declare an integer range; integer replies inside it are rewritten to
+  `:in[low,high]` in both servers' outcomes before any comparison, and other bytes are compared as
+  before. Used only by `set-px-then-pttl` (99,000 to 100,000).
+- Why: ADR-009, section 10. The rewrite has to be in the outcome itself, because compat.sh also
+  requires Strata's outcome to be identical on both connection layers.
+- Alternatives considered: comparing by range only against Redis (the layer check would then fail
+  whenever a millisecond passed differently in the two runs).
+
+### 2026-12-20 · Step 4.2 · The level-off test's bound is 14,000 keys, not 1.5 · V
+- Decision: `ActiveExpiryTest.expiredKeysHeldLevelOffUnderSteadyCreation` allows at most 14,000 keys
+  held (V = 10,000), against ADR-009's 1.5 · V = 15,000.
+- Why: since step 4.1 the run is deterministic and holds 13,364 and 13,360 keys (13,333 predicted),
+  so 15,000 caught only a regression of more than 12%. 14,000 is within ADR-009's 1.5 · V and
+  catches about 5%. Planted E20 still fails it (79,361 and 220,116 keys held).
+- Alternatives considered: a bound closer to the count (13,500), which would make the test depend
+  on the seed and the sampling order rather than on the rate.
+
+### 2026-12-20 · Step 4.2 · One cursor streams array replies on both connection layers
+- Decision: `ReplyCodec.Cursor` produces a reply's bytes part by part (an array's header, then per
+  element its bulk header, the stored value's own array and CRLF, or `$-1`). The event loop's
+  `Large` is replaced by it and copies every part through its 64 KiB staging buffer within the
+  turn's budget. The threads writer uses it for arrays and writes an element longer than 16 KiB
+  straight from its array, as it does for a single large bulk. `encode(Result)` into one array is
+  used only by tests and the manual server.
+- Why: ADR-009, section 7a. One piece of code for the byte order of an array on both layers, so the
+  layers cannot disagree; the jqwik property `CodecTest.anArrayStreamedInPiecesIsTheProtocolEncoding`
+  checks it against the protocol encoder for any buffer size and large-value threshold.
+- Alternatives considered: a separate writer loop per layer (two copies of the element order).
+- Consequence: an array's counted output is computed when the executor fills its slot (the
+  `executed` ticket call), by a loop over the element lengths on the executor thread: O(elements),
+  no encoding and no copy. For 1,048,575 elements it is part of the 14.2 ms the executor spends on
+  such an `MGET` (results log).
+
+### 2026-12-20 · Step 4.2 · Test names and places that differ from ADR-009, section 9
+- Decision: `CreditsTest.anIncrementThatGrowsItsValueNeverReturnsMoreThanItTook` is
+  `CounterCommandsTest.anIncrementThatGrowsItsValueNeverReturnsMoreThanItTook`; the increment
+  argument strings of `IntegerParsingTest` are sent over sockets by
+  `CounterCommandsTest.incrementArgumentsAreStrictIntegers`, and `IntegerParsingTest` (engine) checks
+  the parser and stored values. E23's patch is in `ReplyCodec.Cursor`, which both layers now use,
+  rather than in `Large.of` and the writer. `RedisCliTest` used `INCR` as its example of an unknown
+  command; it now uses `DECRBY` (still unknown, question Q11).
+- Why: `CreditsTest` runs on one layer only (as in step 4.1); the engine cannot reach the codec;
+  `Large` no longer exists.
+- Alternatives considered: none.
+
+### 2026-12-20 · Step 4.2 · The MGET stall test waits on real time
+- Decision: `MgetCommandsTest.anMgetWhoseClientStopsReadingIsStoppedThenClosedByTheStallRule`
+  waits for the stall rule's 2 s on the wall clock.
+- Why: the stall timer runs on `System.nanoTime` (ADR-002, section 4), not on the executor's
+  injected clock; it is what the test checks, as in `BackpressureTest`.
+- Alternatives considered: an injectable clock for the stall rule (a change to ADR-002's mechanism,
+  not in this step's scope).
+
+### 2026-12-20 · Step 4.3 · The 2.5 GiB MGET test bounds live-heap growth at 16 MiB
+- Decision: `MgetCommandsTest.aReplyAboveTwoGiBIsStreamed` reads the live heap (in use right after
+  `System.gc()`) before the `MGET` and after every 256 MiB the client reads, and fails if it grows
+  by more than 16 MiB. The sampled `totalMemory - freeMemory` peak it printed before is gone.
+- Why: the peak included garbage, so it varied with collection timing (443 to 449 MB of 512) and
+  could only have been bounded by the heap itself, which an out-of-memory error already enforces.
+  Live heap after a collection is what the reply path holds. Measured growth was 2.2 to 3.0 MiB in
+  four runs on both layers; 16 MiB is over 5 times that, and a quarter of one 64 MiB element, so
+  holding a copy of even one element fails it. Server and client share the test JVM; the client
+  holds only a 1 MiB buffer.
+- Alternatives considered: a bound on the sampled peak (noise from garbage); `MemoryPoolMXBean`
+  usage after the last collection (old-generation garbage remains after young collections, and
+  collections happen when they happen, so it does not read the heap at chosen points).
+
+### 2026-12-20 · Step 4.3 · How MSET is shaped and tested where ADR-009 leaves it open
+- Decision: `Command.Mset` holds the pairs as sent; the executor keeps one `Put` per distinct key
+  with its last value, in the order of last occurrence, so the engine (and planted E14) owns
+  duplicate handling. `MsetCommandsTest` (both layers) is added for replies, arity, TTLs,
+  `-READONLY` and the write credit, which ADR-009's list does not place at the socket layer.
+  `MsetConcurrentReadersSocketTest` pipelines 8 commands per connection, and its key groups have 2
+  to 10 keys; its 1 ms commit delay is real time, but only spreads commits so reads find pending
+  `MSET`s: no outcome depends on it. In `ParallelClientsTest` the failure now always falls on an
+  `MSET`: at the failure point the controller sends one naming every key on its own connection and
+  fails the stage at its seq, so "a failure in the middle of an `MSET`" happens in every run, not by
+  chance. Jedis's arity case uses `sendCommand`, because `Jedis.mset` refuses an odd count before
+  sending. `bench-multikey.sh` adds `MSET` of the first 524,287 keys with the value they have.
+- Why: each makes the check the ADR asks for deterministic or reachable.
+- Alternatives considered: deduplicating in the codec (then the engine could not be tested for it);
+  a random failure point in `ParallelClientsTest` (it would land on an `MSET` in only some runs).
+
+### 2026-12-20 · Step 4.3 · Planted E19 submits all but the last pair on a hidden session
+- Decision: ADR-009 describes E19 as "the codec turns `MSET` into one `SET` command per pair". The
+  codec returns one command per request, so the patch adds `CommandCodec.split` (one `SET` per pair)
+  and has the connection submit every `SET` but the last on a second session of its own whose
+  replies are dropped, then admit the last as the request's command. The client gets one `+OK`,
+  after the last `SET` commits, and other connections can execute between the `SET`s.
+- Why: it is the bug the ADR names, at the server layer, without breaking the reply count (which
+  would make the test fail on a framing error rather than on its own check).
+- Alternatives considered: replying `+OK` once per pair (the client's replies go out of step, and
+  the test would fail for that reason).
+
+### 2026-12-21 · Step 4.3 · The manual test's active-expiry step watches the idle executor, not single slices
+- Decision: step 11 of ADR-009's manual test (section 14) is run as: freeze the clock, load
+  100,000 keys with `PX 1000`, `status` (100,000 in the volatile set), `clock advance 2000`, then
+  `PING` from another window and `status` at once. The set is empty by the next `status`, under a
+  second later, and `PING` answers at once. The step no longer asks to watch `expire` remove at most
+  32 keys per slice.
+- Why: a dry run of the manual test showed that an idle executor that finds expired keys runs slices
+  back to back (ADR-009, decision 4: "back to back with inbox checks between them while idle and
+  removing more than 25%"), so it removes all 100,000 before anyone can type `expire`, which then
+  finds nothing. The 32-per-slice budget is checked by `ActiveExpiryTest.oneSliceExaminesAtMostTheBudget`
+  (planted E5), not by hand. Steps 1 to 10 gave exactly the outputs section 14 expects, on both
+  layers.
+- Alternatives considered: making the console's `clock advance` hold off idle slices (a test-only
+  mode that would show something production never does).

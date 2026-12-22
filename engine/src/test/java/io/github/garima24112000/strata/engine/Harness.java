@@ -18,8 +18,13 @@ import java.util.function.Function;
 final class Harness implements AutoCloseable {
     static final Duration LIMIT = Duration.ofSeconds(10);
 
+    /** The time the harness's clock starts at (epoch ms; any fixed value would do). */
+    static final long START = 1_000_000_000L;
+
     /** The controllable stage, or null when the harness was built with another stage. */
     final ControllableCommitStage stage;
+    /** The executor's clock: frozen at {@link #START} until a test moves it. */
+    final ManualClock clock;
     private final CommitStage commitStage;
     final CommandExecutor executor;
     final List<Throwable> fatals = new CopyOnWriteArrayList<>();
@@ -29,10 +34,26 @@ final class Harness implements AutoCloseable {
     }
 
     Harness(CommitStage commitStage) {
+        this(commitStage, settings(ManualClock.frozenAt(START)));
+    }
+
+    /**
+     * {@code settings} must use a {@link ManualClock}. Tests get deterministic expiry: a fixed seed,
+     * and an idle tick of one hour, so an idle executor runs no slice unless a test asks for one
+     * ({@link CommandExecutor#expireSlices}) or a slice before it removed more than 25%.
+     */
+    Harness(CommitStage commitStage, ExecutorSettings settings) {
         this.commitStage = commitStage;
         this.stage = commitStage instanceof ControllableCommitStage c ? c : null;
-        this.executor = new CommandExecutor(commitStage, fatals::add);
+        this.clock = (ManualClock) settings.clock();
+        this.executor = new CommandExecutor(commitStage, fatals::add, settings);
         executor.start();
+    }
+
+    /** The settings {@link #Harness(CommitStage)} uses, with {@code clock}. */
+    static ExecutorSettings settings(ManualClock clock) {
+        return ExecutorSettings.defaults().withClock(clock).withSeed(42).withIdleTick(Duration.ofHours(1))
+                .withLog(message -> { });
     }
 
     Client client() {
@@ -71,6 +92,41 @@ final class Harness implements AutoCloseable {
         sync();
         stage.releaseAll();
         sync();
+    }
+
+    /** The committed entry for {@code key} (expired or not), or null. */
+    StoreView.Entry committedEntry(String key) {
+        return view(v -> v.committedEntries().get(Cmd.key(key)));
+    }
+
+    /** The overlay entry for {@code key}, or null. */
+    StoreView.PendingEntry overlayEntry(String key) {
+        return view(v -> v.overlay().get(Cmd.key(key)));
+    }
+
+    int volatileCount() {
+        return view(StoreView::volatileCount);
+    }
+
+    StoreView.ExpiryStats expiryStats() {
+        return view(StoreView::expiryStats);
+    }
+
+    /** Runs {@code n} expiry slices on the executor now and returns their counts. */
+    List<StoreView.Slice> slices(int n) {
+        try {
+            return executor.expireSlices(n).get(LIMIT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        } catch (ExecutionException | TimeoutException e) {
+            throw new AssertionError("expiry slices failed", e);
+        }
+    }
+
+    /** The records submitted to the stage, in order (paused stage only). */
+    List<CommitRecord> submitted() {
+        return stage.submittedRecords();
     }
 
     int held(Client c) {

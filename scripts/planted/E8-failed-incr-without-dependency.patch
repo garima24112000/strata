@@ -1,0 +1,22 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index f637ba8..aecf916 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -807,7 +807,7 @@ public final class CommandExecutor implements AutoCloseable {
+         long current = 0;
+         if (l.value() != null) {
+             if (!StrictInteger.isValid(l.value())) {
+-                return read(new Result.Err(NOT_AN_INTEGER), l.dependency());
++                return read(new Result.Err(NOT_AN_INTEGER), NONE);
+             }
+             current = StrictInteger.parse(l.value());
+         }
+@@ -815,7 +815,7 @@ public final class CommandExecutor implements AutoCloseable {
+         try {
+             result = Math.addExact(current, c.by());
+         } catch (ArithmeticException overflow) {
+-            return read(new Result.Err(OVERFLOW), l.dependency());
++            return read(new Result.Err(OVERFLOW), NONE);
+         }
+         byte[] digits = Long.toString(result).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+         long at = l.value() == null ? Expiry.NONE : l.at();

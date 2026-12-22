@@ -51,15 +51,15 @@ public final class Session {
 
     /**
      * One admitted command's place in the gate: its result, the seq that must be committed before
-     * the result may leave (0 for none), its own seq (0 for none) and its position.
+     * the result may leave (0 for none), its own seq (0 for none), its position and its time.
      */
-    record Slot(Result result, long dependency, long seq, long position, boolean closeConnection, Ticket ticket) {
-        Slot(Result result, long dependency, long seq, long position, boolean closeConnection) {
-            this(result, dependency, seq, position, closeConnection, Ticket.NONE);
+    record Slot(Result result, long dependency, long seq, long position, long time, boolean closeConnection, Ticket ticket) {
+        Slot(Result result, long dependency, long seq, long position, long time, boolean closeConnection) {
+            this(result, dependency, seq, position, time, closeConnection, Ticket.NONE);
         }
 
         Slot with(Ticket t) {
-            return new Slot(result, dependency, seq, position, closeConnection, t);
+            return new Slot(result, dependency, seq, position, time, closeConnection, t);
         }
     }
 }

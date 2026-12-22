@@ -7,14 +7,16 @@ client histories.
 
 ## Status
 
-Section 3, the event-loop server, in review (Section 2 is merged). The I/O model and the rules for ordering,
+Section 4, expiry, counters and atomic multi-key writes, is built and awaiting review (Sections 2
+and 3 are merged): time and expiry, counters, `MGET`, and `MSET` as one write
+([ADR-009](docs/adr/009-expiry-counters-mset.md)). The I/O model and the rules for ordering,
 visibility and commit are decided ([ADR-002](docs/adr/002-io-model.md),
 [ADR-003](docs/adr/003-ordering-visibility-commit.md)). The `protocol` module has an incremental
 RESP2 parser and a canonical encoder ([ADR-008](docs/adr/008-resp2-parser.md)). The `engine`
 module executes commands on one executor thread, holds uncommitted writes in a pending overlay, and
 releases each reply only after what it depends on is committed. The `server` module is a RESP2
-server for `PING`, `ECHO`, `GET`, `SET`, `DEL`, `EXISTS` and `QUIT`
-([compatibility](docs/compatibility.md)), with every bound of ADR-002, and two connection layers
+server for `PING`, `ECHO`, `GET`, `SET` (with `NX`, `XX`, `EX`, `PX`), `DEL`, `EXISTS`, `EXPIRE`,
+`PEXPIRE`, `TTL`, `PTTL`, `PERSIST`, `INCR`, `DECR`, `INCRBY`, `MGET`, `MSET` and `QUIT` ([compatibility](docs/compatibility.md)), with every bound of ADR-002, and two connection layers
 ([ADR-001](docs/adr/001-server.md), accepted): a NIO event loop (the default) and virtual threads
 (`--server threads`). The whole server suite runs against both; the event loop limits what one
 connection gets in each turn (64 commands, 256 replies, 16 KiB read, 64 KiB written), values chosen
@@ -24,7 +26,9 @@ section 6); the choice compares these two implementations only. Its commit stage
 once and **persists nothing**: every write is lost when the server stops. It is tested with
 `redis-cli` and Jedis, and compared byte for byte with a real `redis-server` by `scripts/compat.sh`
 (below), against both connection layers; every difference found is fixed or listed in
-compatibility.md. Planted bugs (41 so far)
+compatibility.md. Array replies are streamed element by element, so a reply larger than the heap
+(an `MGET` naming one 64 MiB value 40 times) is written without being held whole. An `MSET` is one
+write: no reader sees part of it, and a failed commit leaves none of it. Planted bugs (70 so far)
 are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
 about performance or durability.
 
@@ -48,8 +52,12 @@ $ redis-cli -p 6380 set greeting hello
 OK
 $ redis-cli -p 6380 get greeting
 "hello"
-$ redis-cli -p 6380 set a b EX 10
-(error) ERR SET option EX is not supported yet; only SET key value is
+$ redis-cli -p 6380 mset a 1 b 2
+OK
+$ redis-cli -p 6380 mget a b missing
+1) "1"
+2) "2"
+3) (nil)
 ```
 
 Bounds ([ADR-002](docs/adr/002-io-model.md), section 4, and [ADR-008](docs/adr/008-resp2-parser.md)),
@@ -79,9 +87,14 @@ It runs the default connection layer, the event loop; add `--server threads` to 
 the virtual-thread server. It prints the layer at start.
 
 Type one command per line: `status`, `pause`, `resume`, `release [SEQ]`, `delay MS`,
-`fail [SEQ]`, `help`, `quit`. `status` shows the stage's mode, the commit point, the last assigned
-seq, the failure point, the pending seqs, the overlay's keys with their seqs, the replies held for
-each connection, and the credits. An unknown command prints a message and changes nothing. For
+`fail [SEQ]`, `clock`, `clock freeze`, `clock advance MS`, `clock back MS`, `clock real`,
+`expire [N]`, `help`, `quit`. `status` shows the stage's mode, the commit point, the last assigned
+seq, the failure point, the pending seqs, the overlay's keys with their seqs and expiries, the
+replies held for each connection, the executor's time, the number of keys with an expiry, and the
+credits. The executor's clock follows the wall clock until `clock freeze`; `clock advance` and
+`clock back` then move it (time never goes back for the executor: the floor holds it), `clock real`
+returns to the wall clock and prints how long the executor's time will stand still, and `expire`
+runs active-expiry slices at once and prints what they removed. An unknown command prints a message and changes nothing. For
 example, in the console type `pause`; then `redis-cli -p 6380 set k v` waits; `release` lets
 its `OK` through. After `fail`, held writes get `-UNCERTAIN ...` and later writes `-READONLY ...`
 until the server restarts.
@@ -180,6 +193,20 @@ ADR-001's rule needs at least 4.
 On another machine the numbers differ, but the event loop should be about a third faster than
 virtual threads with 50 clients, and pipelined the two should be within about 10% of each other
 (so far the event loop has been 6–9% below virtual threads for pipelined `GET`).
+
+## Benchmark one command with a million keys
+
+`scripts/bench-multikey.sh` measures how long one command naming 1,048,575 keys (a 14.7 MB
+request) holds up a `PING` on another connection: `EXISTS`, `MGET`, `MSET` (524,287 pairs) and
+`DEL`, 3 rounds, against
+both connection layers and a real `redis-server` (persistence off), each as its own process. It
+takes about 2 minutes, needs `redis-server`, and writes everything to
+`build/bench-multikey/<commit>-<time>/`. A run where another process used more than 20% of a core
+is flagged BUSY. Compare with the results log (dc0098a; 8e26d0d for `MSET`).
+
+```
+scripts/bench-multikey.sh
+```
 
 ## Troubleshooting
 
