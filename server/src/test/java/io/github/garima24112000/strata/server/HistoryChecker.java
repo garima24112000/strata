@@ -56,6 +56,10 @@ import java.util.TreeMap;
  *       positions matches neither; its pairs are compared as a set, a field given twice being an error;
  *   <li>a push, a pop and {@code LRANGE} are judged on the whole list at their position (ADR-010), and
  *       {@code -WRONGTYPE} is a fact about the value found there, so it depends on that value's write;
+ *   <li>{@code DBSIZE} depends on every write at or below its position; it lies between the live keys and the
+ *       live plus expired keys there, because the history does not say when an expired key was removed;
+ *   <li>{@code INFO} shows its own position as the last assigned seq, a commit point C at or below it (F - 1
+ *       once it reports the failure), and the keys of the state at C: committed state, never a pending write;
  *   <li>counted over the whole history, whatever the states say: no element is returned by more pops
  *       than the number of times it was pushed.
  * </ul>
@@ -333,6 +337,14 @@ final class HistoryChecker {
                 Entry e = live(state, n.key(), t);
                 return e == null ? new Result.Int(0) : e.hash() == null ? WRONG_TYPE : new Result.Int(e.hash().size());
             }));
+            case Command.DbSize d -> {
+                dbSize(op);
+                return;
+            }
+            case Command.Info i -> {
+                info(op);
+                return;
+            }
             case Command.Mset m -> allowed.addAll(write(op, Result.OK)); // always a seq, like a plain SET
             case Command.Mget m -> allowed.addAll(read(op, m.keys(), (state, t) -> {
                 byte[][] values = new byte[m.keys().size()][];
@@ -366,6 +378,54 @@ final class HistoryChecker {
             problems.add("client " + op.client() + " command " + op.index() + " " + describe(op.command()) + " at seq "
                     + op.seq() + ", position " + op.position() + ", time " + op.time() + ": received " + op.received()
                     + ", expected one of " + allowed);
+        }
+    }
+
+    /** Whether {@code n} may be the number of keys in {@code state} at {@code t}: expired ones may be counted or not. */
+    private static boolean countsKeys(Map<Key, Entry> state, long t, long n) {
+        return state.keySet().stream().filter(k -> live(state, k, t) != null).count() <= n && n <= state.size();
+    }
+
+    private void dbSize(Op op) {
+        boolean afterFailure = failure != 0 && op.position() >= failure;
+        Map<Key, Entry> state = states.get((int) (afterFailure ? failure - 1 : op.position()));
+        Result uncertain = new Result.Err("UNCERTAIN persistence failed at seq " + failure
+                + "; this reply depended on a write at or after it");
+        if (op.received() instanceof Result.Int(long n) && countsKeys(state, op.time(), n)
+                || afterFailure && op.received().equals(uncertain)) {
+            return;
+        }
+        long live = state.keySet().stream().filter(k -> live(state, k, op.time()) != null).count();
+        problems.add("client " + op.client() + " command " + op.index() + " DBSIZE at position " + op.position() + ", time "
+                + op.time() + ": received " + op.received() + ", expected " + live + " to " + state.size()
+                + (afterFailure ? ", or " + uncertain : ""));
+    }
+
+    private void info(Op op) {
+        String where = "client " + op.client() + " command " + op.index() + " INFO at position " + op.position() + ": ";
+        if (!(op.received() instanceof Result.Bulk(byte[] text))) {
+            problems.add(where + "received " + op.received());
+            return;
+        }
+        Map<String, String> fields = new HashMap<>();
+        new String(text, StandardCharsets.UTF_8).lines().filter(l -> l.contains(":"))
+                .forEach(l -> fields.put(l.substring(0, l.indexOf(':')), l.substring(l.indexOf(':') + 1)));
+        long last = Long.parseLong(fields.get("last_assigned_seq"));
+        long commit = Long.parseLong(fields.get("commit_point"));
+        long pending = Long.parseLong(fields.get("pending_writes"));
+        long failed = Long.parseLong(fields.get("failed_from_seq"));
+        boolean readOnly = fields.get("read_only").equals("1");
+        if (last != op.position() || commit > last || (failed != 0 && failed != failure) || readOnly != (failed != 0)
+                || pending != (readOnly ? 0 : last - commit) || (readOnly && commit != failure - 1)
+                || (failure != 0 && commit >= failure)) {
+            problems.add(where + "its persistence fields do not fit the history: " + fields);
+            return;
+        }
+        String db0 = fields.getOrDefault("db0", "keys=0,expires=0"); // an empty database has no line
+        long keys = Long.parseLong(db0.substring("keys=".length(), db0.indexOf(',')));
+        if (!countsKeys(states.get((int) commit), op.time(), keys)) {
+            problems.add(where + "it shows " + db0 + ", but " + states.get((int) commit).size()
+                    + " keys, live or expired, are in the state at its commit point " + commit);
         }
     }
 
@@ -647,7 +707,11 @@ final class HistoryChecker {
         switch (w.command()) {
             case Command.Set s -> state.put(s.key(), new Entry(s.value(),
                     s.ttl() == 0 ? Expiry.NONE : at(s.ttl(), s.unit(), w.time())));
-            case Command.Del d -> d.keys().forEach(state::remove);
+            case Command.Del d -> d.keys().forEach(k -> {
+                if (live(state, k, w.time()) != null) { // an expired key is absent to DEL, and may still be counted
+                    state.remove(k);
+                }
+            });
             case Command.Mset m -> m.pairs().forEach(p -> state.put(p.key(), new Entry(p.value(), Expiry.NONE))); // the last value wins
             case Command.Expire x -> {
                 long at = at(x.amount(), x.unit(), w.time());
@@ -781,6 +845,8 @@ final class HistoryChecker {
             case Command.HashGet g -> "HGET " + g.key() + " " + g.field();
             case Command.HashGetAll g -> "HGETALL " + g.key();
             case Command.HashLength n -> "HLEN " + n.key();
+            case Command.DbSize d -> "DBSIZE";
+            case Command.Info i -> "INFO " + i.sections();
             case Command.Ping p -> "PING";
             case Command.Echo e -> "ECHO";
             case Command.Quit q -> "QUIT";

@@ -424,4 +424,60 @@ class HistoryCheckerTest {
         assertEquals(1, HistoryChecker.check(List.of(first, failed, new Op(1, 0, hgetall("h"), elements("f", "1", "g", "2"), 0, 2)),
                 2).size());
     }
+
+    /** A DBSIZE lies between the live keys and the live plus expired keys at its position. */
+    @Test
+    void aDbsizeOutsideItsRangeIsCaught() {
+        List<Op> writes = List.of(
+                new Op(0, 0, set("a", "1"), Result.OK, 1, 1, 1_000),
+                new Op(0, 1, setPx("b", "1", 10), Result.OK, 2, 2, 1_000),
+                new Op(0, 2, set("c", "1"), Result.OK, 3, 3, 1_000),
+                new Op(0, 3, new Command.Del(List.of(k("a"), k("b"))), new Result.Int(1), 4, 4, 1_020)); // b had expired
+        for (long n = 0; n <= 5; n++) {
+            List<Op> ops = new java.util.ArrayList<>(writes);
+            ops.add(new Op(1, 0, new Command.DbSize(), new Result.Int(n), 0, 3, 1_005));
+            ops.add(new Op(1, 1, new Command.DbSize(), new Result.Int(Math.min(n, 2)), 0, 4, 1_020)); // c, and b until it is removed
+            int expected = (n == 3 ? 0 : 1) + (n >= 1 ? 0 : 1);
+            List<String> problems = HistoryChecker.check(ops, 0);
+            assertEquals(expected, problems.size(), n + ": " + problems);
+        }
+    }
+
+    /** After the failure point: uncertain, or the count of the committed keys; never a key of a failed write. */
+    @Test
+    void aDbsizeThatCountsAFailedWriteIsCaught() {
+        Op first = new Op(0, 0, set("a", "1"), Result.OK, 1, 1);
+        Op failed = new Op(0, 1, set("b", "1"), UNCERTAIN_W, 2, 2);
+        assertEquals(List.of(), HistoryChecker.check(List.of(first, failed, new Op(1, 0, new Command.DbSize(), UNCERTAIN_D, 0, 2),
+                new Op(1, 1, new Command.DbSize(), new Result.Int(1), 0, 2)), 2));
+        assertEquals(1, HistoryChecker.check(List.of(first, failed, new Op(1, 0, new Command.DbSize(), new Result.Int(2), 0, 2)),
+                2).size());
+    }
+
+    private static Op info(long position, long commit, long pending, long failed, String keyspace) {
+        return new Op(1, 0, new Command.Info(java.util.Set.of()), bulk("# Persistence\r\nlast_assigned_seq:" + position
+                + "\r\ncommit_point:" + commit + "\r\npending_writes:" + pending + "\r\nread_only:" + (failed == 0 ? 0 : 1)
+                + "\r\nfailed_from_seq:" + failed + "\r\n\r\n# Keyspace\r\n" + keyspace), 0, position);
+    }
+
+    /** INFO shows the keys at its commit point, not at its position. */
+    @Test
+    void anInfoThatShowsPendingStateIsCaught() {
+        List<Op> writes = List.of(
+                new Op(0, 0, set("a", "1"), Result.OK, 1, 1),
+                new Op(0, 1, set("b", "1"), UNCERTAIN_W, 2, 2));
+        for (Op right : List.of(info(2, 1, 1, 0, "db0:keys=1,expires=0\r\n"), info(2, 0, 2, 0, ""),
+                info(2, 1, 0, 2, "db0:keys=1,expires=0\r\n"))) {
+            assertEquals(List.of(), HistoryChecker.check(List.of(writes.get(0), writes.get(1), right), 2));
+        }
+        for (Op wrong : List.of(
+                info(2, 1, 1, 0, "db0:keys=2,expires=0\r\n"), // counts the pending key
+                info(2, 1, 0, 0, "db0:keys=1,expires=0\r\n"), // hides the pending write
+                info(1, 1, 1, 0, "db0:keys=1,expires=0\r\n"), // a pending write that is not there
+                info(2, 2, 0, 0, "db0:keys=2,expires=0\r\n"), // a commit point past the failure
+                info(2, 0, 0, 2, ""))) {                      // read-only, but the commit point is not F - 1
+            List<String> problems = HistoryChecker.check(List.of(writes.get(0), writes.get(1), wrong), 2);
+            assertEquals(1, problems.size(), wrong + ": " + problems);
+        }
+    }
 }

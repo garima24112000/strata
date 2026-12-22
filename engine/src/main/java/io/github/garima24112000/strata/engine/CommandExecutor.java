@@ -112,6 +112,13 @@ public final class CommandExecutor implements AutoCloseable {
     private long lastAssigned;
     private long commitPoint;
     private long failurePoint = NONE;
+    /**
+     * The keys in the state after every write executed so far, for {@code DBSIZE}: committed entries, expired
+     * ones not yet removed included, as the pending writes leave them. A commit does not change it.
+     */
+    private long keys;
+    /** Commands executed, requests refused without being executed not counted (for {@code INFO}). */
+    private long commandsProcessed;
     /** Slots in every session's gate, held or not yet released. */
     private long heldSlots;
 
@@ -195,6 +202,7 @@ public final class CommandExecutor implements AutoCloseable {
         this.random = new SplittableRandom(settings.seed());
         this.nextIdleSliceNanos = System.nanoTime() + settings.idleTick().toNanos();
         this.committed = start.store();
+        this.keys = committed.size();
         this.lastAssigned = start.lastSeq();
         this.commitPoint = start.lastSeq();
         this.reportedProgress.set(start.lastSeq()); // a failure at the first new seq is lastSeq + 1
@@ -514,7 +522,7 @@ public final class CommandExecutor implements AutoCloseable {
             seen++;
             if (now > e.at()) {
                 if (removable(e.key(), e.at())) {
-                    committed.removeExpired(e.key());
+                    removeExpired(e.key());
                     removed++;
                 } else {
                     blocked++;
@@ -543,6 +551,12 @@ public final class CommandExecutor implements AutoCloseable {
         }
         CommitRecord head = pendingLog.peekFirst();
         return head == null || head.time() > at;
+    }
+
+    /** Removes an entry that {@link #removable} allows: it has no overlay entry, so it was counted. */
+    private void removeExpired(Key key) {
+        committed.removeExpired(key);
+        keys--;
     }
 
     /** Reads the clock and moves the floor (ADR-009, section 1); logs jumps of more than 1 s. */
@@ -788,6 +802,9 @@ public final class CommandExecutor implements AutoCloseable {
                 }
                 yield read(new Result.Int(count), dependency);
             }
+            // Every key counts, so every pending write is a dependency; none is pending after a failure.
+            case Command.DbSize d -> read(new Result.Int(keys), pendingLog.isEmpty() ? NONE : lastAssigned);
+            case Command.Info i -> other(new Result.Bulk(settings.info().of(i, engineInfo())), false);
             case Command.Set s -> failurePoint != NONE ? rejected() : set(s);
             case Command.Del d -> failurePoint != NONE ? rejected() : delete(d.keys());
             case Command.Expire x -> failurePoint != NONE ? rejected() : expire(x);
@@ -799,6 +816,9 @@ public final class CommandExecutor implements AutoCloseable {
             case Command.HashSet s -> failurePoint != NONE ? rejected() : hashSet(s);
             case Command.HashDelete d -> failurePoint != NONE ? rejected() : hashDelete(d);
         };
+        if (!(command instanceof Command.Reject) && (failurePoint == NONE || !command.writeClass())) {
+            commandsProcessed++;
+        }
         if (slot.seq() != NONE) {
             pendingTickets.addLast(ticket); // write() added the record; the two deques stay in step
         }
@@ -806,6 +826,12 @@ public final class CommandExecutor implements AutoCloseable {
         session.gate.addLast(slot.with(ticket));
         heldSlots++;
         releaseHead(session);
+    }
+
+    /** ADR-010, section 7: what {@code INFO} may show of the engine; keys in committed state only. */
+    private EngineInfo engineInfo() {
+        return new EngineInfo(lastAssigned, commitPoint, pendingLog.size(), failurePoint, committed.size(),
+                committed.volatileCount(), lazilyRemoved + removedBySlices, commandsProcessed);
     }
 
     /** ADR-009, section 5: the expiry is checked before the condition, as in Redis. */
@@ -1169,7 +1195,10 @@ public final class CommandExecutor implements AutoCloseable {
         CommitRecord record = new CommitRecord(seq, now, effects, bytes);
         pendingLog.addLast(record);
         for (int i = 0; i < effects.size(); i++) {
-            overlay.put(effects.get(i).key(), entries.get(i));
+            Key key = effects.get(i).key();
+            PendingValue before = overlay.put(key, entries.get(i));
+            boolean counted = before != null ? !before.deleted() : committed.find(key) != null;
+            keys += (entries.get(i).deleted() ? 0 : 1) - (counted ? 1 : 0);
         }
         stage.submit(record);
         return new Session.Slot(result, seq, seq, seq, now, false);
@@ -1253,7 +1282,7 @@ public final class CommandExecutor implements AutoCloseable {
         }
         if (!Expiry.live(found.at(), now)) {
             if (removable(key, found.at())) {
-                committed.removeExpired(key);
+                removeExpired(key);
                 lazilyRemoved++;
             }
             return ABSENT;
@@ -1294,6 +1323,7 @@ public final class CommandExecutor implements AutoCloseable {
             ticketSettled(t); // discarded: its pending-write credit returns at once (ADR-003, section 6)
         }
         overlay.clear();
+        keys = committed.size();
         slicesBlocked = false;
         releaseWaiting();
     }
@@ -1376,6 +1406,9 @@ public final class CommandExecutor implements AutoCloseable {
             if (!pendingLog.isEmpty() || !overlay.isEmpty()) {
                 problems.add("the pending log or overlay is not empty after the failure");
             }
+            if (keys != committed.size()) {
+                problems.add("after the failure " + keys + " keys are counted, but " + committed.size() + " are committed");
+            }
             return problems;
         }
         String storeProblem = committed.check();
@@ -1413,6 +1446,13 @@ public final class CommandExecutor implements AutoCloseable {
         }
         if (expected != lastAssigned + 1) {
             problems.add("pending log ends at " + (expected - 1) + " but the last assigned seq is " + lastAssigned);
+        }
+        long counted = committed.size();
+        for (Map.Entry<Key, StoreView.PendingEntry> e : latest.entrySet()) {
+            counted += (e.getValue().deleted() ? 0 : 1) - (committed.find(e.getKey()) == null ? 0 : 1);
+        }
+        if (keys != counted) {
+            problems.add(keys + " keys are counted, but the committed entries and the pending log give " + counted);
         }
         if (!latest.keySet().equals(overlay.keySet())) {
             problems.add("overlay keys " + overlay.keySet() + " differ from the pending log's " + latest.keySet());

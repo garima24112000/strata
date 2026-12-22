@@ -23,7 +23,7 @@ import net.jqwik.api.statistics.Statistics;
  * sessions and three keys mix SET (plain, NX, XX, with or without PX/EX; values that are integers,
  * near either end of 64 bits, or not integers), GET, MGET, DEL, EXISTS, EXPIRE, PEXPIRE, PERSIST,
  * TTL, PTTL, INCR, DECR, INCRBY (small, or by either extreme), MSET (a key may be named twice), LPUSH, RPUSH,
- * LPOP, RPOP (with and without a count), LRANGE, LLEN, HSET, HGET, HDEL, HGETALL, HLEN (ADR-010; the
+ * LPOP, RPOP (with and without a count), LRANGE, LLEN, HSET, HGET, HDEL, HGETALL, HLEN, DBSIZE (ADR-010; the
  * same keys, so types collide, and lists and hashes empty often) and PING with commit-stage steps,
  * clock steps (forward and back 0 to 5,000 ms) and expiry-slice steps, against {@link ExpiryModel}.
  *
@@ -37,7 +37,7 @@ import net.jqwik.api.statistics.Statistics;
 class ExpiryProperties {
 
     enum Op { SET, GET, DEL, EXISTS, EXPIRE, PEXPIRE, PERSIST, TTL, PTTL, PING, INCR, DECR, INCRBY, MGET, MSET,
-        LPUSH, RPUSH, LPOP, RPOP, LRANGE, LLEN, HSET, HGET, HDEL, HGETALL, HLEN }
+        LPUSH, RPUSH, LPOP, RPOP, LRANGE, LLEN, HSET, HGET, HDEL, HGETALL, HLEN, DBSIZE }
 
     sealed interface Step permits Send, Release, ReleaseAll, Fail, Clock, Slices {
     }
@@ -69,7 +69,8 @@ class ExpiryProperties {
 
     record Coverage(boolean expiredPendingRead, boolean expiredCommittedRead, boolean failure, boolean noOpWrite,
             boolean removed, boolean counterError, boolean counterKeepingAnExpiry, boolean msetRepeatedKey,
-            boolean wrongType, boolean listEmptied, boolean popOfAPendingList, boolean hashEmptied, boolean readOfAPendingHash) {
+            boolean wrongType, boolean listEmptied, boolean popOfAPendingList, boolean hashEmptied, boolean readOfAPendingHash,
+            boolean dbsizeOfPendingKeys) {
     }
 
     private static final Arbitrary<List<String>> KEYS = Arbitraries.of("a", "b", "c").list()
@@ -97,7 +98,8 @@ class ExpiryProperties {
                 Tuple.of(6 * hashes, Op.HSET), Tuple.of(2 * hashes, Op.HGET), Tuple.of(6 * hashes, Op.HDEL),
                 Tuple.of(5 * hashes, Op.HGETALL), Tuple.of(hashes, Op.HLEN),
                 Tuple.of(5, Op.DEL), Tuple.of(5, Op.EXISTS), Tuple.of(6, Op.EXPIRE), Tuple.of(12, Op.PEXPIRE),
-                Tuple.of(5, Op.PERSIST), Tuple.of(5, Op.TTL), Tuple.of(5, Op.PTTL), Tuple.of(3, Op.PING));
+                Tuple.of(5, Op.PERSIST), Tuple.of(5, Op.TTL), Tuple.of(5, Op.PTTL), Tuple.of(3, Op.PING),
+                Tuple.of(5, Op.DBSIZE));
         Arbitrary<Step> send = Combinators.combine(
                 Arbitraries.integers().between(0, 3), op, KEYS,
                 Arbitraries.frequency(Tuple.of(60, 0), Tuple.of(20, 1), Tuple.of(20, 2)),
@@ -141,6 +143,8 @@ class ExpiryProperties {
         Statistics.label("pop of a pending list").collect(c.popOfAPendingList() ? "yes" : "no");
         Statistics.label("hash emptied by HDEL").collect(c.hashEmptied() ? "yes" : "no");
         Statistics.label("HGETALL of a pending hash").collect(c.readOfAPendingHash() ? "yes" : "no");
+        Statistics.label("DBSIZE that counts pending keys").collect(c.dbsizeOfPendingKeys() ? "yes" : "no");
+        Statistics.label("DBSIZE that counts pending keys").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
         Statistics.label("hash emptied by HDEL").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
         Statistics.label("HGETALL of a pending hash").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
         Statistics.label("WRONGTYPE").coverage(cov -> cov.check("yes").percentage(p -> p >= 5));
@@ -182,7 +186,8 @@ class ExpiryProperties {
         }
         return new Coverage(model.sawExpiredPendingRead, model.sawExpiredCommittedRead, model.sawFailure, model.sawNoOpWrite,
                 removed, model.sawCounterError, model.sawCounterKeepingAnExpiry, model.sawMsetRepeatedKey, model.sawWrongType,
-                model.sawListEmptied, model.sawPopOfAPendingList, model.sawHashEmptied, model.sawReadOfAPendingHash);
+                model.sawListEmptied, model.sawPopOfAPendingList, model.sawHashEmptied, model.sawReadOfAPendingHash,
+                model.sawDbsizeOfPendingKeys);
     }
 
     private static void apply(Step step, int index, int sessions, Harness h, ManualClock clock, List<Client> clients,
@@ -239,6 +244,10 @@ class ExpiryProperties {
                     case PING -> {
                         client.send(Cmd.ping());
                         model.ping(now, session);
+                    }
+                    case DBSIZE -> {
+                        client.send(Cmd.dbsize());
+                        model.dbsize(now, session);
                     }
                     case INCR -> {
                         client.send(Cmd.incr(key));
@@ -375,7 +384,7 @@ class ExpiryProperties {
             List<Reply> replies = clients.get(i).replies();
             List<ExpiryModel.Out> got = new ArrayList<>();
             for (int r = 0; r < replies.size(); r++) {
-                got.add(out(replies.get(r), r < want.size() && want.get(r).text().startsWith("*{")));
+                got.add(out(replies.get(r), r < want.size() ? want.get(r).text() : ""));
             }
             assertEquals(want, got, "replies of session " + i + " " + when);
         }
@@ -442,9 +451,17 @@ class ExpiryProperties {
         return held;
     }
 
-    /** {@code hash}: the model expects {@code HGETALL}'s pairs, whose order is not defined. */
-    private static ExpiryModel.Out out(Reply r, boolean hash) {
-        if (hash && r.result() instanceof Result.Array) {
+    /**
+     * The reply as the model writes it, given what the model expects: "*{" for {@code HGETALL}'s pairs, whose
+     * order is not defined; "#least..most" for {@code DBSIZE}, which becomes that text if it lies in the range.
+     */
+    private static ExpiryModel.Out out(Reply r, String expected) {
+        if (expected.startsWith("#") && r.result() instanceof Result.Int(long n)) {
+            String[] ends = expected.substring(1).split("\\.\\.");
+            boolean within = Long.parseLong(ends[0]) <= n && n <= Long.parseLong(ends[1]);
+            return new ExpiryModel.Out(within ? expected : ":" + n, r.seq(), r.position(), r.time());
+        }
+        if (expected.startsWith("*{") && r.result() instanceof Result.Array) {
             return new ExpiryModel.Out("*" + Cmd.pairs(r.result()), r.seq(), r.position(), r.time());
         }
         String text = switch (r.result()) {

@@ -6,7 +6,7 @@ import java.util.Map;
 /**
  * A read-only view of the executor's state, given to a task run with {@link CommandExecutor#call}.
  * Valid only while that task runs, on the executor thread. The maps and lists it returns are
- * copies. Used by tests, the manual test server's status line, and later by {@code INFO}.
+ * copies. Used by tests and the manual test server's status line.
  */
 public interface StoreView {
 

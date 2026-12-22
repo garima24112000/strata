@@ -394,6 +394,24 @@ public sealed interface Command {
         }
     }
 
+    /**
+     * {@code DBSIZE} (ADR-010, section 7): the keys in the state at this position, pending writes
+     * included; an expired key counts until it is removed, as in Redis.
+     */
+    record DbSize() implements Command {
+    }
+
+    /**
+     * {@code INFO [section ...]} (ADR-010, section 7): committed state only, so it never waits.
+     *
+     * @param sections the sections asked for, as sent but in lower case; empty for the default
+     */
+    record Info(java.util.Set<String> sections) implements Command {
+        public Info {
+            sections = java.util.Set.copyOf(sections);
+        }
+    }
+
     /** {@code QUIT}: replies {@code +OK}, after which the connection closes. */
     record Quit() implements Command {
     }

@@ -5,7 +5,7 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * The executor's clock and active-expiry settings (ADR-009, sections 1 and 4).
+ * The executor's clock and active-expiry settings (ADR-009, sections 1 and 4), and its {@code INFO} text.
  *
  * @param clock where the time comes from; {@link Clock#SYSTEM} in production
  * @param sliceSize entries sampled per expiry slice (32)
@@ -17,9 +17,10 @@ import java.util.function.Consumer;
  *     before the next slice (100 ms)
  * @param seed the seed of the sampling's random source
  * @param log where clock jumps are reported (one line each)
+ * @param info writes {@code INFO}'s reply; the server adds what the engine does not know (ADR-010, section 7)
  */
 public record ExecutorSettings(Clock clock, int sliceSize, int sliceInterval, int probeInterval, Duration idleTick,
-        long seed, Consumer<String> log) {
+        long seed, Consumer<String> log, EngineInfo.Text info) {
 
     public static final int DEFAULT_SLICE_SIZE = 32;
     public static final int DEFAULT_SLICE_INTERVAL = 8;
@@ -30,6 +31,7 @@ public record ExecutorSettings(Clock clock, int sliceSize, int sliceInterval, in
         Objects.requireNonNull(clock, "clock");
         Objects.requireNonNull(idleTick, "idleTick");
         Objects.requireNonNull(log, "log");
+        Objects.requireNonNull(info, "info");
         if (sliceSize < 1 || sliceInterval < 1 || probeInterval < sliceInterval) {
             throw new IllegalArgumentException("slice size and interval must be positive, and the probe interval at least the interval");
         }
@@ -42,26 +44,31 @@ public record ExecutorSettings(Clock clock, int sliceSize, int sliceInterval, in
     public static ExecutorSettings defaults() {
         System.Logger logger = System.getLogger("strata.executor");
         return new ExecutorSettings(Clock.SYSTEM, DEFAULT_SLICE_SIZE, DEFAULT_SLICE_INTERVAL, DEFAULT_PROBE_INTERVAL,
-                DEFAULT_IDLE_TICK, System.nanoTime(), message -> logger.log(System.Logger.Level.WARNING, message));
+                DEFAULT_IDLE_TICK, System.nanoTime(), message -> logger.log(System.Logger.Level.WARNING, message),
+                EngineInfo.Text.ENGINE_ONLY);
     }
 
     public ExecutorSettings withClock(Clock c) {
-        return new ExecutorSettings(c, sliceSize, sliceInterval, probeInterval, idleTick, seed, log);
+        return new ExecutorSettings(c, sliceSize, sliceInterval, probeInterval, idleTick, seed, log, info);
     }
 
     public ExecutorSettings withSlices(int size, int interval, int probe) {
-        return new ExecutorSettings(clock, size, interval, probe, idleTick, seed, log);
+        return new ExecutorSettings(clock, size, interval, probe, idleTick, seed, log, info);
     }
 
     public ExecutorSettings withIdleTick(Duration tick) {
-        return new ExecutorSettings(clock, sliceSize, sliceInterval, probeInterval, tick, seed, log);
+        return new ExecutorSettings(clock, sliceSize, sliceInterval, probeInterval, tick, seed, log, info);
     }
 
     public ExecutorSettings withSeed(long s) {
-        return new ExecutorSettings(clock, sliceSize, sliceInterval, probeInterval, idleTick, s, log);
+        return new ExecutorSettings(clock, sliceSize, sliceInterval, probeInterval, idleTick, s, log, info);
     }
 
     public ExecutorSettings withLog(Consumer<String> l) {
-        return new ExecutorSettings(clock, sliceSize, sliceInterval, probeInterval, idleTick, seed, l);
+        return new ExecutorSettings(clock, sliceSize, sliceInterval, probeInterval, idleTick, seed, l, info);
+    }
+
+    public ExecutorSettings withInfo(EngineInfo.Text text) {
+        return new ExecutorSettings(clock, sliceSize, sliceInterval, probeInterval, idleTick, seed, log, text);
     }
 }

@@ -63,7 +63,7 @@ tasks.register<JavaExec>("compat") {
     classpath = sourceSets["test"].runtimeClasspath
     mainClass = "io.github.garima24112000.strata.server.CompatCompare"
     val production = configurations.runtimeClasspath
-    val mainClasses = sourceSets["main"].output.classesDirs
+    val mainOutput = sourceSets["main"].output // classes, and the version file INFO shows
     val redisServer = providers.gradleProperty("redisServer")
     val known = rootProject.file("scripts/compat/known-differences.tsv")
     val server = providers.gradleProperty("compatServer")
@@ -72,7 +72,7 @@ tasks.register<JavaExec>("compat") {
     argumentProviders += CommandLineArgumentProvider {
         listOf(
             "--redis-server", redisServer.orNull ?: throw GradleException("compat needs -PredisServer=PATH"),
-            "--strata-classpath", (production.get().files + mainClasses.files).joinToString(File.pathSeparator) { it.absolutePath },
+            "--strata-classpath", (production.get().files + mainOutput.files).joinToString(File.pathSeparator) { it.absolutePath },
             "--known", known.absolutePath,
             "--out", out.get().asFile.absolutePath,
             "--server", server.orNull ?: throw GradleException("compat needs -PcompatServer=threads|event-loop"),

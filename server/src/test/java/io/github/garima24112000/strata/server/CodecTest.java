@@ -117,6 +117,10 @@ class CodecTest {
         assertEquals(new Command.HashGetAll(h), decode("HGETALL", "h"));
         assertEquals(new Command.HashLength(h), decode("HLEN", "h"));
         assertTrue(!decode("HGETALL", "h").writeClass());
+        assertEquals(new Command.DbSize(), decode("dbsize"));
+        assertEquals(new Command.Reject("ERR wrong number of arguments for 'dbsize' command", false), decode("DBSIZE", "x"));
+        assertEquals(new Command.Info(java.util.Set.of()), decode("INFO"));
+        assertEquals(new Command.Info(java.util.Set.of("stats", "keyspace")), decode("info", "Stats", "KEYSPACE", "stats"));
         Command wrong = new Command.Reject("ERR wrong number of arguments for 'hset' command", false);
         assertEquals(wrong, decode("HSET", "h", "f"));
         assertEquals(wrong, decode("HSET", "h", "f", "1", "g"));

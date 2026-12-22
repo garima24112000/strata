@@ -4,7 +4,9 @@ import io.github.garima24112000.strata.engine.ImmediateCommitStage;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.Arrays;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 /**
  * The production server: {@code ./gradlew :server:run}, or
@@ -41,7 +43,8 @@ public final class Main {
     static StrataServer start(ServerConfig config, ServerLog log, Consumer<Throwable> onFatal) throws IOException {
         log.warn(NOT_PERSISTED);
         StrataServer server = StrataServer.start(config, new ImmediateCommitStage(), log, onFatal);
-        log.info("Strata listening on " + server.address() + " (RESP2: PING ECHO GET SET DEL EXISTS EXPIRE PEXPIRE TTL PTTL PERSIST INCR DECR INCRBY MGET MSET LPUSH RPUSH LPOP RPOP LRANGE LLEN HSET HGET HDEL HGETALL HLEN QUIT; connection layer: "
+        log.info("Strata listening on " + server.address() + " (RESP2: "
+                + Arrays.stream(CommandCodec.Name.values()).map(Enum::name).collect(Collectors.joining(" ")) + "; connection layer: "
                 + layerName(config.connectionLayer()) + ")");
         return server;
     }

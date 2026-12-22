@@ -87,6 +87,7 @@ final class ExpiryModel {
     boolean sawPopOfAPendingList;
     boolean sawHashEmptied;
     boolean sawReadOfAPendingHash;
+    boolean sawDbsizeOfPendingKeys;
 
     ExpiryModel(int sessions, long start) {
         this.now = start;
@@ -465,6 +466,22 @@ final class ExpiryModel {
             return;
         }
         add(session, new Slot(":" + (seen.live() == null ? 0 : seen.live().hash().size()), seen.seq(), 0, last, now));
+    }
+
+    /**
+     * DBSIZE (ADR-010, section 7): the keys after every write so far, expired ones that are still there
+     * included; it depends on every pending write. Between two steps the engine may have removed entries
+     * the removal rule allows, so the reply is a range, "#least..most".
+     */
+    void dbsize(long clock, int session) {
+        read(clock);
+        Map<String, Entry> after = new TreeMap<>(committed);
+        pending.forEach(w -> w.effects().forEach(after::put));
+        long most = after.values().stream().filter(java.util.Objects::nonNull).count();
+        long removable = committed.keySet().stream().filter(k -> removable(k, pendingSnapshot())).count();
+        sawDbsizeOfPendingKeys |= pending.stream().anyMatch(w -> w.effects().entrySet().stream()
+                .anyMatch(e -> (e.getValue() == null) == committed.containsKey(e.getKey())));
+        add(session, new Slot("#" + (most - removable) + ".." + most, pending.isEmpty() ? 0 : last, 0, last, now));
     }
 
     void ping(long clock, int session) {

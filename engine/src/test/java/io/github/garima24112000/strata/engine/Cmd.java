@@ -208,6 +208,10 @@ final class Cmd {
         return new Command.Echo(bytes(message));
     }
 
+    static Command dbsize() {
+        return new Command.DbSize();
+    }
+
     static Command quit() {
         return new Command.Quit();
     }

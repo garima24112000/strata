@@ -34,7 +34,7 @@ import org.junit.jupiter.api.Test;
  * moves it back now and then, which the floor must absorb. Expiry commands are in the mix, and so
  * are counters (on integer values, values near either end of 64 bits, and values that are not
  * integers), MGET and MSET (ADR-009, section 11), and the list and hash commands on the same keys, so
- * types collide (ADR-010, section 8). The failure always falls on an {@code MSET}: at
+ * types collide, DBSIZE and INFO (ADR-010, sections 7 and 10). The failure always falls on an {@code MSET}: at
  * the failure point the controller sends one of every key on its own connection, and fails the stage
  * at that {@code MSET}'s seq, so readers that saw any of its keys must get {@code -UNCERTAIN} and later
  * reads must see none of it.
@@ -159,6 +159,11 @@ class ParallelClientsTest {
             long hdels = ops.stream().filter(o -> o.command() instanceof Command.HashDelete && o.seq() != 0 && o.seq() < failure).count();
             long whole = ops.stream().filter(o -> o.command() instanceof Command.HashGetAll
                     && o.received() instanceof Result.Array a && a.size() > 0).count();
+            long sizes = ops.stream().filter(o -> o.command() instanceof Command.DbSize && o.received() instanceof Result.Int).count();
+            long infosWithPending = ops.stream().filter(o -> o.command() instanceof Command.Info && o.received() instanceof Result.Bulk b
+                    && !new String(b.value(), java.nio.charset.StandardCharsets.UTF_8).contains("pending_writes:0\r\n")).count();
+            assertTrue(sizes > 0 && infosWithPending > 0, context + ": the run saw DBSIZE replies (" + sizes
+                    + ") and INFOs with writes pending (" + infosWithPending + ")");
             assertTrue(hsets > 0 && hdels > 0 && whole > 0, context + ": the run saw HSETs (" + hsets
                     + "), HDELs that removed fields (" + hdels + ") and HGETALLs with fields (" + whole + ")");
         } finally {
@@ -194,7 +199,7 @@ class ParallelClientsTest {
     private static String[] randomCommand(Random r, int client, int i) {
         String k = KEYS[r.nextInt(KEYS.length)];
         String v = client + "." + i;
-        return switch (r.nextInt(36)) {
+        return switch (r.nextInt(39)) {
             case 0, 1 -> new String[] {"SET", k, v};
             case 2 -> setWithOptions(r, k, v);
             case 3, 4 -> new String[] {"GET", k};
@@ -270,6 +275,8 @@ class ParallelClientsTest {
             case 31, 32 -> new String[] {"HGETALL", k};
             case 33 -> new String[] {"HGET", k, "f" + r.nextInt(4)};
             case 34 -> new String[] {"HLEN", k};
+            case 35, 36 -> new String[] {"DBSIZE"};
+            case 37 -> new String[] {"INFO"};
             default -> new String[] {"PING"};
         };
     }
