@@ -43,10 +43,15 @@ final class Harness implements AutoCloseable {
      * ({@link CommandExecutor#expireSlices}) or a slice before it removed more than 25%.
      */
     Harness(CommitStage commitStage, ExecutorSettings settings) {
+        this(commitStage, settings, StartState.empty());
+    }
+
+    /** As {@link #Harness(CommitStage, ExecutorSettings)}, with an executor that starts from {@code start}. */
+    Harness(CommitStage commitStage, ExecutorSettings settings, StartState start) {
         this.commitStage = commitStage;
         this.stage = commitStage instanceof ControllableCommitStage c ? c : null;
         this.clock = (ManualClock) settings.clock();
-        this.executor = new CommandExecutor(commitStage, fatals::add, settings);
+        this.executor = new CommandExecutor(commitStage, fatals::add, settings, start);
         executor.start();
     }
 

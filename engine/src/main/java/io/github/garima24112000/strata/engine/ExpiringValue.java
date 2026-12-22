@@ -5,7 +5,7 @@ package io.github.garima24112000.strata.engine;
  * get this wrapper; a key without one is stored as its bare value array. It knows its key (to remove
  * it from the map when sampled) and its slot in the volatile set (to remove it in O(1)).
  */
-final class ExpiringValue {
+final class ExpiringValue implements CommittedStore.VolatileKey {
     final byte[] value;
     final long at;
     final Key key;
@@ -15,5 +15,15 @@ final class ExpiringValue {
         this.value = value;
         this.at = at;
         this.key = key;
+    }
+
+    @Override
+    public Key key() {
+        return key;
+    }
+
+    @Override
+    public long at() {
+        return at;
     }
 }

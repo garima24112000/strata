@@ -102,7 +102,7 @@ public final class CommandExecutor implements AutoCloseable {
     private final AtomicReference<String> reportedViolation = new AtomicReference<>();
 
     // Store state: executor thread only.
-    private final CommittedState committed = new CommittedState();
+    private final CommittedStore committed;
     private final ArrayDeque<CommitRecord> pendingLog = new ArrayDeque<>();
     /** The ticket of each write in the pending log, in the same order. */
     private final ArrayDeque<Ticket> pendingTickets = new ArrayDeque<>();
@@ -178,12 +178,26 @@ public final class CommandExecutor implements AutoCloseable {
 
     /** As {@link #CommandExecutor(CommitStage, Consumer)}, with a clock and expiry settings (ADR-009). */
     public CommandExecutor(CommitStage stage, Consumer<Throwable> onFatal, ExecutorSettings settings) {
+        this(stage, onFatal, settings, StartState.empty());
+    }
+
+    /**
+     * As {@link #CommandExecutor(CommitStage, Consumer, ExecutorSettings)}, starting from {@code start}
+     * (ADR-010, section 9). The executor owns its store from then on. The stage must expect the
+     * record after {@code start.lastSeq()} first.
+     */
+    public CommandExecutor(CommitStage stage, Consumer<Throwable> onFatal, ExecutorSettings settings, StartState start) {
         this.stage = Objects.requireNonNull(stage, "stage");
         this.onFatal = Objects.requireNonNull(onFatal, "onFatal");
         this.settings = Objects.requireNonNull(settings, "settings");
         this.clock = settings.clock();
         this.random = new SplittableRandom(settings.seed());
         this.nextIdleSliceNanos = System.nanoTime() + settings.idleTick().toNanos();
+        this.committed = start.store();
+        this.lastAssigned = start.lastSeq();
+        this.commitPoint = start.lastSeq();
+        this.reportedProgress.set(start.lastSeq()); // a failure at the first new seq is lastSeq + 1
+        this.now = start.lastTime(); // the floor: times never decrease across a restart (E-4)
     }
 
     /** Starts the commit stage and the executor thread. */
@@ -495,11 +509,11 @@ public final class CommandExecutor implements AutoCloseable {
         int removed = 0;
         int blocked = 0;
         for (int i = 0; i < settings.sliceSize() && committed.volatileCount() > 0; i++) {
-            ExpiringValue e = committed.sample(random);
+            CommittedStore.VolatileKey e = committed.sample(random);
             seen++;
-            if (now > e.at) {
-                if (removable(e)) {
-                    committed.removeExpired(e);
+            if (now > e.at()) {
+                if (removable(e.key(), e.at())) {
+                    committed.removeExpired(e.key());
                     removed++;
                 } else {
                     blocked++;
@@ -522,12 +536,12 @@ public final class CommandExecutor implements AutoCloseable {
      * removed only if its key has no overlay entry and every pending record was executed after its
      * expiry. Records not yet executed will have times of at least now, which is past the expiry.
      */
-    private boolean removable(ExpiringValue e) {
-        if (overlay.containsKey(e.key)) {
+    private boolean removable(Key key, long at) {
+        if (overlay.containsKey(key)) {
             return false;
         }
         CommitRecord head = pendingLog.peekFirst();
-        return head == null || head.time() > e.at;
+        return head == null || head.time() > at;
     }
 
     /** Reads the clock and moves the floor (ADR-009, section 1); logs jumps of more than 1 s. */
@@ -973,21 +987,18 @@ public final class CommandExecutor implements AutoCloseable {
             }
             return new Lookup(pending.value(), pending.at(), pending.seq());
         }
-        Object raw = committed.raw(key);
-        if (raw == null) {
+        CommittedStore.Found found = committed.find(key);
+        if (found == null) {
             return ABSENT;
         }
-        if (raw instanceof ExpiringValue e) {
-            if (now > e.at) {
-                if (removable(e)) {
-                    committed.removeExpired(e);
-                    lazilyRemoved++;
-                }
-                return ABSENT;
+        if (!Expiry.live(found.at(), now)) {
+            if (removable(key, found.at())) {
+                committed.removeExpired(key);
+                lazilyRemoved++;
             }
-            return new Lookup(e.value, e.at, NONE);
+            return ABSENT;
         }
-        return new Lookup((byte[]) raw, Expiry.NONE, NONE);
+        return new Lookup(found.value(), found.at(), NONE);
     }
 
     /** Moves every pending write with seq at most {@code seq} into committed state, in seq order. */
@@ -996,8 +1007,8 @@ public final class CommandExecutor implements AutoCloseable {
         while ((head = pendingLog.peekFirst()) != null && head.seq() <= seq) {
             pendingLog.removeFirst();
             ticketSettled(pendingTickets.removeFirst());
+            committed.apply(head); // never consults the clock (E-1)
             for (Effect e : head.effects()) {
-                committed.apply(e); // never consults the clock (E-1)
                 StoreView.PendingEntry latest = overlay.get(e.key());
                 if (latest != null && latest.seq() == head.seq()) {
                     overlay.remove(e.key()); // a later pending write to the key keeps it in the overlay
@@ -1102,9 +1113,9 @@ public final class CommandExecutor implements AutoCloseable {
             }
             return problems;
         }
-        String volatileProblem = committed.checkVolatileSet();
-        if (!volatileProblem.isEmpty()) {
-            problems.add(volatileProblem);
+        String storeProblem = committed.check();
+        if (!storeProblem.isEmpty()) {
+            problems.add(storeProblem);
         }
         long expected = commitPoint + 1;
         long previousTime = Long.MIN_VALUE;
@@ -1147,8 +1158,8 @@ public final class CommandExecutor implements AutoCloseable {
     }
 
     private byte[] committedValue(Key key) {
-        Object raw = committed.raw(key);
-        return raw == null ? null : CommittedState.value(raw);
+        CommittedStore.Found found = committed.find(key);
+        return found == null ? null : found.value();
     }
 
     private final class View implements StoreView {
@@ -1179,12 +1190,16 @@ public final class CommandExecutor implements AutoCloseable {
 
         @Override
         public Map<Key, byte[]> committed() {
-            return committed.values();
+            Map<Key, byte[]> copy = new LinkedHashMap<>();
+            committed.forEach((k, found) -> copy.put(k, found.value()));
+            return copy;
         }
 
         @Override
         public Map<Key, Entry> committedEntries() {
-            return committed.entries();
+            Map<Key, Entry> copy = new LinkedHashMap<>();
+            committed.forEach((k, found) -> copy.put(k, new Entry(found.value(), found.at())));
+            return copy;
         }
 
         @Override

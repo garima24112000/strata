@@ -1,0 +1,57 @@
+package io.github.garima24112000.strata.engine;
+
+import java.util.SplittableRandom;
+import java.util.function.BiConsumer;
+
+/**
+ * Where committed state lives (ADR-003, section 1; ADR-010, section 9). Section 5 has the in-memory
+ * one ({@link CommittedState}); Section 8 puts memtables behind this interface. Every
+ * implementation passes {@code CommittedStoreContract}. Executor thread only.
+ *
+ * <p>A store never consults a clock (ADR-009, E-1): it holds expired entries until it is told to
+ * remove them, and {@link #find} returns them. Whether an entry is expired, and whether it may be
+ * removed, is the executor's decision.
+ */
+public interface CommittedStore {
+
+    /**
+     * Applies every effect of one record as one step. Records arrive in seq order. Applying a record
+     * a second time, before any later one, changes nothing: effects hold results, not changes.
+     *
+     * @throws IllegalStateException if an effect needs an entry that is not there: a bug, because
+     *     ADR-009's removal rule keeps every entry a record may still need (sections 3a and 7)
+     */
+    void apply(CommitRecord record);
+
+    /** The entry for {@code key}, expired or not, or null if there is none. */
+    Found find(Key key);
+
+    /** Removes the entry for {@code key}: the executor found it expired and removable. */
+    void removeExpired(Key key);
+
+    /** The number of entries with an expiry (the volatile set, ADR-009, section 4). */
+    int volatileCount();
+
+    /** A random entry of the volatile set, which must not be empty. */
+    VolatileKey sample(SplittableRandom random);
+
+    /** The number of entries, expired ones included. */
+    int size();
+
+    /** Calls {@code action} for every entry, in no particular order. For {@link StoreView}. */
+    void forEach(BiConsumer<Key, Found> action);
+
+    /** A problem with the store's own bookkeeping, as text; empty if there is none. For tests. */
+    String check();
+
+    /** What a store holds for a key: its value and expiry ({@link Expiry#NONE} for none). */
+    record Found(byte[] value, long at) {
+    }
+
+    /** A key with an expiry. */
+    interface VolatileKey {
+        Key key();
+
+        long at();
+    }
+}

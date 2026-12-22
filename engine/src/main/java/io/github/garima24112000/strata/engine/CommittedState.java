@@ -2,19 +2,18 @@ package io.github.garima24112000.strata.engine;
 
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.SplittableRandom;
+import java.util.function.BiConsumer;
 
 /**
- * Committed state (ADR-003, section 1) with expiry (ADR-009, section 4): a map from key to either
+ * Committed state in memory (ADR-003, section 1; the {@link CommittedStore} of Section 5) with expiry (ADR-009, section 4): a map from key to either
  * the value array (no expiry) or an {@link ExpiringValue}, plus the volatile set: an array of the
  * expiring entries, sampled at random by active expiry. Executor thread only.
  *
  * <p>{@link #apply} never consults a clock (invariant E-1); removing expired entries is the
  * executor's decision ({@link #removeExpired}), under ADR-009's removal rule.
  */
-final class CommittedState {
+final class CommittedState implements CommittedStore {
     private final HashMap<Key, Object> map = new HashMap<>();
     private ExpiringValue[] volatileSet = new ExpiringValue[16];
     private int volatileCount;
@@ -32,12 +31,31 @@ final class CommittedState {
         return raw instanceof ExpiringValue e ? e.at : Expiry.NONE;
     }
 
-    int size() {
+    @Override
+    public Found find(Key key) {
+        Object raw = map.get(key);
+        return raw == null ? null : found(raw);
+    }
+
+    private static Found found(Object raw) {
+        return new Found(value(raw), at(raw));
+    }
+
+    @Override
+    public int size() {
         return map.size();
     }
 
-    int volatileCount() {
+    @Override
+    public int volatileCount() {
         return volatileCount;
+    }
+
+    @Override
+    public void apply(CommitRecord record) {
+        for (Effect e : record.effects()) {
+            apply(e);
+        }
     }
 
     /**
@@ -69,14 +87,13 @@ final class CommittedState {
         }
     }
 
-    /** Removes an expired entry found by lazy or active expiry. */
-    void removeExpired(ExpiringValue e) {
-        map.remove(e.key);
-        dropVolatile(e);
+    @Override
+    public void removeExpired(Key key) {
+        dropVolatile(map.remove(key));
     }
 
-    /** A random entry of the volatile set; the set must not be empty. */
-    ExpiringValue sample(SplittableRandom random) {
+    @Override
+    public VolatileKey sample(SplittableRandom random) {
         return volatileSet[random.nextInt(volatileCount)];
     }
 
@@ -98,17 +115,14 @@ final class CommittedState {
         }
     }
 
-    /** Copies for {@link StoreView}. */
-    Map<Key, byte[]> values() {
-        Map<Key, byte[]> copy = new LinkedHashMap<>();
-        map.forEach((k, raw) -> copy.put(k, value(raw)));
-        return copy;
+    @Override
+    public void forEach(BiConsumer<Key, Found> action) {
+        map.forEach((k, raw) -> action.accept(k, found(raw)));
     }
 
-    Map<Key, StoreView.Entry> entries() {
-        Map<Key, StoreView.Entry> copy = new LinkedHashMap<>();
-        map.forEach((k, raw) -> copy.put(k, new StoreView.Entry(value(raw), at(raw))));
-        return copy;
+    @Override
+    public String check() {
+        return checkVolatileSet();
     }
 
     /** Problems with the volatile set's bookkeeping, as text; empty if none. */

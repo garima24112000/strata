@@ -8,8 +8,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
-/** The committed state's apply and its volatile set (ADR-009, sections 3a, 4 and 7). */
-class CommittedStateTest {
+/** The in-memory store: the shared contract, and its own apply and volatile set (ADR-009, sections 3a, 4 and 7). */
+class CommittedStateTest extends CommittedStoreContract {
+    @Override
+    CommittedStore newStore() {
+        return new CommittedState();
+    }
+
 
     @Test
     void anExpireForAMissingEntryIsABug() {
