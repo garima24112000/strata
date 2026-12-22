@@ -199,6 +199,8 @@ public final class CompatCompare {
         }
         String longArg = "x".repeat(200);
 
+        keyspaceCases(c); // first: they count keys, and later cases leave different keys (refused options)
+
         // Supported commands
         c.add(send("commands", "ping", cmd("PING")));
         c.add(send("commands", "ping-message", cmd("PING", "hello world")));
@@ -235,6 +237,7 @@ public final class CompatCompare {
         c.add(send("expiry", "set-ex", cmd("SET", "e2", "v", "EX", "100")));
         c.add(send("expiry", "set-nx", cmd("SET", "e3", "v", "NX")));
         c.add(send("errors", "set-get-option", cmd("SET", "e4", "v", "GET")));
+        c.add(send("errors", "set-ifeq", cmd("SET", "e5", "v"), cmd("SET", "e5", "w", "IFEQ", "v"), cmd("GET", "e5")));
         c.add(send("errors", "error-then-more", cmd("GET"), cmd("PING")));
 
         expiryCases(c);
@@ -323,6 +326,40 @@ public final class CompatCompare {
      * range, expiries that must have happened after a 50 ms pause, overflow far from the
      * time-dependent boundary, and the options Strata refuses (listed differences).
      */
+    /** Every case and the text it sends, in capitals, for CompatibilityMatrixTest. */
+    static Map<String, String> sentByCase() {
+        Map<String, String> sent = new LinkedHashMap<>();
+        for (Case c : cases()) {
+            StringBuilder text = new StringBuilder();
+            for (Step step : c.steps()) {
+                if (step instanceof Send s) {
+                    text.append(new String(s.bytes(), StandardCharsets.ISO_8859_1)).append('\n');
+                }
+            }
+            sent.put(c.name(), text.toString().toUpperCase(java.util.Locale.ROOT));
+        }
+        sent.put("max-clients-reached", "PING");
+        return sent;
+    }
+
+    /**
+     * DBSIZE and INFO. Each case removes its keys. An expired key that is not removed yet counts on both
+     * servers, but for how long depends on their timing, so the case waits until both have removed it.
+     */
+    private static void keyspaceCases(List<Case> c) {
+        String g = "keyspace";
+        c.add(send(g, "dbsize", cmd("DBSIZE"), cmd("SET", "d1", "v"), cmd("SET", "d1", "w"), cmd("RPUSH", "d2", "a", "b"),
+                cmd("HSET", "d3", "f", "1", "g", "2"), cmd("DBSIZE"), cmd("LPOP", "d2", "2"), cmd("DBSIZE"), cmd("DEL", "d1", "d3"),
+                cmd("dbsize")));
+        c.add(steps(g, "dbsize-after-expiry", new Send(concat(cmd("SET", "d4", "v", "PX", "1"), cmd("SET", "d5", "v"))),
+                new Pause(1_000), new Send(concat(cmd("DBSIZE"), cmd("DEL", "d5"), cmd("DBSIZE")))));
+        c.add(send(g, "dbsize-arity", cmd("DBSIZE", "x")));
+        c.add(send(g, "info-unknown-section", cmd("INFO", "nosuchsection"), cmd("INFO", ""), cmd("INFO", "a", "b")));
+        c.add(send(g, "info-keyspace-empty", cmd("INFO", "keyspace"), cmd("info", "KEYSPACE", "keyspace")));
+        c.add(send(g, "info-keyspace", cmd("SET", "d6", "v"), cmd("INFO", "keyspace"), cmd("DEL", "d6")));
+        c.add(send(g, "info-replication", cmd("INFO", "replication")));
+    }
+
     private static void expiryCases(List<Case> c) {
         String g = "expiry";
         c.add(send(g, "set-ex-then-ttl", cmd("SET", "t1", "v", "EX", "1000"), cmd("TTL", "t1")));
