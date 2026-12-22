@@ -673,3 +673,23 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Why: the throughput comparison of step 5.3 ran with the swap limit overridden, and its raw files were deleted with
   its worktrees, so only the medians are left to check. **It is repeated on a quiet machine in step 5.5.**
 - Alternatives considered: accepting the comparison as it is (its noise hides a difference of a few percent).
+
+### 2026-12-22 · Step 5.4 · The version INFO shows is `0.1.0-dev`
+- Decision: `strata_version` comes from a file in the server's resources, `strata-version.txt`, which says `0.1.0-dev`.
+- Why: nothing has been released, and `-dev` says so. It is a file, not a commit hash, so the build stays reproducible
+  and needs no git.
+- Alternatives considered: the commit hash (needs git at build time); no version (a support question would start with a guess).
+
+### 2026-12-22 · Step 5.4 · DBSIZE is exact, at the cost of a lookup per written key
+- Decision: the executor counts keys as writes execute, so each written key without a pending write is looked up in
+  committed state ([ADR-010](adr/010-lists-hashes.md), section 7).
+- Why: an exact count that costs the same for any number of keys. The effect on throughput has not been measured; step 5.5's comparison covers it.
+- Alternatives considered: counting at commit time, plus the pending entries on each `DBSIZE` (cost grows with the pending writes).
+- **Open, for Sections 8 and 9:** when the lookup can be a disk read, keep it, make `DBSIZE` an estimate, or count differently.
+
+### 2026-12-22 · Step 5.4 · CI needs Python
+- Decision: `scripts/ci.sh` runs `scripts/clients.sh`, which needs `python3` 3.12 or later, and PyPI on its first run. The
+  packages are pinned with hashes and cached in the main clone's `build/clients/`.
+- Why: it is the only way to test redis-py on every commit (ADR-010, question 6). From 3.12 on the pinned packages need no others.
+- Alternatives considered: a list of accepted failures, as `compat.sh` has. Not for the suite in CI: it accepts none. The
+  upstream selection has one (`compat/redis-py/upstream.tsv`).

@@ -1186,3 +1186,13 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix commit: this entry's commit: `sync()` before the release. No limit was raised, nothing is retried.
 - Regression test: the test itself, 0 failures in 5,000 repetitions.
 - Planted or real: real (a bug in a test; Strata was correct).
+
+### 2026-12-22 · Step 5.4 · SET's IFEQ and IFNE options were an undocumented difference
+- Symptom: 7 of redis-py's own tests got `-ERR syntax error` from Strata where Redis replied.
+- How found: the first run of `scripts/clients.sh --upstream`.
+- Minimal reproduction: `SET k w IFEQ v`.
+- Root cause: compatibility.md and the compat cases were written from the options Strata refuses by name (`KEEPTTL`, `GET`,
+  `EXAT`, `PXAT`). redis-server 8.12.2 also has `IFEQ`, `IFNE`, `IFDEQ` and `IFDNE`, which nobody had compared.
+- Fix commits: 413a769 (compat case `set-ifeq`, listed as a difference), 9081e96 (the `SET` row). Strata's reply is unchanged.
+- Regression test: the compat case, and the 7 tests listed in `compat/redis-py/upstream.tsv`.
+- Planted or real: real (a gap in the documentation; Strata does not claim these options).

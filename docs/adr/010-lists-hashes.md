@@ -496,11 +496,20 @@ Left out, because Strata does not have them or does not measure them yet:
 - `used_memory`: Redis's means bytes counted by its allocator. Accounting is Section 12.
 - `aof_*`, `rdb_*`, `role`, `connected_slaves`, `keyspace_hits`, `evicted_keys`, `avg_ttl`.
 
+**As built** (step 5.4): the `db0` line is left out when there are no committed keys, as in Redis.
+`failed_from_seq` is 0 before a failure. `total_commands_processed` counts commands that were executed: not unknown
+commands, arity errors or writes refused after a failure, and an `INFO` does not count itself. What each field means is
+in [compatibility.md](../compatibility.md#info-and-dbsize-step-54-adr-010-section-7).
+
 **`DBSIZE`** counts keys in the state at its position, including the client's own pending writes, so
 `SET` then `DBSIZE` in one pipeline counts the new key. If anything is pending it depends on the last
 assigned seq. The executor keeps the count as writes execute, so the cost does not grow with the
-keyspace. Expired keys not yet removed are counted; whether Redis does the same was not checked, so step
-5.4 checks it and lists any difference.
+keyspace. Expired keys not yet removed are counted, and Redis 8.12.2 does the same (checked in step 5.4), so there is
+no difference to list.
+
+**As built** (step 5.4): to keep the count, a write must know whether its key exists, so `SET` and `MSET` now look the
+key up in committed state when it has no pending write. In memory that is one hash lookup. Once data is on disk it can
+be a disk read for a write that needs none otherwise, so Sections 8 and 9 must decide again how `DBSIZE` counts.
 
 **Unsupported commands** keep today's reply, which matches Redis's own for an unknown command:
 `-ERR unknown command 'SADD', with args beginning with: ...`. Clients recognise it: redis-py 8.2.1
@@ -528,7 +537,8 @@ hash, string and key classes call only commands Strata will support. Those are p
 fetched from GitHub: `scripts/clients.sh --upstream` at the tag of the pinned version. Its test
 fixture calls `FLUSHDB`, so ours starts a fresh server per test instead. Recording the commands each
 test sends to a real Redis gave 59 of 255 that use only Strata's commands, 14 of them for lists and
-hashes; some use options Strata refuses. `compat/redis-py/upstream.tsv` lists every selected test as
+hashes; some use options Strata refuses. (As built, step 5.4, with `DBSIZE` and `INFO` and all of
+`tests/test_commands.py`: 79 of 777; `scripts/clients.sh --upstream-select` makes the selection again.) `compat/redis-py/upstream.tsv` lists every selected test as
 "pass" or "differs" with its reason, and an unlisted failure, or a listed one that passes, fails the
 run, as `known-differences.tsv` does.
 

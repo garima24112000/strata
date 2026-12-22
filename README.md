@@ -8,7 +8,7 @@ client histories.
 ## Status
 
 Section 5, lists, hashes and the compatibility matrix, is in progress
-([ADR-010](docs/adr/010-lists-hashes.md), accepted): lists and hashes are built; the client suites and `INFO` are next. Sections 1 to 4 are merged.
+([ADR-010](docs/adr/010-lists-hashes.md), accepted): lists, hashes, `INFO`, `DBSIZE` and the client suites are built; the closing checks are next. Sections 1 to 4 are merged.
 Section 4 added time and expiry, counters, `MGET`, and `MSET` as one write
 ([ADR-009](docs/adr/009-expiry-counters-mset.md)). The I/O model and the rules for ordering,
 visibility and commit are decided ([ADR-002](docs/adr/002-io-model.md),
@@ -17,7 +17,7 @@ RESP2 parser and a canonical encoder ([ADR-008](docs/adr/008-resp2-parser.md)). 
 module executes commands on one executor thread, holds uncommitted writes in a pending overlay, and
 releases each reply only after what it depends on is committed. The `server` module is a RESP2
 server for `PING`, `ECHO`, `GET`, `SET` (with `NX`, `XX`, `EX`, `PX`), `DEL`, `EXISTS`, `EXPIRE`,
-`PEXPIRE`, `TTL`, `PTTL`, `PERSIST`, `INCR`, `DECR`, `INCRBY`, `MGET`, `MSET`, `LPUSH`, `RPUSH`, `LPOP`, `RPOP`, `LRANGE`, `LLEN`, `HSET`, `HGET`, `HDEL`, `HGETALL`, `HLEN` and `QUIT` ([compatibility](docs/compatibility.md)), with every bound of ADR-002, and two connection layers
+`PEXPIRE`, `TTL`, `PTTL`, `PERSIST`, `INCR`, `DECR`, `INCRBY`, `MGET`, `MSET`, `LPUSH`, `RPUSH`, `LPOP`, `RPOP`, `LRANGE`, `LLEN`, `HSET`, `HGET`, `HDEL`, `HGETALL`, `HLEN`, `DBSIZE`, `INFO` and `QUIT` ([compatibility](docs/compatibility.md)), with every bound of ADR-002, and two connection layers
 ([ADR-001](docs/adr/001-server.md), accepted): a NIO event loop (the default) and virtual threads
 (`--server threads`). The whole server suite runs against both; the event loop limits what one
 connection gets in each turn (64 commands, 256 replies, 16 KiB read, 64 KiB written), values chosen
@@ -25,12 +25,12 @@ from measurements in the [results log](results/results-log.md). The default was 
 `redis-benchmark` measurements of both, by a rule written before they were taken (ADR-001,
 section 6); the choice compares these two implementations only. Its commit stage commits at
 once and **persists nothing**: every write is lost when the server stops. It is tested with
-`redis-cli` and Jedis, and compared byte for byte with a real `redis-server` by `scripts/compat.sh`
+`redis-cli`, Jedis and redis-py, and compared byte for byte with a real `redis-server` by `scripts/compat.sh`
 (below), against both connection layers; every difference found is fixed or listed in
 compatibility.md. Array replies are streamed element by element, so a reply larger than the heap
 (an `MGET` naming one 64 MiB value 40 times) is written without being held whole. An `MSET` is one
 write: no reader sees part of it, and a failed commit leaves none of it. A push or a pop stages only what it changes, whatever the list's length, and popped elements are
-sent only after the pop is committed. Planted bugs (94 so far)
+sent only after the pop is committed. Planted bugs (96 so far)
 are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
 about performance or durability.
 
@@ -105,7 +105,8 @@ until the server restarts.
 
 ## Build and test
 
-Needs a JDK 21 and git; Gradle comes with the wrapper. From a fresh clone:
+Needs a JDK 21 and git; Gradle comes with the wrapper. `scripts/ci.sh` also needs `python3`, 3.12 or later. From a
+fresh clone:
 
 ```
 git clone https://github.com/garima24112000/strata.git
@@ -117,8 +118,8 @@ scripts/ci.sh            # the CI checks, exactly as they gate every commit
 `scripts/ci.sh` is the project's CI; GitHub Actions is not used. It refuses to run with uncommitted
 changes, builds exactly the HEAD commit in a temporary git worktree with `./gradlew clean build`,
 prints the tests run per engine (JUnit Jupiter and jqwik) and the tries of each jqwik property, and
-exits non-zero on any failure, if no tests ran, or if any test was skipped or aborted. The full log and test reports are kept in `build/ci/<commit>/`. It needs no GitHub
-access. `scripts/ci.sh --publish` also posts the result as the commit status "local-ci", which the
+exits non-zero on any failure, if no tests ran, or if any test was skipped or aborted. Then it runs `scripts/clients.sh`. The full log and test reports are kept in `build/ci/<commit>/`. It needs no GitHub
+access, and PyPI only on its first run. `scripts/ci.sh --publish` also posts the result as the commit status "local-ci", which the
 main branch requires; those results come from the maintainer's machine, so they are
 self-reported (see the [decision log](docs/decision-log.md)).
 
@@ -142,6 +143,11 @@ difference not listed in `scripts/compat/known-differences.tsv`. It runs against
 layers, and the two must answer every case the same (`scripts/compat.sh threads` runs one). It
 needs `redis-server` (`STRATA_REDIS_SERVER` or `PATH`), so it is not part of `scripts/ci.sh`; it
 must pass before a section closes.
+
+`scripts/clients.sh` tests the server with redis-py, a Python client library, on both connection layers. The
+packages are pinned with hashes and installed once into `build/clients/`. `scripts/clients.sh --upstream` runs
+redis-py's own tests that use only Strata's commands instead (it fetches them from GitHub once); each must do what
+`compat/redis-py/upstream.tsv` says. It must pass before a section closes.
 
 Every server test runs against both connection layers (`:server:test` for virtual threads,
 `:server:testEventLoop` for the event loop), except the classes that start no server and those
