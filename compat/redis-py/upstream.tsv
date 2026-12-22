@@ -1,0 +1,82 @@
+# redis-py's own tests (tests/test_commands.py at the tag in scripts/clients.sh) that pass against redis-server 8.12.2 and
+# send only commands Strata has: made by scripts/clients.sh --upstream-select. Format: test<TAB>pass, or
+# test<TAB>differs<TAB>why. scripts/clients.sh --upstream fails if a test does anything else than its line says.
+tests/test_commands.py::TestResponseCallbacks::test_response_callbacks	pass
+tests/test_commands.py::TestRedisCommands::test_command_on_invalid_key_type	pass
+tests/test_commands.py::TestRedisCommands::test_unmapped_error_keeps_its_status_code	pass
+tests/test_commands.py::TestRedisCommands::test_dbsize	pass
+tests/test_commands.py::TestRedisCommands::test_echo	pass
+tests/test_commands.py::TestRedisCommands::test_info	differs	It wants redis_version in INFO, which Strata leaves out (ADR-010, section 7).
+tests/test_commands.py::TestRedisCommands::test_info_with_custom_callback	differs	It wants redis_version in INFO, which Strata leaves out (ADR-010, section 7).
+tests/test_commands.py::TestRedisCommands::test_info_multi_sections	differs	It wants redis_version in INFO, which Strata leaves out (ADR-010, section 7).
+tests/test_commands.py::TestRedisCommands::test_ping	pass
+tests/test_commands.py::TestRedisCommands::test_quit	pass
+tests/test_commands.py::TestRedisCommands::test_never_decode_option	pass
+tests/test_commands.py::TestRedisCommands::test_empty_response_option	pass
+tests/test_commands.py::TestRedisCommands::test_bitpos_wrong_arguments	pass
+tests/test_commands.py::TestRedisCommands::test_delete	pass
+tests/test_commands.py::TestRedisCommands::test_delete_with_multiple_keys	pass
+tests/test_commands.py::TestRedisCommands::test_delitem	pass
+tests/test_commands.py::TestRedisCommands::test_exists	pass
+tests/test_commands.py::TestRedisCommands::test_exists_contains	pass
+tests/test_commands.py::TestRedisCommands::test_expire	pass
+tests/test_commands.py::TestRedisCommands::test_expire_option_nx	differs	EXPIRE option NX is refused by name (ADR-009, section 5).
+tests/test_commands.py::TestRedisCommands::test_expire_option_xx	differs	EXPIRE option XX is refused by name (ADR-009, section 5).
+tests/test_commands.py::TestRedisCommands::test_expire_option_gt	differs	EXPIRE option GT is refused by name (ADR-009, section 5).
+tests/test_commands.py::TestRedisCommands::test_expire_option_lt	differs	EXPIRE option LT is refused by name (ADR-009, section 5).
+tests/test_commands.py::TestRedisCommands::test_get_and_set	pass
+tests/test_commands.py::TestRedisCommands::test_getitem_and_setitem	pass
+tests/test_commands.py::TestRedisCommands::test_getitem_raises_keyerror_for_missing_key	pass
+tests/test_commands.py::TestRedisCommands::test_getitem_does_not_raise_keyerror_for_empty_string	pass
+tests/test_commands.py::TestRedisCommands::test_incr	pass
+tests/test_commands.py::TestRedisCommands::test_incrby	pass
+tests/test_commands.py::TestRedisCommands::test_increx_invalid_options	pass
+tests/test_commands.py::TestRedisCommands::test_mget	pass
+tests/test_commands.py::TestRedisCommands::test_mset	pass
+tests/test_commands.py::TestRedisCommands::test_mset_on_cluster	pass
+tests/test_commands.py::TestRedisCommands::test_pexpire	pass
+tests/test_commands.py::TestRedisCommands::test_pexpire_timedelta_is_exact	pass
+tests/test_commands.py::TestRedisCommands::test_pexpire_option_nx	differs	PEXPIRE option NX is refused by name (ADR-009, section 5).
+tests/test_commands.py::TestRedisCommands::test_pexpire_option_xx	differs	PEXPIRE option XX is refused by name (ADR-009, section 5).
+tests/test_commands.py::TestRedisCommands::test_pexpire_option_gt	differs	PEXPIRE option GT is refused by name (ADR-009, section 5).
+tests/test_commands.py::TestRedisCommands::test_pexpire_option_lt	differs	PEXPIRE option LT is refused by name (ADR-009, section 5).
+tests/test_commands.py::TestRedisCommands::test_pttl	pass
+tests/test_commands.py::TestRedisCommands::test_pttl_no_key	pass
+tests/test_commands.py::TestRedisCommands::test_set_nx	pass
+tests/test_commands.py::TestRedisCommands::test_set_xx	pass
+tests/test_commands.py::TestRedisCommands::test_set_px	pass
+tests/test_commands.py::TestRedisCommands::test_set_px_timedelta	pass
+tests/test_commands.py::TestRedisCommands::test_set_ex	pass
+tests/test_commands.py::TestRedisCommands::test_set_ex_str	pass
+tests/test_commands.py::TestRedisCommands::test_set_ex_timedelta	pass
+tests/test_commands.py::TestRedisCommands::test_set_multipleoptions	pass
+tests/test_commands.py::TestRedisCommands::test_set_keepttl	differs	SET option KEEPTTL is refused by name (ADR-009, section 5).
+tests/test_commands.py::TestRedisCommands::test_set_ifeq_true_sets_and_returns_true	differs	SET option IFEQ is a syntax error in Strata.
+tests/test_commands.py::TestRedisCommands::test_set_ifeq_false_does_not_set_returns_none	differs	SET option IFEQ is a syntax error in Strata.
+tests/test_commands.py::TestRedisCommands::test_set_ifne_true_sets	differs	SET option IFNE is a syntax error in Strata.
+tests/test_commands.py::TestRedisCommands::test_set_ifne_false_does_not_set	differs	SET option IFNE is a syntax error in Strata.
+tests/test_commands.py::TestRedisCommands::test_set_ifeq_when_key_missing_does_not_create	differs	SET option IFEQ is a syntax error in Strata.
+tests/test_commands.py::TestRedisCommands::test_set_ifne_when_key_missing_creates	differs	SET option IFNE is a syntax error in Strata.
+tests/test_commands.py::TestRedisCommands::test_set_with_get_returns_previous_value	differs	SET options IFNE and IFEQ (here with GET) are a syntax error in Strata.
+tests/test_commands.py::TestRedisCommands::test_set_mutual_exclusion_client_side	pass
+tests/test_commands.py::TestRedisCommands::test_set_get	differs	SET option GET is refused by name (ADR-009, section 5).
+tests/test_commands.py::TestRedisCommands::test_ttl	pass
+tests/test_commands.py::TestRedisCommands::test_ttl_nokey	pass
+tests/test_commands.py::TestRedisCommands::test_llen	pass
+tests/test_commands.py::TestRedisCommands::test_lpop	pass
+tests/test_commands.py::TestRedisCommands::test_lpop_count	pass
+tests/test_commands.py::TestRedisCommands::test_lpush	pass
+tests/test_commands.py::TestRedisCommands::test_lrange	pass
+tests/test_commands.py::TestRedisCommands::test_rpop	pass
+tests/test_commands.py::TestRedisCommands::test_rpop_count	pass
+tests/test_commands.py::TestRedisCommands::test_rpush	pass
+tests/test_commands.py::TestRedisCommands::test_hget_and_hset	pass
+tests/test_commands.py::TestRedisCommands::test_hset_with_multi_key_values	pass
+tests/test_commands.py::TestRedisCommands::test_hset_with_key_values_passed_as_list	pass
+tests/test_commands.py::TestRedisCommands::test_hdel	pass
+tests/test_commands.py::TestRedisCommands::test_hgetall	pass
+tests/test_commands.py::TestRedisCommands::test_hlen	pass
+tests/test_commands.py::TestRedisCommands::test_sort_groups_string_get	pass
+tests/test_commands.py::TestRedisCommands::test_sort_groups_just_one_get	pass
+tests/test_commands.py::TestRedisCommands::test_sort_groups_no_get	pass
+tests/test_commands.py::TestBinarySave::test_large_responses	pass
