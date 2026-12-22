@@ -25,14 +25,25 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * one line per command and round: the largest {@code PING} round trip that overlapped the command,
  * how many {@code PING}s overlapped it, and the time from the command's last byte sent to its reply's
  * last byte read.
+ *
+ * <p>{@code collections <port> <elements,...> <rounds>} (ADR-010, section 6): the same measurement for one
+ * command on one large list or hash, for each size: {@code LRANGE 0 -1}, {@code LPOP} with a count of every
+ * element, {@code HGETALL}, {@code DEL} of the list and {@code DEL} of the hash. Elements, fields and
+ * values are 10 bytes. The list and the hash are loaded again before a command that needs them, and the
+ * bench waits a moment after loading, so what it measures is the command.
  */
 public final class MultiKeyBench {
     private MultiKeyBench() {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 4 && args[0].equals("collections")) {
+            collections(Integer.parseInt(args[1]), Arrays.stream(args[2].split(",")).mapToInt(Integer::parseInt).toArray(),
+                    Integer.parseInt(args[3]));
+            return;
+        }
         if (args.length != 4 || !args[0].equals("run")) {
-            System.err.println("usage: MultiKeyBench run <port> <keys> <rounds>");
+            System.err.println("usage: MultiKeyBench run <port> <keys> <rounds> | collections <port> <elements,...> <rounds>");
             System.exit(2);
         }
         int port = Integer.parseInt(args[1]);
@@ -52,6 +63,80 @@ public final class MultiKeyBench {
                 }
                 load(main, keys); // DEL removed them
             }
+        }
+    }
+
+    private static void collections(int port, int[] sizes, int rounds) throws Exception {
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
+        try (Socket main = connect(address); Socket pinger = connect(address)) {
+            for (int size : sizes) {
+                for (int round = 1; round <= rounds; round++) {
+                    loadCollection(main, true, size);
+                    print(round, "LRANGE", size, measure(main, pinger, "LRANGE", RespClient.command("LRANGE", "l", "0", "-1"),
+                            ascii("*" + size + "\r\n"), 17L * size));
+                    print(round, "LPOP", size, measure(main, pinger, "LPOP", RespClient.command("LPOP", "l", Integer.toString(size)),
+                            ascii("*" + size + "\r\n"), 17L * size));
+                    loadCollection(main, true, size);
+                    print(round, "DEL-list", size, measure(main, pinger, "DEL", RespClient.command("DEL", "l"), ascii(":1\r\n"), 0));
+                    loadCollection(main, false, size);
+                    print(round, "HGETALL", size, measure(main, pinger, "HGETALL", RespClient.command("HGETALL", "h"),
+                            ascii("*" + 2L * size + "\r\n"), 34L * size));
+                    print(round, "DEL-hash", size, measure(main, pinger, "DEL", RespClient.command("DEL", "h"), ascii(":1\r\n"), 0));
+                }
+            }
+        }
+    }
+
+    private static void print(int round, String command, int size, Result r) {
+        System.out.printf(Locale.ROOT, "%d\t%s\t%d\t%.1f\t%d\t%.1f%n", round, command, size, r.worstPingMs, r.pings, r.replyMs);
+    }
+
+    /** One list "l" or hash "h" of {@code size} elements or fields, 1,000 per command, each reply read before the next. */
+    private static void loadCollection(Socket s, boolean list, int size) throws IOException {
+        InputStream in = s.getInputStream();
+        for (int from = 0; from < size; from += 1_000) {
+            int n = Math.min(1_000, size - from);
+            byte[][] args = new byte[2 + (list ? n : 2 * n)][];
+            args[0] = ascii(list ? "RPUSH" : "HSET");
+            args[1] = ascii(list ? "l" : "h");
+            for (int i = 0; i < n; i++) {
+                byte[] element = ascii(String.format(Locale.ROOT, "%010d", from + i));
+                if (list) {
+                    args[2 + i] = element;
+                } else {
+                    args[2 + 2 * i] = element;
+                    args[3 + 2 * i] = element;
+                }
+            }
+            s.getOutputStream().write(RespClient.command(args));
+            byte[] want = ascii(":" + (list ? from + n : n) + "\r\n");
+            byte[] got = in.readNBytes(want.length);
+            if (!Arrays.equals(got, want)) {
+                throw new IOException("loading: unexpected reply " + new String(got, StandardCharsets.ISO_8859_1));
+            }
+        }
+    }
+
+    private static byte[] ascii(String s) {
+        return s.getBytes(StandardCharsets.US_ASCII);
+    }
+
+    /** Reads exactly {@code length} bytes, which must end in CRLF. */
+    private static void skip(InputStream in, long length) throws IOException {
+        byte[] buf = new byte[1 << 16];
+        int beforeLast = 0;
+        int last = 0;
+        for (long got = 0; got < length; ) {
+            int n = in.read(buf, 0, (int) Math.min(buf.length, length - got));
+            if (n < 0) {
+                throw new IOException("connection ended after " + got + " of " + length + " bytes");
+            }
+            beforeLast = n > 1 ? buf[n - 2] : last;
+            last = buf[n - 1];
+            got += n;
+        }
+        if (length > 0 && (beforeLast != '\r' || last != '\n')) {
+            throw new IOException("the reply does not end where its length says");
         }
     }
 
@@ -135,7 +220,11 @@ public final class MultiKeyBench {
         byte[] head = command.equals("MGET") ? ("*" + keys + "\r\n").getBytes(StandardCharsets.US_ASCII)
                 : mset ? "+OK\r\n".getBytes(StandardCharsets.US_ASCII)
                 : (":" + keys + "\r\n").getBytes(StandardCharsets.US_ASCII);
+        return measure(main, pinger, command, bytes, head, command.equals("MGET") ? 7L * keys : 0);
+    }
 
+    /** Sends {@code bytes} on {@code main}, reads {@code head} and {@code body} more bytes; {@code PING}s on {@code pinger}. */
+    private static Result measure(Socket main, Socket pinger, String command, byte[] bytes, byte[] head, long body) throws Exception {
         long[] starts = new long[1 << 20];
         long[] ends = new long[1 << 20];
         int[] count = {0};
@@ -173,7 +262,9 @@ public final class MultiKeyBench {
             throw new IOException(command + ": unexpected reply " + new String(first, StandardCharsets.ISO_8859_1));
         }
         if (command.equals("MGET")) {
-            drain(in, 7L * keys, "$1\r\nv\r\n".getBytes(StandardCharsets.US_ASCII));
+            drain(in, body, "$1\r\nv\r\n".getBytes(StandardCharsets.US_ASCII));
+        } else {
+            skip(in, body);
         }
         long done = System.nanoTime();
         Thread.sleep(200);

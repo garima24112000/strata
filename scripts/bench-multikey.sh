@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# How long one command naming 1,048,575 keys holds up other clients (ADR-009, section 8).
+# How long one command naming 1,048,575 keys, or reading one large list or hash, holds up other clients
+# (ADR-009, section 8; ADR-010, section 6).
 #
 #   scripts/bench-multikey.sh [--keys 1048575] [--rounds 3] [--busy-pct 20]
+#   scripts/bench-multikey.sh --collections [--elements 100000,1000000] [--rounds 3] [--busy-pct 20]
+#       one command on one large list or hash instead (ADR-010, section 6): LRANGE 0 -1, LPOP of every
+#       element, HGETALL, DEL of the list and of the hash; elements, fields and values of 10 bytes
 #
 # For each target in turn (Strata's threads layer, Strata's event loop, redis-server): starts the
 # server as its own process with its default settings (redis-server with persistence off), then
@@ -25,16 +29,22 @@ set -euo pipefail
 keys=1048575
 rounds=3
 busy_pct=20
+mode=run
+elements=100000,1000000
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --keys) keys=$2; shift ;;
     --rounds) rounds=$2; shift ;;
+    --collections) mode=collections ;;
+    --elements) elements=$2; shift ;;
     --busy-pct) busy_pct=$2; shift ;;
     -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     *) echo "bench-multikey: unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
 done
+
+[ "$mode" = run ] || keys=$elements
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -97,7 +107,7 @@ for target in strata-threads strata-event-loop redis; do
   server_pid=$!; pids=("$server_pid")
   wait_port "$port"
   flag=$(printf '%s\n' "${before##*:}" | awk -v lim="$busy_pct" '$1 + 0 > lim { b = 1 } END { print b ? "BUSY" : "-" }')
-  java -cp "$cp" "$client" run "$port" "$keys" "$rounds" >"$dir/client.out" 2>"$dir/client.err" \
+  java -cp "$cp" "$client" "$mode" "$port" "$keys" "$rounds" >"$dir/client.out" 2>"$dir/client.err" \
     || { echo "bench-multikey: the client failed against $target: $(tail -5 "$dir/client.err")" >&2; exit 1; }
   awk -v t="$target" -v l="$load" -v o="${before:-?}" -v f="$flag" -F'\t' \
     '{ printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", t, $1, $2, $3, $4, $5, $6, l, o, f }' "$dir/client.out" \

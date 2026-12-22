@@ -48,3 +48,11 @@ tasks.register<JavaExec>("listMemoryBench") {
     maxHeapSize = "2g"
     jvmArgs("-Xms2g", "-XX:+UseG1GC")
 }
+
+tasks.register<JavaExec>("hashMemoryBench") {
+    description = "Prints the live heap per hash field: one large hash, many small hashes, pending HSETs."
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass = "io.github.garima24112000.strata.engine.HashMemoryBench"
+    maxHeapSize = "2g"
+    jvmArgs("-Xms2g", "-XX:+UseG1GC")
+}
