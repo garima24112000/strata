@@ -12,6 +12,11 @@ import org.junit.jupiter.api.Test;
  * the errors (each leaves the connection usable), and the write credit of pushes and pops.
  */
 class ListCommandsTest {
+    /** The fixed charges as numbers (ADR-010, section 2). */
+    private static final long WRITE = 832;
+    private static final long KEY = 384;
+    private static final long ELEMENT = 48;
+
     private static final String WRONG_TYPE = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
     private static final String NOT_POSITIVE = "-ERR value is out of range, must be positive\r\n";
     private static final String NOT_AN_INTEGER = "-ERR value is not an integer or out of range\r\n";
@@ -149,13 +154,13 @@ class ListCommandsTest {
             for (int i = 0; i < 100; i++) {
                 String key = "l" + (100 + i);
                 inline.append("RPUSH ").append(key).append(" a b\n");
-                staged += key.length() + 41 + 2;
+                staged += WRITE + KEY + key.length() + 41 + 2 * ELEMENT + 2;
                 inline.append("LPOP ").append(key).append('\n');
                 inline.append("PEXPIRE ").append(key).append(" 100000000\n");
                 inline.append("PERSIST ").append(key).append('\n');
-                staged += 3L * (key.length() + 33);
+                staged += 3 * (WRITE + KEY + key.length() + 33);
                 inline.append("RPOP ").append(key).append('\n'); // the last element: a delete
-                staged += key.length();
+                staged += WRITE + KEY + key.length();
             }
             c.sendRaw(inline.toString());
             TestServer.await("500 commands executed, or the server stopped",

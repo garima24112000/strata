@@ -14,6 +14,10 @@ import org.junit.jupiter.api.Test;
  * clock is frozen, so times are exact.
  */
 class ExpiryCommandsTest {
+    /** The fixed charges as numbers (ADR-010, section 2). */
+    private static final long WRITE = 832;
+    private static final long KEY = 384;
+
 
     /** Sends each command, pipelined, and checks each reply in order. */
     private static void check(TestServer t, Object... commandsAndReplies) throws Exception {
@@ -157,7 +161,7 @@ class ExpiryCommandsTest {
             long staged = 0;
             for (int i = 0; i < 100; i++) {
                 int key = ("k" + i).length();
-                staged += (key + 1 + 8) + (key + 8) + (key + 8); // Put with an expiry, Expire, Expire(none)
+                staged += 3 * (WRITE + KEY) + (key + 1 + 8) + (key + 8) + (key + 8); // Put with an expiry, Expire, Expire(none)
             }
             long expected = staged;
             TestServer.await("pending-write credit equals the staged bytes",

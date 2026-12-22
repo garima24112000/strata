@@ -25,6 +25,11 @@ import org.junit.jupiter.api.Test;
 @Tag("layer-independent")
 @net.jqwik.api.Tag("layer-independent") // jqwik reads its own tag; starts no server, or tests virtual threads only: runs once, in :server:test
 class CodecTest {
+    /** The fixed charges as numbers (ADR-010, section 2). */
+    private static final long WRITE = 832;
+    private static final long KEY = 384;
+    private static final long ELEMENT = 48;
+
 
     private static Command decode(String... args) {
         List<RespValue> parts = new ArrayList<>();
@@ -77,19 +82,19 @@ class CodecTest {
     /** ADR-010, section 6: what a push, a pop and an expiry change of a list can stage. */
     @Test
     void listWriteCreditCoversWhatCanBeStaged() {
-        assertEquals(1 + 41 + 3, CommandCodec.writeCredit(decode("RPUSH", "l", "a", "bc"), 7));
-        assertEquals(1 + 33, CommandCodec.writeCredit(decode("LPOP", "l", "1000"), 7));
-        assertEquals(1 + 33, CommandCodec.writeCredit(decode("PERSIST", "l"), 10));
-        assertEquals(1 + 33, CommandCodec.writeCredit(decode("EXPIRE", "l", "9"), 10));
-        assertEquals(500, CommandCodec.writeCredit(decode("RPUSH", "l", "a"), 500));
+        assertEquals(WRITE + KEY + 1 + 41 + 2 * ELEMENT + 3, CommandCodec.writeCredit(decode("RPUSH", "l", "a", "bc"), 7));
+        assertEquals(WRITE + KEY + 1 + 33, CommandCodec.writeCredit(decode("LPOP", "l", "1000"), 7));
+        assertEquals(WRITE + KEY + 1 + 33, CommandCodec.writeCredit(decode("PERSIST", "l"), 10));
+        assertEquals(WRITE + KEY + 1 + 33, CommandCodec.writeCredit(decode("EXPIRE", "l", "9"), 10));
+        assertEquals(5_000, CommandCodec.writeCredit(decode("RPUSH", "l", "a"), 5_000));
     }
 
     /** ADR-009, section 6: a counter's write credit covers its widest result and a kept expiry. */
     @Test
     void aCountersWriteCreditCoversWhatItCanStage() {
         Command incr = decode("INCR", "k");
-        assertEquals(1 + 20 + 8, CommandCodec.writeCredit(incr, 7));
-        assertEquals(100, CommandCodec.writeCredit(incr, 100));
+        assertEquals(WRITE + KEY + 1 + 20 + 8, CommandCodec.writeCredit(incr, 7));
+        assertEquals(5_000, CommandCodec.writeCredit(incr, 5_000));
     }
 
     /**

@@ -13,6 +13,10 @@ import org.junit.jupiter.api.Test;
  * and its write credit.
  */
 class MsetCommandsTest {
+    /** The fixed charges as numbers (ADR-010, section 2). */
+    private static final long WRITE = 832;
+    private static final long KEY = 384;
+
 
     private static String[] c(String... args) {
         return args;
@@ -98,7 +102,7 @@ class MsetCommandsTest {
             RespClient c = t.client();
             c.send(c("MSET", "k1", "value-1", "k2", "value-22", "k1", "v"), c("MSET", "abc", "x"));
             TestServer.await("both executed", () -> t.view(v -> v.lastAssigned()) == 2L);
-            long staged = (2 + 8) + (2 + 1) + (3 + 1);
+            long staged = (WRITE + 2 * KEY + (2 + 8) + (2 + 1)) + (WRITE + KEY + 3 + 1);
             TestServer.await("pending-write credit equals the staged bytes",
                     () -> t.server.creditSnapshot().pendingWriteInUse() == staged);
             t.stage.releaseAll();

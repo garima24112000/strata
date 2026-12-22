@@ -37,9 +37,9 @@ public sealed interface Command {
     }
 
     /**
-     * The most bytes a write-class command can stage (ADR-009, section 6): its write credit is the
-     * larger of this and its request bytes, so a write never stages more than it took. 0 for a
-     * command that is not write-class.
+     * The most a write-class command can stage (ADR-009, section 6), {@link WriteCharge}'s fixed part
+     * included: its write credit is the larger of this and its request bytes, so a write never stages
+     * more than it took. 0 for a command that is not write-class.
      */
     default long mostStagedBytes() {
         return 0;
@@ -89,7 +89,7 @@ public sealed interface Command {
 
         @Override
         public long mostStagedBytes() {
-            return key.length() + (long) value.length + (ttl == 0 ? 0 : Long.BYTES);
+            return WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) value.length + (ttl == 0 ? 0 : Long.BYTES);
         }
     }
 
@@ -113,9 +113,9 @@ public sealed interface Command {
         /** Key, header, first index and elements (ADR-010, section 6). */
         @Override
         public long mostStagedBytes() {
-            long bytes = key.length() + (long) ListHeader.STAGED_BYTES + Long.BYTES;
+            long bytes = WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) ListHeader.STAGED_BYTES + Long.BYTES;
             for (byte[] e : elements) {
-                bytes += e.length;
+                bytes += WriteCharge.PER_ELEMENT + e.length;
             }
             return bytes;
         }
@@ -143,7 +143,7 @@ public sealed interface Command {
         /** Key and header, whatever the count. */
         @Override
         public long mostStagedBytes() {
-            return key.length() + (long) ListHeader.STAGED_BYTES;
+            return WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) ListHeader.STAGED_BYTES;
         }
     }
 
@@ -179,7 +179,7 @@ public sealed interface Command {
         /** Key and header: a list's expiry is written with its whole header (ADR-010, section 1). */
         @Override
         public long mostStagedBytes() {
-            return key.length() + (long) ListHeader.STAGED_BYTES;
+            return WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) ListHeader.STAGED_BYTES;
         }
     }
 
@@ -197,7 +197,7 @@ public sealed interface Command {
         /** Key and header: a list's expiry is written with its whole header (ADR-010, section 1). */
         @Override
         public long mostStagedBytes() {
-            return key.length() + (long) ListHeader.STAGED_BYTES;
+            return WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) ListHeader.STAGED_BYTES;
         }
     }
 
@@ -222,7 +222,7 @@ public sealed interface Command {
         /** Key, the longest result and an expiry kept from the old value (ADR-009, section 6). */
         @Override
         public long mostStagedBytes() {
-            return key.length() + (long) MOST_DIGITS + Long.BYTES;
+            return WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) MOST_DIGITS + Long.BYTES;
         }
     }
 
@@ -268,9 +268,9 @@ public sealed interface Command {
         /** Every pair's key and value: a repeated key only makes the write smaller. */
         @Override
         public long mostStagedBytes() {
-            long bytes = 0;
+            long bytes = WriteCharge.PER_WRITE;
             for (Pair p : pairs) {
-                bytes += p.key().length() + (long) p.value().length;
+                bytes += WriteCharge.PER_KEY + p.key().length() + (long) p.value().length;
             }
             return bytes;
         }
@@ -300,9 +300,9 @@ public sealed interface Command {
 
         @Override
         public long mostStagedBytes() {
-            long bytes = 0;
+            long bytes = WriteCharge.PER_WRITE;
             for (Key k : keys) {
-                bytes += k.length();
+                bytes += WriteCharge.PER_KEY + k.length();
             }
             return bytes;
         }

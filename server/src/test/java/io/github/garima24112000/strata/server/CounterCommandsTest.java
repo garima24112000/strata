@@ -13,6 +13,10 @@ import org.junit.jupiter.api.Test;
  * credit of a counter whose value grows.
  */
 class CounterCommandsTest {
+    /** The fixed charges as numbers (ADR-010, section 2). */
+    private static final long WRITE = 832;
+    private static final long KEY = 384;
+
     /** The strings ADR-009, section 5 lists, sent as an increment: rejected by the codec. */
     static final List<String> NOT_INTEGERS = List.of("007", " 1", "1 ", "+1", "-0", "", "-", "1e3", "0x10", "1.0", "1\n",
             "9223372036854775808", "-9223372036854775809");
@@ -118,7 +122,7 @@ class CounterCommandsTest {
                 String key = "c" + i;
                 inline.append("SET ").append(key).append(" 999999999999999999\n"); // 18 digits
                 inline.append("INCR ").append(key).append('\n'); // 1000000000000000000: 19 digits
-                staged += (key.length() + 18) + (key.length() + 19);
+                staged += 2 * (WRITE + KEY) + (key.length() + 18) + (key.length() + 19);
             }
             c.sendRaw(inline.toString());
             TestServer.await("200 commands executed", () -> t.view(v -> v.lastAssigned()) == 200L);

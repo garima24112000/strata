@@ -1055,7 +1055,7 @@ public final class CommandExecutor implements AutoCloseable {
     }
 
     private Session.Slot write(List<Effect> effects, Result result) {
-        long bytes = 0;
+        long bytes = WriteCharge.PER_WRITE;
         List<PendingValue> entries = new ArrayList<>(effects.size());
         long seq = lastAssigned + 1;
         for (Effect e : effects) {

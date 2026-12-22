@@ -11,7 +11,11 @@ public sealed interface Effect {
     /** The key this effect changes. */
     Key key();
 
-    /** The bytes this effect stages (ADR-002, section 4): key, value, and 8 for an expiry. */
+    /**
+     * The pending-write credit this effect holds until its write commits or fails (ADR-002, section 4):
+     * its bytes (key, value, and 8 for an expiry), and {@link WriteCharge}'s fixed part for the key and
+     * for each element. The write itself adds {@link WriteCharge#PER_WRITE} once.
+     */
     long stagedBytes();
 
     /** Sets the key to {@code value} with expiry {@code at} ({@link Expiry#NONE} for none). */
@@ -23,7 +27,7 @@ public sealed interface Effect {
 
         @Override
         public long stagedBytes() {
-            return key.length() + (long) value.length + (at == Expiry.NONE ? 0 : Long.BYTES);
+            return WriteCharge.PER_KEY + key.length() + (long) value.length + (at == Expiry.NONE ? 0 : Long.BYTES);
         }
     }
 
@@ -35,7 +39,7 @@ public sealed interface Effect {
 
         @Override
         public long stagedBytes() {
-            return key.length();
+            return WriteCharge.PER_KEY + (long) key.length();
         }
     }
 
@@ -51,7 +55,7 @@ public sealed interface Effect {
 
         @Override
         public long stagedBytes() {
-            return key.length() + (long) Long.BYTES;
+            return WriteCharge.PER_KEY + key.length() + (long) Long.BYTES;
         }
     }
 
@@ -78,11 +82,11 @@ public sealed interface Effect {
         /** Key and header; for a push also the first index and the elements (ADR-010, section 6). */
         @Override
         public long stagedBytes() {
-            long bytes = key.length() + (long) ListHeader.STAGED_BYTES;
+            long bytes = WriteCharge.PER_KEY + key.length() + (long) ListHeader.STAGED_BYTES;
             if (elements.length > 0) {
                 bytes += Long.BYTES;
                 for (byte[] e : elements) {
-                    bytes += e.length;
+                    bytes += WriteCharge.PER_ELEMENT + e.length;
                 }
             }
             return bytes;
