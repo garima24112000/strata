@@ -629,3 +629,11 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   is known. An inline `PERSIST l` is 10 bytes, so with the old bound it returned more than it took,
   which stops the server. ADR-010 as accepted did not list these three commands.
 - Alternatives considered: a separate record for a list's expiry (a second write path for the header).
+
+### 2026-12-21 · Step 5.3 · The seq of each list element lives in the memtable, not in the ring
+- Decision: the committed ring keeps no seq per element. The seq that ADR-010's rules L-6 to L-8 need
+  lives in the memtable's entries, and Section 8's design note decides their exact form.
+- Why: in memory, commits apply in seq order, so the newest element at a reused index is always the
+  one in the ring. Only flush and compaction compare seqs. Keeping them in the ring would cost 8
+  bytes more per element (4.0 to 12.0 besides the elements' arrays) from now on, with no reader.
+- Alternatives considered: a `long[]` beside the ring now.
