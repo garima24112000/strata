@@ -240,6 +240,10 @@ where the ring is full, costs 4.0 B per element besides the elements' own 32 B a
 219 B, key and map entry included. A pending one-element push whose reply is still held costs 420 B:
 the 242 B above left out the reply's slot and the write's ticket.
 
+**Hashes as built** (step 5.3, 10-byte fields and values; `hashMemoryBench`, results log): 61 to 65 B per field
+besides the two 32 B arrays in a large hash, so about 126 to 129 B in all; a key with a hash of 5 takes 819 B, with one
+field 315 B; a pending one-field `HSET` with its reply held takes 508 B in the engine alone.
+
 **Commit of seq s** applies the record's effects to the committed value, then removes the overlay's
 runs or fields that carry seq s, and the whole overlay entry if its latest seq is s. This extends
 ADR-003's rule (section 3) from whole keys to elements. **Failure** drops the overlay, as today; the
