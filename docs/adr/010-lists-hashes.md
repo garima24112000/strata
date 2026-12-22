@@ -451,6 +451,19 @@ prototype's wide `HGETALL` range is two runs, the slower one on a busier machine
 - **No per-command limit now** (recommended, question 4). The executor only collects references; the
   connection layer encodes. Step 5.3 measures the real server and records it. If `HGETALL` of
   1,000,000 fields delays a `PING` for longer than Redis does, the limit is reconsidered then.
+- **Measured in step 5.3** (`scripts/bench-multikey.sh --collections`, results log): worst `PING` on another
+  connection, ms, median of 3 rounds, all three servers on the same busy machine:
+
+  | Command | Size | Threads | Event loop | Redis |
+  |---|---|---|---|---|
+  | `LRANGE l 0 -1` | 100,000 / 1,000,000 | 1.0 / 18.1 | 2.3 / 9.1 | 4.1 / 42.8 |
+  | `LPOP l <all>` | 100,000 / 1,000,000 | 1.0 / 8.2 | 4.0 / 11.8 | 4.4 / 42.7 |
+  | `HGETALL h` | 100,000 / 1,000,000 | 2.9 / 32.8 | 6.4 / 44.7 | 9.1 / 106.1 |
+  | `DEL` of a hash | 100,000 / 1,000,000 | 0.1 / 0.3 | 0.2 / 0.2 | 6.3 / 142.0 |
+  | `DEL` of a list | 100,000 / 1,000,000 | 0.1 / 0.1 | 0.2 / 0.1 | 0.1 / 0.4 |
+
+  No large read or pop delays a `PING` longer than Redis does, so question 4's condition for a limit is not met.
+  Single rounds can be worse: the event loop's first `LRANGE` of 100,000 delayed one by 20.3 ms (Redis 4.3).
 - **Replies are streamed.** `LRANGE`, `HGETALL` and pops with a count return `Result.Array`, whose
   cursor both layers already use (ADR-009, section 7a). `Result` gains a null array for `*-1`.
 - **A held reply pins what it shows**: 4 B per element of references, plus any element popped or
