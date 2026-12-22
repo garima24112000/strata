@@ -18,10 +18,11 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 
 | Question | Settle by |
 |---|---|
-| How lists and hashes are stored in the LSM engine. | Step 5.1 |
+| How lists and hashes are stored in the LSM engine. Proposed in [ADR-010](adr/010-lists-hashes.md), section 1. | Acceptance of ADR-010 |
 | What eviction means for data already in SSTables. | Step 12.1 |
 | The plan's Day 15 asks for one profiled optimization; its completion checklist asks for three. Which applies. | Step 15.2 |
-| What to cut if sections overrun. | End of Section 5 |
+| What to cut if sections overrun. Proposed in ADR-010, section 12: Section 13, then only the demo half of Section 19. | End of Section 5 |
+| What a write does when its effect depends on data that is only on disk (`INCR`, `SET NX`, `HSET`; ADR-010, section 1). | Section 9's design, before cache-miss reads are built |
 | Whether the leader lease needs a majority to confirm each write, or only to confirm the leader (lease renewal) (ADR-006; B6). | Step 18.1 |
 
 ## Entries
@@ -598,3 +599,15 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   layers.
 - Alternatives considered: making the console's `clock advance` hold off idle slices (a test-only
   mode that would show something production never does).
+
+### 2026-12-21 · Step 5.1 · `clock real` needs a command after `clock advance`
+- Decision: the manual console's help, the README and ADR-009's manual test (section 14, steps 5 and
+  11) now say to send a command between `clock advance` and `clock real`, and step 5 advances by an
+  hour first. Step 11's text now matches the decision of step 4.3. The console's behaviour is
+  unchanged.
+- Why: `clock real` reports the executor's floor minus the wall clock, and the floor moves only when
+  the executor reads the clock. Without a command it printed 0 ms right after an advance of 10 s
+  (reproduced on the manual server). With the old step's 10 s, the number also shrank to 0 while the
+  tester typed.
+- Alternatives considered: making `clock advance` read the clock on the executor. It would hide that
+  time moves only with commands, which is what the console is there to show.

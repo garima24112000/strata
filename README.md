@@ -93,8 +93,10 @@ seq, the failure point, the pending seqs, the overlay's keys with their seqs and
 replies held for each connection, the executor's time, the number of keys with an expiry, and the
 credits. The executor's clock follows the wall clock until `clock freeze`; `clock advance` and
 `clock back` then move it (time never goes back for the executor: the floor holds it), `clock real`
-returns to the wall clock and prints how long the executor's time will stand still, and `expire`
-runs active-expiry slices at once and prints what they removed. An unknown command prints a message and changes nothing. For
+returns to the wall clock and prints how long the executor's time will stand still. The executor
+learns of an advance only when it reads the clock, so send a command (`PING` will do) between
+`clock advance` and `clock real`, or it can print 0; and advance by much more than you take to type,
+for example `clock advance 3600000`. `expire` runs active-expiry slices at once and prints what they removed. An unknown command prints a message and changes nothing. For
 example, in the console type `pause`; then `redis-cli -p 6380 set k v` waits; `release` lets
 its `OK` through. After `fail`, held writes get `-UNCERTAIN ...` and later writes `-READONLY ...`
 until the server restarts.

@@ -33,7 +33,11 @@ final class ManualConsole {
             "  clock advance MS  move it forward",
             "  clock back MS     move it backward (to watch the floor hold)",
             "  clock real        follow the wall clock again (the default); prints how long the executor's",
-            "                    time will stand still (its floor minus the wall clock, 0 if none)",
+            "                    time will stand still (its floor minus the wall clock, 0 if none).",
+            "                    The floor moves only when the executor reads the clock, so after clock",
+            "                    advance send any command (PING will do) before clock real, or it can print 0.",
+            "                    The time printed shrinks by the time you take to type: advance by an hour",
+            "                    (clock advance 3600000) and it does not matter.",
             "  expire [N]        run N expiry slices now (1 if no N) and print what each removed",
             "  help              this text",
             "  quit              shut the server down and exit");

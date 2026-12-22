@@ -26,7 +26,8 @@ written into the sections they affect:
    step 4.1).
 4. **The manual test** (section 14). `clock real` prints how long time will stand still, and the
    server is restarted wherever an earlier step would otherwise stop a later one from testing what
-   it says.
+   it says. (Steps 5 and 11 corrected in step 5.1: `clock real` needs a command after `clock
+   advance`, and no result depends on typing speed; decision log, 2026-12-21.)
 
 ## Context
 
@@ -914,11 +915,12 @@ Three terminals: the manual server (console), window A and window B (`redis-cli 
 4. A: `SET k v PX 100`; wait a second; B: `GET k`, `EXISTS k`, `TTL k`. Expect nil, `0`, `-2`.
 5. Console: `clock freeze`. A: `SET t v EX 10`. Console: `clock advance 9000`. B: `TTL t` → `1`.
    Console: `clock advance 1001`. B: `GET t` → nil. Console: `clock back 5000`. B: `GET t` → still
-   nil (the floor). Console: `clock real`: it prints how long time will stand still: the floor is
-   10,001 ms past the moment of `clock freeze`, so about 10 s less the time steps 5 took (0 if they
-   took longer). A: `SET u v EX 100`, then `PTTL u` a few times
-   within those seconds: it stays at 100000 while time stands still. **Then restart the manual
-   server** (console `quit`, then step 1 again): the next step needs time to move with the wall
+   nil (the floor). Console: `clock advance 3600000`. B: `PING` → `PONG`: **a command must run
+   here**, because the executor's time moves only when it reads the clock, and `clock real` reports
+   the executor's time. Console: `clock real`: it prints how long time will stand still, a little
+   under an hour (over 3,500,000 ms unless the steps since `clock freeze` took more than about a
+   minute and a half). A: `SET u v EX 100`, then `PTTL u` a few times: it stays at 100000 while time
+   stands still. **Then restart the manual server** (console `quit`, then step 1 again): the next step needs time to move with the wall
    clock.
 6. **Expired before its commit.** A: `SET k v1`. Console: `pause`. A: `SET k v2 PX 10` (A waits).
    Wait a second. B: `GET k` (B waits too: it read the pending write, though it has expired).
@@ -941,12 +943,11 @@ Three terminals: the manual server (console), window A and window B (`redis-cli 
     supported`; `EXPIRE k 10 NX` → `(error) ERR EXPIRE option NX is not supported`; `SET k v NX XX`
     → `(error) ERR syntax error`.
 11. **Active expiry.** Console: `clock freeze`. A sends, with
-    `redis-cli -p 6380 --pipe` or a loop, 100,000 `SET e:<i> v PX 1000`; console `clock advance
-    2000`; `status` shows the volatile-set size; type `expire` a few times and watch it fall by at
-    most 32 per slice; meanwhile B: `PING` answers at once. Console `clock real`: it prints how
-    long time stands still (the keys are already expired at the frozen time, so this does not stop
-    them going); within a few seconds `status` shows the set shrinking on its own, with no client
-    sending anything.
+    `redis-cli -p 6380 --pipe` or a loop, 100,000 `SET e:<i> v PX 1000`. Console: `status` shows
+    100,000 keys with an expiry. Console: `clock advance 2000`. B: `PING` answers at once. Console:
+    `status`: the set is empty, or shrinking if you type `status` again, with no client setting or
+    reading a key. (Do not expect `expire` to find anything: the idle executor removes them first;
+    decision log, 2026-12-21.)
 12. Repeat steps 2 to 9 with `--args='--server threads'`, with the same restarts (after steps 5, 6
     and 8).
 
