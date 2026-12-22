@@ -1155,3 +1155,30 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Regression test: `ListCommandsTest.anInlinePushNeverReturnsMoreThanItTook` (it sends `PEXPIRE` and
   `PERSIST` too) and `CommitRecordTest.mostStagedBytesBoundWhatEachCommandCanStage`.
 - Planted or real: real (a design gap, never released).
+
+### 2026-12-22 · Step 5.3 · Small pending writes exhaust the heap before the pending-write credit is full
+- Symptom: with commits stopped, a server with its default limits and a 4 GiB heap ran out of memory with
+  only 18 to 238 of its 256 MiB of write credit in use. In two cases the event loop had died but the
+  process stayed up and answered nobody; on the threads layer the server spent its time in full
+  collections of about 10 s.
+- How found: a measurement of the worst case for ADR-010's known limit (results log, 2026-12-22).
+- Minimal reproduction: `scripts/bench-pending-heap.sh --layers event-loop --kinds set-keys`.
+- Root cause: credit counts the bytes of keys, values and headers, not objects. After it executes, a
+  one-byte `SET` keeps 2 to 9 B of credit and holds 445 to 530 B of heap (record, effect, ticket, reply
+  slot, overlay entry). For `SET` the credit can never fill: 10,000 connections with 1,024 unanswered commands
+  each are the only limit, 10.24 million writes. That takes thousands of connections, or a few hundred
+  that send large `MSET`s. The process stays up because the handler of a fatal error needs memory too.
+- Fix commit: none yet. ADR-010, section 2 proposes a fixed overhead in the credit; it needs a decision.
+- Regression test: none yet; part of the fix.
+- Planted or real: real.
+
+### 2026-12-22 · Step 5.3 · ListTest.elementsAreAnyBytes depended on thread timing
+- Symptom: `Index 1 out of bounds for length 0`: no reply had been released when the test looked.
+- How found: a run of the engine tests against the credit prototype, which the failure has nothing to do with.
+- Minimal reproduction: the test repeated 5,000 times failed 1,807 times.
+- Root cause: the test called `releaseThrough(1)` without first waiting for the push to be submitted. If
+  the release came first, the stage committed the push later on its own thread, possibly after the
+  test's `sync()`. The other engine tests that release writes were checked and do not do this.
+- Fix commit: this entry's commit: `sync()` before the release. No limit was raised, nothing is retried.
+- Regression test: the test itself, 0 failures in 5,000 repetitions.
+- Planted or real: real (a bug in a test; Strata was correct).

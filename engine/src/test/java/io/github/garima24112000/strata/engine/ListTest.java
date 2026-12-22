@@ -167,6 +167,7 @@ class ListTest {
             }
             Client c = h.client();
             c.send(new Command.Push(key("l"), false, new byte[][] {all, new byte[0], new byte[1 << 20]}), lrange("l", 0, -1));
+            h.sync(); // the push is submitted: the release below commits it before it returns
             h.stage.releaseThrough(1);
             h.sync();
             byte[][] got = ((Result.Array) c.results().get(1)).values();
