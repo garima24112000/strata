@@ -40,7 +40,7 @@ while [ "$#" -gt 0 ]; do
     --publish) publish=1 ;;
     --check-reports) [ "$#" -ge 2 ] || { echo "ci: --check-reports needs a directory" >&2; exit 2; }
                      check_only=$2; shift ;;
-    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
     *) echo "ci: unknown argument: $1" >&2; exit 2 ;;
   esac
   shift

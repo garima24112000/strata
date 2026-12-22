@@ -40,7 +40,7 @@ while [ "$#" -gt 0 ]; do
     --upstream-select) mode="select" ;;
     --no-build) build=0 ;;
     threads|event-loop) layers="$layers $1" ;;
-    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "clients: unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
