@@ -1,0 +1,22 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/WriteCharge.java b/engine/src/main/java/io/github/garima24112000/strata/engine/WriteCharge.java
+index c7a076e..691f255 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/WriteCharge.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/WriteCharge.java
+@@ -12,13 +12,13 @@ package io.github.garima24112000.strata.engine;
+  */
+ final class WriteCharge {
+     /** Every write: its record, ticket, command and held reply. */
+-    static final int PER_WRITE = 832;
++    static final int PER_WRITE = 0;
+     /** Every key it changes: the key, its effect and its overlay entry. */
+-    static final int PER_KEY = 384;
++    static final int PER_KEY = 0;
+     /** Every list element it pushes: the header, padding and references of the element's array. */
+-    static final int PER_ELEMENT = 48;
++    static final int PER_ELEMENT = 0;
+     /** Every hash field it sets or removes: the name, the change in the overlay, the array headers. */
+-    static final int PER_FIELD = 192;
++    static final int PER_FIELD = 0;
+ 
+     private WriteCharge() {
+     }

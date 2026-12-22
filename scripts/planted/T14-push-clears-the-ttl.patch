@@ -1,0 +1,13 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 7b062d0..838cd3c 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -881,7 +881,7 @@ public final class CommandExecutor implements AutoCloseable {
+         long generation = old == null ? lastAssigned + 1 : old.generation();
+         long head = old == null ? 0 : old.head();
+         long tail = old == null ? 0 : old.tail();
+-        long at = old == null ? Expiry.NONE : old.at();
++        long at = Expiry.NONE;
+         byte[][] elements = p.elements();
+         long first = tail;
+         if (p.left()) {

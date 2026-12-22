@@ -1,0 +1,14 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 7b062d0..6b75d55 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -771,9 +771,6 @@ public final class CommandExecutor implements AutoCloseable {
+             }
+             case Command.HashLength n -> {
+                 Lookup l = lookup(n.key());
+-                if (l.otherThanHash()) {
+-                    yield wrongType(l);
+-                }
+                 yield read(new Result.Int(l.hash() == null ? 0 : l.hash().count()), l.dependency());
+             }
+             case Command.Ttl t -> ttl(t);

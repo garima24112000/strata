@@ -1,0 +1,36 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/FieldArray.java b/engine/src/main/java/io/github/garima24112000/strata/engine/FieldArray.java
+index c6e0d4f..17394c0 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/FieldArray.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/FieldArray.java
+@@ -5,7 +5,7 @@ package io.github.garima24112000.strata.engine;
+  * arrays. It must be filled exactly: the header's count and the fields found agree (ADR-010, L-3).
+  */
+ final class FieldArray {
+-    private final byte[][] out;
++    private byte[][] out;
+     private int next;
+ 
+     FieldArray(long count) {
+@@ -14,7 +14,7 @@ final class FieldArray {
+ 
+     void add(Key field, byte[] value) {
+         if (next == out.length) {
+-            throw new IllegalStateException("more fields than the header's count of " + out.length / 2);
++            out = java.util.Arrays.copyOf(out, out.length + 2);
+         }
+         out[next++] = field.shared();
+         out[next++] = value;
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/PendingHash.java b/engine/src/main/java/io/github/garima24112000/strata/engine/PendingHash.java
+index 1c3350f..0ebad0e 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/PendingHash.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/PendingHash.java
+@@ -89,7 +89,8 @@ final class PendingHash {
+         FieldArray out = new FieldArray(count);
+         if (overCommitted) {
+             committed.fields(key, generation, (field, value) -> {
+-                if (!changes.containsKey(field)) {
++                Change c = changes.get(field);
++                if (c == null || c.value() == null) { // a pending removal does not hide the committed field
+                     out.add(field, value);
+                 }
+             });

@@ -1,0 +1,13 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 7b062d0..eac157e 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -986,7 +986,7 @@ public final class CommandExecutor implements AutoCloseable {
+         }
+         HashHeader header = old == null ? new HashHeader(lastAssigned + 1, added, Expiry.NONE)
+                 : new HashHeader(old.generation(), old.count() + added, old.at());
+-        return write(List.of(new Effect.HashWrite(s.key(), header, fields, values, Effect.HashWrite.NO_FIELDS)), new Result.Int(added));
++        return write(List.of(new Effect.HashWrite(s.key(), header, fields, values, Effect.HashWrite.NO_FIELDS)), new Result.Int(s.fields().length));
+     }
+ 
+     /**

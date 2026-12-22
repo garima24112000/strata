@@ -1,12 +1,12 @@
 diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/Command.java b/engine/src/main/java/io/github/garima24112000/strata/engine/Command.java
-index 42922c5..a3c722c 100644
+index a82a3b4..f1b315c 100644
 --- a/engine/src/main/java/io/github/garima24112000/strata/engine/Command.java
 +++ b/engine/src/main/java/io/github/garima24112000/strata/engine/Command.java
-@@ -152,7 +152,7 @@ public sealed interface Command {
+@@ -222,7 +222,7 @@ public sealed interface Command {
          /** Key, the longest result and an expiry kept from the old value (ADR-009, section 6). */
          @Override
          public long mostStagedBytes() {
--            return key.length() + (long) MOST_DIGITS + Long.BYTES;
+-            return WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) MOST_DIGITS + Long.BYTES;
 +            return 0;
          }
      }

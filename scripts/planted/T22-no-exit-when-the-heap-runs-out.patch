@@ -1,0 +1,13 @@
+diff --git a/server/build.gradle.kts b/server/build.gradle.kts
+index 2622f38..6aef514 100644
+--- a/server/build.gradle.kts
++++ b/server/build.gradle.kts
+@@ -23,7 +23,7 @@ dependencies {
+ // needs heap too, so the JVM ends the process at the first OutOfMemoryError, with exit code 3.
+ application {
+     mainClass = "io.github.garima24112000.strata.server.Main"
+-    applicationDefaultJvmArgs = listOf("-XX:+ExitOnOutOfMemoryError")
++    applicationDefaultJvmArgs = listOf<String>()
+ }
+ 
+ tasks.test {

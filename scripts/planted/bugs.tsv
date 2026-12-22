@@ -85,3 +85,15 @@ T18	T18-push-credit-request-bytes-only.patch	:server:test	ListCommandsTest.anInl
 T18L	T18-push-credit-request-bytes-only.patch	:server:testEventLoop	ListCommandsTest.anInlinePushNeverReturnsMoreThanItTook	fail	T18 against the event loop
 T19	T19-mget-fails-on-another-type.patch	:engine:test	WrongTypeTest.mgetGivesNilForOtherTypes	fail	MGET fails as a whole on a key of another type
 T20	T20-reused-index-reads-the-oldest.patch	:engine:test	ListIndexReuseTest.popAndPushAtTheSameIndexReadsTheNewest	fail	An index popped and pushed again in one generation is read from its oldest entry
+T3	T3-hlen-does-not-check-the-type.patch	:engine:test	WrongTypeTest.everyCommandRejectsEveryOtherType	fail	HLEN does not check the type: it replies as if the key were absent
+T5	E23-array-reply-in-one-buffer.patch	:server:test	HashCommandsTest.aHugeHgetallIsStreamed	fail	HGETALL's reply is encoded into one buffer sized by the whole reply
+T5L	E23-array-reply-in-one-buffer.patch	:server:testEventLoop	HashCommandsTest.aHugeHgetallIsStreamed	fail	T5 against the event loop
+T11	T11-hset-counts-pairs.patch	:engine:test	HashTest.hsetCountsOnlyNewFields	fail	HSET replies with the pairs sent, not the new fields
+T12	T12-hdel-counts-a-repeated-field-twice.patch	:engine:test	HashTest.hdelCountsAFieldOnce	fail	HDEL counts a repeated field twice
+T13	T13-hgetall-shows-removed-fields.patch	:engine:test	HashVisibilityTest.hgetallMergesPendingFields	fail	HGETALL shows a field whose HDEL is pending
+T14	T14-push-clears-the-ttl.patch	:engine:test	CollectionExpiryTest.writesKeepTheTtl	fail	A push clears the list's TTL
+T15	T15-a-new-list-keeps-the-old-ttl.patch	:engine:test	CollectionExpiryTest.aListCreatedAgainHasNoTtl	fail	A list created again while the pop that emptied it is pending keeps the old TTL
+T21	T21-no-fixed-charge.patch	:server:test	PendingWriteChargeTest.aSmallSetHoldsAtMostItsCharge	fail	A pending write is charged its bytes only, so the heap can run out before the credit does
+T21L	T21-no-fixed-charge.patch	:server:testEventLoop	PendingWriteChargeTest.aSmallSetHoldsAtMostItsCharge	fail	T21 against the event loop
+T22	T22-no-exit-when-the-heap-runs-out.patch	:server:test	OutOfMemoryExitTest.theServerProcessExitsWhenItsHeapRunsOut	fail	The start script does not end the process when the heap runs out
+T23	T23-hset-copies-the-hash-into-the-overlay.patch	:engine:test	HashCostTest.aPendingHsetCopiesNothing	fail	An HSET copies the whole hash into the overlay
