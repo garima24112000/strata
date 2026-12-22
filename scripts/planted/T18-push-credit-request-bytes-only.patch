@@ -1,0 +1,17 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/Command.java b/engine/src/main/java/io/github/garima24112000/strata/engine/Command.java
+index e117dac..a336254 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/Command.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/Command.java
+@@ -113,11 +113,7 @@ public sealed interface Command {
+         /** Key, header, first index and elements (ADR-010, section 6). */
+         @Override
+         public long mostStagedBytes() {
+-            long bytes = key.length() + (long) ListHeader.STAGED_BYTES + Long.BYTES;
+-            for (byte[] e : elements) {
+-                bytes += e.length;
+-            }
+-            return bytes;
++            return 0;
+         }
+     }
+ 

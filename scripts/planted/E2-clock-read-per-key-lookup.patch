@@ -1,12 +1,12 @@
 diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-index 122e628..ddbcbc7 100644
+index b2f8d51..ba2b2b8 100644
 --- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
 +++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-@@ -903,6 +903,7 @@ public final class CommandExecutor implements AutoCloseable {
+@@ -1123,6 +1123,7 @@ public final class CommandExecutor implements AutoCloseable {
       * allows it (lazy expiry).
       */
      private Lookup lookup(Key key) {
 +        readClock(); // one reading per key
-         StoreView.PendingEntry pending = overlay.get(key);
+         PendingValue pending = overlay.get(key);
          if (pending != null) {
-             if (pending.value() == null || !Expiry.live(pending.at(), now)) {
+             if (pending.deleted() || !Expiry.live(pending.at(), now)) {

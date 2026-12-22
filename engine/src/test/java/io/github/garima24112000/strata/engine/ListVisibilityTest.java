@@ -172,7 +172,11 @@ class ListVisibilityTest {
     void aPushAfterAPendingDeleteStartsANewList() {
         try (Harness h = with(rpush("l", "old1", "old2", "old3"))) {
             Client c = h.client();
-            c.send(del("l"), lpush("l", "x"), rpush("l", "y"), lrange("l", 0, -1), lpop("l", 9), lrange("l", 0, -1), llen("l"));
+            c.send(del("l"), lpush("l", "x"));
+            StoreView.ListEntry pending = h.view(v -> v.overlay().get(key("l")).list());
+            assertEquals(List.of("x"), pending.elements().stream().map(Cmd::text).toList(), "the deleted list shows through");
+            assertEquals(3, pending.generation());
+            c.send(rpush("l", "y"), lrange("l", 0, -1), lpop("l", 9), lrange("l", 0, -1), llen("l"));
             h.sync();
             h.stage.releaseThrough(3); // the delete and the first push
             h.sync();

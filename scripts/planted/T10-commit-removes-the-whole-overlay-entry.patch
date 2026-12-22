@@ -1,0 +1,13 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index b2f8d51..c7ee2a5 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -1153,7 +1153,7 @@ public final class CommandExecutor implements AutoCloseable {
+             committed.apply(head); // never consults the clock (E-1)
+             for (Effect e : head.effects()) {
+                 PendingValue latest = overlay.get(e.key());
+-                if (latest != null && latest.seq() == head.seq()) {
++                if (latest != null && (latest.seq() == head.seq() || latest.list() != null)) {
+                     overlay.remove(e.key()); // a later pending write to the key keeps it in the overlay
+                 } else if (latest != null && latest.list() != null) {
+                     latest.list().committed(head.seq()); // only this write's own run leaves (ADR-010, section 2)

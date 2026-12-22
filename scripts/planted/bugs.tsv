@@ -73,3 +73,15 @@ E3	E3-mset-one-write-per-key.patch	:engine:test	MsetTest.failureInsideAnMsetLeav
 E14	E14-mset-keeps-the-first-value.patch	:engine:test	MsetTest.aKeyNamedTwiceTakesItsLastValue	fail	MSET with a repeated key keeps the first value
 E19	E19-codec-splits-mset.patch	:server:test	MsetConcurrentReadersSocketTest.everyMgetSeesOneMset	fail	The codec turns MSET into one SET per pair (the server variant of E3), so readers see part of it
 E19L	E19-codec-splits-mset.patch	:server:testEventLoop	MsetConcurrentReadersSocketTest.everyMgetSeesOneMset	fail	E19 against the event loop
+T1	T1-pending-push-read-without-dependency.patch	:engine:test	ListVisibilityTest.readOfAPendingPushWaitsForItsCommit	fail	A read of a pending push records no dependency, so it is released before the push commits
+T2	T2-pop-leaves-an-empty-list.patch	:engine:test	ListTest.popOfTheLastElementRemovesTheKey	fail	Popping the last element leaves an empty list instead of deleting the key
+T4	T4-lrange-leaves-out-its-last-index.patch	:engine:test	ListRangeTest.indexesMatchRedis	fail	LRANGE leaves out its last index
+T6	T6-push-copies-the-list-into-the-overlay.patch	:engine:test	ListCostTest.aPendingPushCopiesNothing	fail	A push copies the whole list into the overlay
+T7	T7-wrongtype-without-dependency.patch	:engine:test	WrongTypeTest.errorAgainstAPendingValueDependsOnIt	fail	WRONGTYPE against a pending value has no dependency, so the error is released before the value commits
+T8	T8-pop-changes-committed-state-at-execution.patch	:engine:test	ListVisibilityTest.aFailedPopLeavesTheList	fail	A pop removes the element from committed state when it executes, not when it commits
+T9	T9-overlay-ignores-the-generation.patch	:engine:test	ListVisibilityTest.aPushAfterAPendingDeleteStartsANewList	fail	The overlay ignores the generation: a push after a pending delete continues the deleted list
+T10	T10-commit-removes-the-whole-overlay-entry.patch	:engine:test	ListCommitOrderTest.twoPendingPushesCommitInSeqOrder	fail	A commit removes the list's whole overlay entry, not only its own run
+T18	T18-push-credit-request-bytes-only.patch	:server:test	ListCommandsTest.anInlinePushNeverReturnsMoreThanItTook	fail	A push's write credit is its request bytes only, less than it stages
+T18L	T18-push-credit-request-bytes-only.patch	:server:testEventLoop	ListCommandsTest.anInlinePushNeverReturnsMoreThanItTook	fail	T18 against the event loop
+T19	T19-mget-fails-on-another-type.patch	:engine:test	WrongTypeTest.mgetGivesNilForOtherTypes	fail	MGET fails as a whole on a key of another type
+T20	T20-reused-index-reads-the-oldest.patch	:engine:test	ListIndexReuseTest.popAndPushAtTheSameIndexReadsTheNewest	fail	An index popped and pushed again in one generation is read from its oldest entry

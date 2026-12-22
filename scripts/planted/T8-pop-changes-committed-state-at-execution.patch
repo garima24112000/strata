@@ -1,0 +1,14 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index b2f8d51..44980d3 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -902,6 +902,9 @@ public final class CommandExecutor implements AutoCloseable {
+         byte[][] popped = p.left() ? elements(p.key(), old, old.head(), head) : reversed(elements(p.key(), old, tail, old.tail()));
+         Effect effect = head == tail ? new Effect.Delete(p.key())
+                 : new Effect.ListWrite(p.key(), new ListHeader(old.generation(), head, tail, old.at()));
++        if (!overlay.containsKey(p.key())) {
++            committed.apply(new CommitRecord(lastAssigned + 1, now, List.of(effect), 0));
++        }
+         return write(List.of(effect), counted ? new Result.Array(popped) : new Result.Bulk(popped[0]));
+     }
+ 

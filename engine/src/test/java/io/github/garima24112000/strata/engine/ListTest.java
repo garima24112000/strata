@@ -75,8 +75,9 @@ class ListTest {
     @Test
     void popOfTheLastElementRemovesTheKey() {
         try (Harness h = new Harness()) {
-            assertEquals(List.of(integer(1), bulk("a"), integer(0), integer(0), integer(-2), Result.NIL),
-                    run(h, rpush("l", "a"), lpop("l"), exists("l"), llen("l"), ttl("l"), lpop("l")));
+            assertEquals(List.of(integer(1), bulk("a"), integer(0), integer(0), integer(-2)),
+                    run(h, rpush("l", "a"), lpop("l"), exists("l"), llen("l"), ttl("l")));
+            assertEquals(List.of(Result.NIL), run(h, lpop("l")));
             assertEquals(0, h.committedSize());
             assertTrue(h.submitted().get(1).effects().get(0) instanceof Effect.Delete, "one Delete, not an empty list");
             assertEquals(List.of(integer(3), array("c", "b", "a"), integer(0)),

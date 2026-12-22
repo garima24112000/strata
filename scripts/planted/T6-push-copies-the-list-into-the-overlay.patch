@@ -1,0 +1,25 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index b2f8d51..fd9f978 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -1084,6 +1084,7 @@ public final class CommandExecutor implements AutoCloseable {
+             case Effect.ListWrite w -> {
+                 PendingList list = pendingList(seq, w);
+                 list.apply(seq, w);
++                list.whole = list.copy(w.key(), w.header().head(), w.header().tail(), committed);
+                 yield new PendingValue(seq, null, list, w.header().at());
+             }
+         };
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/PendingList.java b/engine/src/main/java/io/github/garima24112000/strata/engine/PendingList.java
+index 7ab030b..2198a70 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/PendingList.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/PendingList.java
+@@ -50,6 +50,8 @@ final class PendingList {
+         }
+     }
+ 
++    /** The whole list. */
++    byte[][] whole;
+     private final long generation;
+     private long at;
+     private long head;
