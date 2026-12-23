@@ -1213,3 +1213,20 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
   returns at once. No time limit was raised.
 - Regression test: the reproduction above, which forces the order, and the test that failed.
 - Planted or real: real.
+
+### 2026-12-22 · Step 5.5 · The parallel history run was too short for its own coverage checks
+- Symptom: `ParallelClientsTest` failed with "the run saw HSETs (39), HDELs that removed fields (0) and HGETALLs with
+  fields (19)". The history itself was correct.
+- How found: 20 repeated runs of the test, while the run with a failure inside a pop was being added.
+- Minimal reproduction: the test repeated 200 times on each layer failed 11 times on threads and 13 on the event
+  loop, about 1 run in 17. Every failure
+  was a coverage check: no `HDEL` that removed a field, no pop that removed an element, no `TTL` of a key with an
+  expiry, or no `LRANGE` or `HGETALL` with elements.
+- Root cause: the test. Steps 5.2 to 5.4 added lists, hashes, `DBSIZE` and `INFO` to the mix but not to its length, and all
+  types share five keys, so about a third of the commands get `WRONGTYPE`. Of 3,200 commands, a median of 4 `HDEL`s and
+  5 pops changed anything before the failure point, so now and then none did.
+- Fix commit: this entry's commit: 1,600 commands per client instead of 400. No check was removed or loosened, and
+  nothing is retried.
+- Regression test: the test itself: 1,000 runs on each layer, 500 of them with the failure inside a pop, with no failure;
+  the lowest count of any kind was 4 (results log).
+- Planted or real: real (a bug in a test; Strata was correct).

@@ -509,7 +509,8 @@ no difference to list.
 
 **As built** (step 5.4): to keep the count, a write must know whether its key exists, so `SET` and `MSET` now look the
 key up in committed state when it has no pending write. In memory that is one hash lookup. Once data is on disk it can
-be a disk read for a write that needs none otherwise, so Sections 8 and 9 must decide again how `DBSIZE` counts.
+be a disk read for a write that needs none otherwise, so Section 8's design note decides again how `DBSIZE` counts
+(owner, 2026-12-22).
 
 **Unsupported commands** keep today's reply, which matches Redis's own for an unknown command:
 `-ERR unknown command 'SADD', with args beginning with: ...`. Clients recognise it: redis-py 8.2.1
