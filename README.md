@@ -7,8 +7,8 @@ client histories.
 
 ## Status
 
-Section 5, lists, hashes and the compatibility matrix, is in progress
-([ADR-010](docs/adr/010-lists-hashes.md), accepted): lists, hashes, `INFO`, `DBSIZE` and the client suites are built, and the closing checks have passed except the speed measurements, which wait for a quiet machine. [Week 1](docs/week-1.md) sums up Sections 1 to 5. Sections 1 to 4 are merged.
+Section 5, lists, hashes and the compatibility matrix, is built and waits for its merge
+([ADR-010](docs/adr/010-lists-hashes.md), accepted): lists, hashes, `INFO`, `DBSIZE` and the client suites are built, and the closing checks and speed measurements are done: no measured case became slower, and no large read or pop holds up another client longer than Redis does. [Week 1](docs/week-1.md) sums up Sections 1 to 5. Sections 1 to 4 are merged.
 Section 4 added time and expiry, counters, `MGET`, and `MSET` as one write
 ([ADR-009](docs/adr/009-expiry-counters-mset.md)). The I/O model and the rules for ordering,
 visibility and commit are decided ([ADR-002](docs/adr/002-io-model.md),
@@ -205,6 +205,9 @@ threads layer came out 6.6% lower (573–637 against 637–686 on the code befor
 machine). That extra work may account for up to half of it; the cause is not established
 ([journal](docs/journal.md), 2026-12-21). It is below ADR-001's 10% for a real difference, and the
 default server, the event loop, did not slow down.
+
+At the end of Section 5 (44ee19f) one case left its range: event loop `SET -P 16` gave 744–779. The code before Section 5
+gave 596–624 in the same session, below the range, and the reason is not known ([journal](docs/journal.md), 2026-12-23).
 
 With 2 rounds the summary's "threads against event-loop" table says "not measured":
 ADR-001's rule needs at least 4.

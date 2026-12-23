@@ -1,7 +1,7 @@
 # Week 1: a RESP2 server and its I/O model
 
 Purpose: what Sections 1 to 5 built, what was measured, why it is built this way, and what is missing.
-Written at the end of Section 5 (2026-12-22).
+Written at the end of Section 5 (2026-12-23).
 
 **Strata does not save anything to disk yet.** Every key is lost when the server stops, for any reason. The log
 starts in Section 6. Until then nothing here is a claim about durability, and [guarantees.md](guarantees.md) is
@@ -69,10 +69,12 @@ within 5%. Pipelined `SET` on virtual threads was 6.6% slower; the cause is not 
 |---|---|---|---|---|
 | `DEL` of 1,048,575 keys | 204.6 | 193.1 | 273.9 | 8e26d0d |
 | `MSET` of 524,287 pairs | 44.5 | 66.6 | 165.3 | 8e26d0d |
-| `LRANGE` of 1,000,000 elements | 18.1 | 9.1 | 42.8 | a176d2b |
-| `HGETALL` of 1,000,000 fields | 32.8 | 44.7 | 106.1 | a176d2b |
+| `LRANGE` of 1,000,000 elements | 5.5 | 7.7 | 42.7 | 44ee19f |
+| `LPOP` of 1,000,000 elements | 11.9 | 7.9 | 42.4 | 44ee19f |
+| `HGETALL` of 1,000,000 fields | 38.1 | 56.8 | 89.0 | 44ee19f |
+| `DEL` of a hash of 1,000,000 fields | 0.1 | 0.1 | 150.3 | 44ee19f |
 
-The rows of a176d2b were taken on a busy machine: compare within a row only.
+Single rounds can be worse: the event loop's first `LRANGE` of 100,000 elements held up a `PING` for 11.8 ms, against 4.3 ms on Redis.
 
 **Memory.** An expiry adds 36.3 B to a key (cb3bb1e). A long list costs 36.0 B per 10-byte element, 32 of them the
 element's own array (0ad6977). A large hash costs about 129 B per field with 10-byte names and values (42d2925).
@@ -81,19 +83,19 @@ element's own array (0ad6977). A large hash costs about 129 B per field with 10-
 answer (91d29c4, cdf6a51), because the limit counted bytes and not objects. After the fix all 12 floods measured left
 it answering (751e326).
 
-### Still to be measured: step 5.5 part B
+**What Section 5 cost** (main at f469794 against 44ee19f; 8 rounds each, no swap in use, 6 of 32 server runs disturbed by another process).
+Median throughput, thousand requests/s.
 
-> **Not measured yet. No number belongs here until part B has run on a quiet machine.**
->
-> | Measurement | Result |
-> |---|---|
-> | Throughput of Section 5: main (f469794) against this branch, `scripts/bench-servers.sh` | *due in part B* |
-> | Fairness again: large reads and pops of lists and hashes, `scripts/bench-multikey.sh --collections` | *due in part B* |
->
-> Why they are repeated: an earlier comparison, of one Section 5 change only (8bb805f against 751e326), found no case
-> slower, but it ran on a busy machine with the script's swap limit overridden, and its raw files were lost. The fairness
-> run (a176d2b) was also flagged BUSY throughout. The cost of the key lookup that `DBSIZE` added to `SET` and `MSET` has
-> never been measured.
+| Case | Threads, before → after | Event loop, before → after |
+|---|---|---|
+| `SET`, 50 clients | 95.4 → 98.6 (+3.5%) | 132.8 → 132.7 (−0.1%) |
+| `GET`, 50 clients | 107.9 → 108.4 (+0.4%) | 145.5 → 145.0 (−0.3%) |
+| `SET`, 16 per pipeline | 629.1 → 626.9 (−0.4%) | 614.4 → 756.2 (+23.1%) |
+| `GET`, 16 per pipeline | 845.3 → 843.6 (−0.2%) | 829.2 → 835.8 (+0.8%) |
+
+No case became slower. The +23.1% is not claimed as a gain: the "before" code measured 714 two days earlier, and the cause of the
+difference is not known ([journal](journal.md), 2026-12-23). The benchmark writes one key, so it does not show what
+`DBSIZE`'s key lookup costs with many keys, or in `MSET`.
 
 ## Decisions, and where they are explained
 
@@ -106,7 +108,7 @@ it answering (751e326).
 | Expiry is an absolute time, and every write records its own time | Replaying the log later must give the same result | [ADR-009](adr/009-expiry-counters-mset.md) |
 | `MSET` is one record | No reader, and later no crash, can see half of it | [ADR-009](adr/009-expiry-counters-mset.md) |
 | A push or an `HSET` records only what it changes | Rewriting a list of a million 100-byte elements would cost 104 MB for each push | [ADR-010](adr/010-lists-hashes.md) |
-| No limit on what one command may read or pop | No such command delayed another client longer than Redis does (medians, busy machine; part B repeats it) | [ADR-010](adr/010-lists-hashes.md) |
+| No limit on what one command may read or pop | No such command delayed another client longer than Redis does (medians, measured on a busy and on a quiet machine) | [ADR-010](adr/010-lists-hashes.md) |
 | `INFO` shows only what Strata has, so no `redis_version` | It is not Redis | [ADR-010](adr/010-lists-hashes.md) |
 
 Smaller decisions are in the [decision log](decision-log.md).
@@ -153,4 +155,4 @@ exercise every command (step 5.5), and slow or failed runs caused by a busy mach
 
 ## What comes next
 
-Part B of step 5.5 fills in the numbers above. Section 6 then starts the write-ahead log.
+Section 6 starts the write-ahead log.

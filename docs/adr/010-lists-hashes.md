@@ -464,6 +464,18 @@ prototype's wide `HGETALL` range is two runs, the slower one on a busier machine
 
   No large read or pop delays a `PING` longer than Redis does, so question 4's condition for a limit is not met.
   Single rounds can be worse: the event loop's first `LRANGE` of 100,000 delayed one by 20.3 ms (Redis 4.3).
+- **Measured again in step 5.5 on a quiet machine** (44ee19f, no run BUSY, results log), the same way:
+
+  | Command | Size | Threads | Event loop | Redis |
+  |---|---|---|---|---|
+  | `LRANGE l 0 -1` | 100,000 / 1,000,000 | 0.8 / 5.5 | 1.4 / 7.7 | 4.3 / 42.7 |
+  | `LPOP l <all>` | 100,000 / 1,000,000 | 0.9 / 11.9 | 1.4 / 7.9 | 4.3 / 42.4 |
+  | `HGETALL h` | 100,000 / 1,000,000 | 4.0 / 38.1 | 4.6 / 56.8 | 8.6 / 89.0 |
+  | `DEL` of a hash | 100,000 / 1,000,000 | 0.1 / 0.1 | 0.2 / 0.1 | 5.7 / 150.3 |
+  | `DEL` of a list | 100,000 / 1,000,000 | 0.1 / 0.1 | 0.2 / 0.1 | 0.1 / 0.4 |
+
+  The decision of no per-command limit holds. `HGETALL` of 1,000,000 on the event loop is the closest to Redis (56.8 against
+  89.0). The first `LRANGE` of 100,000 on the event loop was again worse than Redis in its single round (11.8 against 4.3).
 - **Replies are streamed.** `LRANGE`, `HGETALL` and pops with a count return `Result.Array`, whose
   cursor both layers already use (ADR-009, section 7a). `Result` gains a null array for `*-1`.
 - **A held reply pins what it shows**: 4 B per element of references, plus any element popped or
@@ -789,7 +801,7 @@ All ten recommendations were accepted as written.
 | 1 | How should lists and hashes be stored? | Option C: one small record per change, with a small header per key. Rewriting a big list on every push costs 104 MB each time. |
 | 2 | Should reading one hash field wait for a pending write to another field of the same hash? | Yes. It is simpler and never wrong, and the wait is about one commit. |
 | 3 | Should `HGETALL` promise an order? | No. Storage will sort fields by name later, so a promise now would have to be broken. |
-| 4 | Limit how much one command may read or pop? | No limit (settled 2026-12-22). Step 5.3 measured the real server: no large read or pop delays a `PING` longer than Redis does (the table in section 6). |
+| 4 | Limit how much one command may read or pop? | No limit (settled 2026-12-22). Step 5.3 measured the real server: no large read or pop delays a `PING` longer than Redis does (section 6); step 5.5 confirmed it on a quiet machine. |
 | 5 | Should `INFO` show a `redis_version`? | No. It would claim to be Redis. Some tools may complain; add it only if a tool you need does. |
 | 6 | May CI need Python, and PyPI on its first run? | Yes. It is the only way to test redis-py on every commit. After the first run it works offline. |
 | 7 | Run redis-py's own tests too? | Yes, but only before a section closes, because they are downloaded from GitHub. |

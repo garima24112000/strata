@@ -1230,3 +1230,17 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Regression test: the test itself: 1,000 runs on each layer, 500 of them with the failure inside a pop, with no failure;
   the lowest count of any kind was 4 (results log).
 - Planted or real: real (a bug in a test; Strata was correct).
+
+### 2026-12-23 · Step 5.5 · Pipelined SET on the event loop: the same code, 14% slower than two days earlier
+- Symptom: in the closing throughput comparison, event loop `SET -P 16` was 23% faster on the branch (614 → 756 thousand/s,
+  ranges far apart). About 100 of the 142 thousand/s come from main being low: f469794 gave 596 to 624 in all 8 rounds, where 8e26d0d, whose code under
+  `engine`, `server` and `protocol` is the same, gave 709 to 719 in 8 rounds on 2026-12-21. The other seven cases moved by 3.5% or less.
+- How found: comparing the run with the results log's row of 2026-12-21.
+- Minimal reproduction: `scripts/bench-servers.sh --quick` in worktrees at f469794 and 44ee19f, alternated, 4 runs each.
+- Root cause: not established. Each build is steady within a session and differs between sessions, so noise between rounds
+  does not explain it. Not investigated further.
+- Consequence: the +23% is not claimed as an improvement. How much of it is Section 5's code and how much is whatever made
+  main slow in this session cannot be told from these runs. Numbers from different sessions are not compared to judge a change.
+- Fix commit: none; no case is slower.
+- Regression test: none; a measurement.
+- Planted or real: real (a measurement; no bug).
