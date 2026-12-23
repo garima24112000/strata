@@ -7,7 +7,7 @@ client histories.
 
 ## Status
 
-Section 6, the write-ahead log, is being designed ([ADR-004](docs/adr/004-write-ahead-log.md), proposed); no code yet, so
+Section 6, the write-ahead log, is being built ([ADR-004](docs/adr/004-write-ahead-log.md), accepted). The server does not use it yet, so
 **nothing is saved to disk**. Sections 1 to 5 are merged, and [Week 1](docs/week-1.md) sums them up.
 Section 5 added lists, hashes, `INFO`, `DBSIZE` and the client suites ([ADR-010](docs/adr/010-lists-hashes.md)). No measured case became slower, and no large
 read or pop holds up another client longer than Redis does.

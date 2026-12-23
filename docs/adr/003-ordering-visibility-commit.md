@@ -7,7 +7,7 @@ leave, and what happens when a write cannot be persisted.
 - Date: 2026-12-17
 - Step: 2.1 (design only; built in steps 2.2 to 2.4; the WAL joins in Section 6, cache-miss reads
   in Section 9); 4.1 (amended by [ADR-009](009-expiry-counters-mset.md), section 13: time and expiry); 5.2
-  (amended by [ADR-010](010-lists-hashes.md): lists and hashes)
+  (amended by [ADR-010](010-lists-hashes.md): lists and hashes); 6.2 (amended by [ADR-004](004-write-ahead-log.md): `--durability`, section 8)
 - Issues: B1 (ordered execution, gated replies, pending overlay), B2 (persistence failure)
 
 ## Context
@@ -443,6 +443,9 @@ replies held; `release 11`, and both answer. Or `fail 11` instead, and both get 
 anything else; the controllable stage and the manual launcher are not on its classpath, so it
 could not load them. `ProductionClasspathTest` checks that no test-fixture or test class is on
 the `server` runtime classpath.
+
+**Amended by ADR-004:** the production server does get one flag that selects its commit stage: `--durability always`, `everysec` or `none` (step 6.3; the default is `always`).
+`none` is `ImmediateCommitStage` and warns loudly at start. The purpose of the rule stays: the controllable stage cannot be selected, and is not on the classpath.
 
 ### 9. Invariants
 

@@ -3,9 +3,9 @@
 Purpose: how a write reaches the disk, when its reply may leave, how much can be lost and when, and how a
 restart rebuilds the state.
 
-- Status: Proposed
+- Status: Accepted (2026-12-23, approved by the owner with one change: the log id in every record's checksum, sections 1 and 8)
 - Date: 2026-12-23
-- Step: 6.1 (design only; built in steps 6.2 to 6.5). The flush checkpoint (B4) is added here in Section 8
+- Step: 6.1 (design); 6.2 (log id in the checksum, accepted); built in steps 6.2 to 6.5. The flush checkpoint (B4) is added here in Section 8
 - Issues: B3 (byte limit and time target). Builds on B2 (ADR-003). B4 stays open for Section 8
 
 ## Context
@@ -59,7 +59,7 @@ All integers are big-endian. A segment file is one header, then records with not
 | header size | 4 | 48 |
 | first seq | 8 | seq of the first record this file will hold |
 | time floor | 8 | highest record time before this file, 0 if none |
-| log id | 8 | random, chosen when the directory is created; the same in every file |
+| log id | 8 | random (`SecureRandom`), chosen when the directory is created; the same in every file. **Secret**, see below |
 | reserved | 4 | 0 |
 | CRC32C | 4 | of the 44 bytes before it |
 
@@ -74,7 +74,7 @@ All integers are big-endian. A segment file is one header, then records with not
 | body: synced | 8 | D when this record was encoded (used in section 8) |
 | body: count | 4 | number of effects, at least 1 |
 | body: effects | | see below |
-| CRC32C | 4 | of the length and the body |
+| CRC32C | 4 | of the log id, the length and the body, in that order. The log id is not stored in the record |
 
 **Effects.** `bytes` is a 4-byte length and the bytes. `at` is 8 bytes; "no expiry" is −2^63, as in memory.
 
@@ -87,6 +87,10 @@ All integers are big-endian. A segment file is one header, then records with not
 | 5 | `HashWrite` | key bytes; generation, field count, `at`; count of puts, each field bytes and value bytes; count of removed, each field bytes |
 
 - **The checksum covers the length**, so a damaged length cannot pass. A block of zeros is not a valid record either.
+- **The checksum covers the log id**, so nobody can build a valid record without knowing it. Section 8 depends on this: a client chooses the bytes of its
+  values, and could otherwise store a value that contains a valid record.
+- **The log id is therefore a secret of the directory.** It never appears in `INFO`, in a reply, or in any log line or error message, not even when two files
+  disagree about it. It is not a name for the server: replication (Section 16) needs an identifier of its own. Whoever can read the log files knows it, and has all the data anyway.
 - A `SET` costs 54 bytes besides its key and value. An `LPUSH` of 100 bytes to a 10-byte key takes 200 bytes, whatever the
   length of the list (ADR-010's prototype estimated 180).
 
@@ -386,7 +390,39 @@ A bad record can be the end of an interrupted write, which is normal, or damage 
 | In the last file, and a valid record after it says synced ≥ X | X had been synced, then changed | **Stop** |
 | In the last file, and no later record says so | An interrupted write | **Cut** from X on, and log what was cut |
 
-Later records are found by searching the rest of the file for a plausible length with a correct checksum. That runs only after a bad record.
+### Finding a later record
+
+Later records are found by looking at every offset after the bad record, because a damaged length says nothing about where the next record starts. That runs only
+after a bad record. **The search also looks inside values, and clients choose those bytes.** Without protection, a client could store a value shaped like a record
+with synced ≥ X. If a power failure then cut the log after those bytes, the bad record would look like damage, and the server would refuse to start after an ordinary
+interrupted write. So what is found at an offset counts as a later record only if all of this holds:
+
+| Rule | Why no real record is lost by it |
+|---|---|
+| The length is from 34 bytes (one `Delete` of an empty key) to the limit, and the record ends inside the file | Every whole record meets it |
+| type = 1, count ≥ 1 | The same |
+| seq > X, and seq − X ≤ (distance from the bad record) / 42 | Seqs have no gaps, and the smallest record takes 42 bytes |
+| X ≤ synced < seq | Below X it proves nothing. D is always below the seq of the record being encoded |
+| time ≥ the last good record's time (the file's time floor if there is none) | Times never decrease |
+| The CRC32C is right **for this directory's log id** | It is computed in the same way when writing |
+
+**Not required: that the next record follows it in sequence.** It would make some real damage look like an interrupted write: when the later record is the last one, or the
+one after it is torn, nothing follows, and synced records would be cut without a word. With one client under `always` that is the usual case. It would also not
+stop a forger, whose second record is right whenever the first one is.
+
+**The chance of a false match**, computed, not measured, for the largest possible search: one request of 136 MiB, cut just before its end. "Without" means a plausible length, a right
+checksum without the log id, and synced ≥ X.
+
+| What the bytes are | Without these rules | With them |
+|---|---|---|
+| Random data | 1 in 3,600 for each such crash (1 in 16,000 for 64 MiB) | below 1 in 10^30: a random seq and synced would have to fall in windows of 3.4 million out of 2^64 |
+| One forged record | certain | 1 in 4.3 billion (2^32) |
+| 136 MiB full of forged records (3.4 million), each a guess | certain | 1 in 1,260 |
+| Upper bound for any trick with overlapping records: one guess for every byte | certain | 1 in 30 |
+
+- **Why not better for a forger.** The log id has 64 bits, but a CRC keeps only 32 bits of what came before, so a forger has to guess 32 bits, not 64. Each forged record is one guess.
+- **What a hit costs.** It needs a crash that interrupts the write of that very value. The server then refuses to start; no data is lost. A
+  forger never learns whether a guess was close. A keyed 64-bit checksum would close the rest, at a cost for every record; it is not planned.
 
 **Stop** means: exit with the file, the offset, the expected seq and the reason, and change nothing. There is no option to skip a record. A repair tool is not planned (question 5).
 
@@ -398,6 +434,9 @@ Later records are found by searching the rest of the file for a plausible length
 - **Generations** need nothing extra: a generation is the seq of the record that created the value (ADR-010).
 - **Expiry.** A `Put` that has already expired is applied, not skipped, because a later `Expire` or `ListWrite` may need it. Nothing is removed during replay. Afterwards the executor's normal rule applies.
 - **Seqs are used again.** A seq whose record was cut is given to the next write. Section 7's history checker must treat each start as a new part of the history.
+  **Section 16 (replication) must decide what a follower does with records that the leader later cut.** A follower may have received seq 11 before the leader
+  crashed; after its restart the leader gives 11 to a different write. The seq alone does not show the difference, and a follower that skips "11, already applied" would
+  differ from the leader for good.
 
 ### Time
 
@@ -474,6 +513,7 @@ There is no hosted CI, so "nightly" means that script, started by hand or by a l
 | W18 | A short `write` is taken as complete | `LogStageTest.aShortWriteIsCompleted` |
 | W19 | `everysec` reports before the write, with a delay between them | `CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill` |
 | W20 | A second server may open the same directory | `LogDirectoryTest.aSecondServerIsRefused` |
+| W21 | The record checksum leaves out the log id | `RecoveryTest.aForgedRecordInsideAValueIsCutNotDamage` |
 
 W19 checks the harness itself. More tests, by layer:
 
@@ -497,7 +537,7 @@ W19 checks the harness itself. More tests, by layer:
 
 | Step | What | Tests |
 |---|---|---|
-| **6.2** The log's files | In `storage`: the seam and its three test disks, record and segment format, creating files, reading, torn or damaged, rewriting, the lock | `RecordFormatTest`, `SegmentTest`, `LogDirectoryTest`, the parts of `RecoveryTest` that need no engine. Planted W4 to W6, W10, W11, W16, W17, W20 |
+| **6.2** The log's files | In `storage`: the seam and its three test disks, record and segment format, creating files, reading, torn or damaged, rewriting, the lock | `RecordFormatTest`, `SegmentTest`, `LogDirectoryTest`, the parts of `RecoveryTest` that need no engine. Planted W4 to W6, W10, W11, W16, W17, W20, W21 |
 | **6.3** `always`, recovery, first crash runs | In `engine`: the effect encoding, the log thread, failure, `StartState`. In `server`: `--dir`, `--durability`, `--max-log-bytes`, recovery before listening. The crash harness for `always`, in `ci.sh` | `CommitStageContract`, `LogStageTest`, `LogFailureTest`, `RecoveryTest`, `RecoveryExpiryTest`, B2's checks end to end, `CrashHarnessTest`. Planted W1 to W3, W7 to W9, W18 |
 | **6.4** `everysec` | The sync and watching threads, the gate, T_warn and T_stop, the `INFO` fields, the harness for `everysec` | `EverysecLimitTest`, the contract and failure tests at this level. Planted W12 to W15, W19 |
 | **6.5** Closing | 1,000 crash cycles, `bench-log.sh`, guarantees.md, README, compatibility.md, the manual test; full `planted.sh`, `compat.sh`, `clients.sh --upstream` | |
@@ -570,7 +610,7 @@ Step 6.5 runs these steps and corrects the texts. A failing or stalled disk cann
 | 5 | `always` replies after the sync, `everysec` after the write |
 | 6 | B = 32 MiB enforced before the write; T_warn 2 s; T_stop 10 s; writes wait |
 | 7 | The first failure is final until a restart |
-| 8 | Torn ends are cut, damage stops the start, told apart by a synced field; the last file is rewritten at every start |
+| 8 | Torn ends are cut, damage stops the start, told apart by a synced field; the log id in every checksum keeps clients from forging a record; the last file is rewritten at every start |
 | 9 | A log limit of 8 GiB until Section 8 |
 | 10 | Crash cycles in `ci.sh`, 1,000 by script |
 
@@ -609,11 +649,13 @@ Sections 10 and 11.
 - **ADR-003, section 8:** the production server has "no flag" that selects a commit stage. `--durability` is one. The rule's purpose stays: the controllable stage cannot be loaded.
 - **ADR-010, section 7:** `INFO` gets new fields, and `persistence:none` changes.
 
-These amendments are made when this ADR is accepted, not before.
+The amendments to ADR-002, ADR-003 and ADR-010 were made in step 6.2, when this ADR was accepted.
 
-## Questions
+## Decisions on the questions (owner, 2026-12-23)
 
-| # | Question | Recommendation |
+All nine recommendations were accepted as written, with the change to the checksum named at the top.
+
+| # | Question | Decision |
 |---|---|---|
 | 1 | Which level should the server use if you do not say? | **`always`.** The safe choice should be the one you get by doing nothing. It is slow for a single client here (331 writes a second), and `--durability everysec` is one option away. Redis defaults to `everysec`. |
 | 2 | How much may `everysec` lose, and when should it warn and stop? | **32 MiB, 2 s and 10 s.** One busy second is 24 MB, so a healthy disk never reaches the limits. |

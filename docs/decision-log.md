@@ -702,3 +702,25 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Why: the failure always fell on an `MSET`, so no history held a pop whose own commit failed. The length is explained in
   the [journal](journal.md).
 - Alternatives considered: a random failure point (it would land on a pop in only some runs).
+
+### 2026-12-23 · Step 6.2 · ADR-004 accepted: the nine decisions
+- Decision (owner, 2026-12-23), as recommended in [ADR-004](adr/004-write-ahead-log.md):
+  1. The server runs at `always` unless told otherwise.
+  2. Under `everysec` at most 32 MiB of acknowledged log records are unsynced; a warning at 2 s, no new acknowledgements from 10 s.
+  3. When the disk stalls, new writes wait at the gate; they do not get an error.
+  4. `--durability none` stays, with a loud warning.
+  5. No way to start past damaged synced records.
+  6. The log stops at 8 GiB until Section 8 can shrink it; the server is then read-only.
+  7. The log may use up to three threads.
+  8. The 1,000 crash cycles are run by hand before the section closes.
+  9. The last log file is rewritten at every start.
+- Why: each reason is in ADR-004, "Decisions on the questions".
+- Alternatives considered: in the same place.
+
+### 2026-12-23 · Step 6.2 · The log id is part of every record's checksum, and is secret
+- Decision: a record's CRC32C covers the log id, the length and the body, and the log id is never shown. A record found by the search after a bad one must also have
+  a plausible seq, synced and time ([ADR-004](adr/004-write-ahead-log.md), section 8). The next record need not follow it in sequence.
+- Why: the search looks inside values, which clients choose. A forged record could make an ordinary interrupted write look like damage, and the server would
+  refuse to start.
+- Alternatives considered: also requiring the next record (real damage just before the last record would be cut silently, and a forger is not
+  stopped); a keyed 64-bit checksum (a cost for every record, against a chance that is already small).
