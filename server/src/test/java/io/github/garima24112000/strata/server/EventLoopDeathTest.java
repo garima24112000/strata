@@ -4,7 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.garima24112000.strata.engine.ControllableCommitStage;
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -48,6 +50,39 @@ class EventLoopDeathTest {
             TestServer.await("the fatal error reported", () -> !t.fatals.isEmpty());
             assertTrue(t.fatals.size() == 1 && t.fatals.get(0) instanceof LayerBugTest.Planted, t.fatals.toString());
             assertTrue(other.atEnd() && c.atEnd(), "the loop closed its connections as it died");
+        }
+    }
+
+    /**
+     * The loop dies while {@code close()} is already stopping the server, so {@code close()} and not the
+     * fatal error's own thread does the shutdown. It must not wait for connections that only the dead loop
+     * could have freed. The order is forced: the bug is thrown once {@code close()} has begun (journal, step 5.5).
+     */
+    @Test
+    void closeDoesNotWaitForALoopThatDiesDuringIt() throws Exception {
+        AtomicReference<TestServer> server = new AtomicReference<>();
+        CompletableFuture<Long> took = new CompletableFuture<>();
+        ReplyObserver throwing = (id, command, reply) -> {
+            StrataServer s = server.get().server;
+            Thread.ofPlatform().name("test-close").start(() -> {
+                long start = System.nanoTime();
+                s.close();
+                took.complete(System.nanoTime() - start);
+            });
+            TestServer.await("close() has begun", s::isShuttingDown);
+            throw new LayerBugTest.Planted();
+        };
+        try (TestServer t = new TestServer(ServerConfig.defaults(), ControllableCommitStage.running(), throwing,
+                ServerConfig.Layer.EVENT_LOOP)) {
+            server.set(t);
+            t.expectFatal();
+            RespClient c = t.client();
+            c.send("PING");
+            long nanos = took.get(20, TimeUnit.SECONDS);
+            assertTrue(nanos < 2_000_000_000L, "close() waited for the dead loop (took " + nanos / 1_000_000 + " ms)");
+            TestServer.await("the fatal error reported", () -> !t.fatals.isEmpty());
+            assertTrue(t.fatals.size() == 1 && t.fatals.get(0) instanceof LayerBugTest.Planted, t.fatals.toString());
+            assertTrue(c.atEnd(), "the loop closed its connection as it died");
         }
     }
 }

@@ -129,6 +129,7 @@ final class EventLoop implements ConnectionLayer {
     private void run() {
         List<Runnable> tasks = new ArrayList<>();
         List<LoopWakeups.Ready> ready = new ArrayList<>();
+        boolean died = false;
         try {
             while (running) {
                 // Work left over from the last turn: look for readiness, but do not sleep.
@@ -175,6 +176,7 @@ final class EventLoop implements ConnectionLayer {
                 }
             }
         } catch (Throwable bug) {
+            died = true;
             server.fatal(bug);
         } finally {
             running = false;
@@ -185,6 +187,9 @@ final class EventLoop implements ConnectionLayer {
                 selector.close();
             } catch (IOException e) {
                 server.log.warn("error while closing the selector: " + e.getMessage());
+            }
+            if (died) {
+                server.credits.connectionsAbandoned();
             }
             exited.complete(null);
         }

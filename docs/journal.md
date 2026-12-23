@@ -1196,3 +1196,20 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix commits: 413a769 (compat case `set-ifeq`, listed as a difference), 9081e96 (the `SET` row). Strata's reply is unchanged.
 - Regression test: the compat case, and the 7 tests listed in `compat/redis-py/upstream.tsv`.
 - Planted or real: real (a gap in the documentation; Strata does not claim these options).
+
+### 2026-12-22 · Step 5.5 · close() could wait 12 seconds for an event loop that had died
+- Symptom: `EventLoopDeathTest.afterTheLoopDiedShutdownDoesNotWaitForIt` failed once on its own check: "nothing waited for
+  the dead loop (took 12012 ms)". The server had logged `connections=0, registered=2`.
+- How found: a local run of the whole server suite, on a busy machine (load 13.75 just after it).
+- Minimal reproduction: `EventLoopDeathTest.closeDoesNotWaitForALoopThatDiesDuringIt`: a bug kills the loop after `close()`
+  has begun. It failed at 12,036 ms, without any load.
+- Root cause: the server, not the test. After a bug on the loop, both the fatal error's own thread and a caller of
+  `close()` may do the shutdown; the first one does. The fatal path waits for no connection. `close()` waited the
+  shutdown timeout (10 s) and 2 s more until every connection was deregistered, which only the loop can do, and the
+  loop was dead. The fatal thread normally starts first, so the test passed; under load `close()` came first. In
+  production it needs a stop signal at the moment of a fatal error, and it delays the exit by up to 12 s.
+  ADR-001 (Failure modes) says shutdown does not wait for the dead loop.
+- Fix commit: this entry's commit. A loop that dies says so (`Credits.connectionsAbandoned`), and `awaitIdle` then
+  returns at once. No time limit was raised.
+- Regression test: the reproduction above, which forces the order, and the test that failed.
+- Planted or real: real.

@@ -265,7 +265,7 @@ public final class StrataServer implements AutoCloseable {
                     c.close("shutdown timeout: unsent replies are dropped");
                 }
                 if (!credits.awaitIdle(Duration.ofSeconds(2))) {
-                    log.warn("shutdown: connections still registered after the timeout: " + credits.snapshot());
+                    log.warn("shutdown: connections still registered: " + credits.snapshot());
                 }
             }
             layer.stop(Duration.ofSeconds(2));
