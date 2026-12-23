@@ -99,3 +99,12 @@ T22	T22-no-exit-when-the-heap-runs-out.patch	:server:test	OutOfMemoryExitTest.th
 T23	T23-hset-copies-the-hash-into-the-overlay.patch	:engine:test	HashCostTest.aPendingHsetCopiesNothing	fail	An HSET copies the whole hash into the overlay
 T16	T16-dbsize-counts-committed-keys-only.patch	:engine:test	DbSizeTest.countsPendingKeysAndWaits	fail	DBSIZE counts committed keys only and waits for nothing
 T17	T17-info-counts-pending-keys.patch	:server:test	InfoTest.showsCommittedStateOnly	fail	INFO counts the keys of pending writes
+W4	W4-torn-end-stops-the-start.patch	:storage:test	RecoveryTest.aTornEndIsCutAndReported	fail	A torn last record stops the start
+W5	W5-damage-in-an-earlier-file-is-skipped.patch	:storage:test	RecoveryTest.damageInAnEarlierFileStopsTheStart	fail	A damaged record in an earlier file is skipped
+W6	W6-synced-field-ignored.patch	:storage:test	RecoveryTest.damageBelowTheSyncedPointStopsTheStart	fail	The synced field is ignored: all damage in the last file is cut
+W10	W10-directory-not-synced-for-a-new-file.patch	:storage:test	SegmentTest.noRecordIsWrittenBeforeTheDirectoryIsSynced	fail	A new file is used without syncing the directory
+W11	W11-new-file-before-the-old-one-is-synced.patch	:storage:test	SegmentTest.onlyTheLastFileCanHoldUnsyncedRecords	fail	A new file is started before the old one is synced
+W16	W16-last-file-continued-in-place.patch	:storage:test	RecoveryTest.recordsThatNeverReachedTheDiskAreWrittenAgain	fail	The last file is continued in place, not rewritten
+W17	W17-checksum-without-the-length.patch	:storage:test	RecordFormatTest.everyChangedByteIsDetected	fail	The checksum leaves out the length
+W20	W20-lock-not-checked.patch	:storage:test	LogDirectoryTest.aSecondServerIsRefused	fail	A second server may open the same directory
+W21	W21-checksum-without-the-log-id.patch	:storage:test	RecoveryTest.aForgedRecordInsideAValueIsCutNotDamage	fail	The record checksum leaves out the log id, so a client can store a valid record

@@ -369,11 +369,11 @@ next power failure would make the log unreadable from the hole on.
 
 The server recovers before it opens its port.
 
-1. **Lock** the directory. Remove `*.tmp`.
-2. **Check the files.** Names and headers agree; one log id; versions known; the first file starts at seq 1 (from Section 8: at most K + 1); each file starts where the one before it ends. A last file with only a partial header is removed.
+1. **Lock** the directory.
+2. **Check the files.** Names and headers agree; one log id; versions known; the first file starts at seq 1 (from Section 8: at most K + 1); each file starts where the one before it ends. A last file with only a partial header is not read.
 3. **Read** the files in order. For each record check the length, the checksum, the seq (previous + 1) and the time (not less than the previous).
 4. **Apply** each record with the store's `apply`, as a commit does. A record at or below the last seq already in the store is skipped, so nothing is applied twice.
-5. **Rewrite the last file**: copy its valid bytes to `<name>.tmp`, sync, rename over the original, sync the directory. New records go into this copy.
+5. **Rewrite the last file.** Until here nothing has been changed on the disk. Now remove what interrupted starts left (`wal-*.log.tmp`, a last file with only a partial header), then copy its valid bytes to `<name>.tmp`, sync, rename over the original, sync the directory. New records go into this copy.
 6. **Return `StartState`**: the store, the last seq, and the highest record time, which becomes the clock floor. With no record in the last file, its header's time floor is used.
 
 **Why step 5 always runs.** It cuts a torn end and makes section 7's third case safe, with one path that every start exercises. A crash during it leaves the original in place. The cost is one copy of at most 64 MiB plus one record. Alternatives: cut the file in place (does not repair lost pages); do it only after a failure (the failure would have to be recorded on a disk that has just failed).
@@ -427,6 +427,19 @@ checksum without the log id, and synced ≥ X.
 **Stop** means: exit with the file, the offset, the expected seq and the reason, and change nothing. There is no option to skip a record. A repair tool is not planned (question 5).
 
 **Known limit.** If the very last synced batch is damaged and nothing was written after it, this cannot be told apart from an interrupted write. The records are cut, and the log line says how many bytes and from which seq.
+
+**The cost of the search.** Adding up the checksum of every possible record on its own would let one value decide how long a start takes: 136 MiB of forged records, each
+claiming to reach to the end of the file, would mean reading 242 TB. So the checksum of the bytes after the bad record is noted every 256 bytes, and the checksum of a possible
+record is computed from two notes (CRC32C is linear). Each possible record then costs one read of at most 260 bytes, however long it says it is.
+
+**Settled while building (step 6.2)**
+
+- **"Change nothing" is literal.** Leftover files are removed in step 5, not in step 1, so a refused start leaves the directory as it was, apart from `LOCK`.
+- **A file followed only by a file with a partial header is not the last file.** It was synced before that one was created, so a bad record in it is damage.
+- **A record with a right checksum but an impossible seq, time, synced or count stops the start**, also in the last file. No interrupted write looks like that.
+- **A partial header** means: the last file, at most 48 bytes, no valid header. A larger file with a bad header is damaged.
+- **The copy is checked.** Step 5 reads the file a second time; if the bytes differ from those that were checked, the start fails and the original stays.
+- **Room:** the start needs as much free space as the good bytes of the last file, leftover copies counted as free.
 
 ### Replay
 

@@ -1,0 +1,12 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/LogId.java b/storage/src/main/java/io/github/garima24112000/strata/storage/LogId.java
+index fcf9d8b..4d9dd73 100644
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/LogId.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/LogId.java
+@@ -35,7 +35,6 @@ final class LogId {
+ 
+     void restart(CRC32C checksum) {
+         checksum.reset();
+-        checksum.update(ByteBuffer.allocate(Long.BYTES).putLong(0, value));
+     }
+ 
+     boolean sameAs(LogId other) {

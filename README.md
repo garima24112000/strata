@@ -8,7 +8,8 @@ client histories.
 ## Status
 
 Section 6, the write-ahead log, is being built ([ADR-004](docs/adr/004-write-ahead-log.md), accepted). The server does not use it yet, so
-**nothing is saved to disk**. Sections 1 to 5 are merged, and [Week 1](docs/week-1.md) sums them up.
+**nothing is saved to disk**. The `storage` module has the log's files: format, writing, reading, and
+telling an interrupted write from damage. Sections 1 to 5 are merged, and [Week 1](docs/week-1.md) sums them up.
 Section 5 added lists, hashes, `INFO`, `DBSIZE` and the client suites ([ADR-010](docs/adr/010-lists-hashes.md)). No measured case became slower, and no large
 read or pop holds up another client longer than Redis does.
 Section 4 added time and expiry, counters, `MGET`, and `MSET` as one write
@@ -32,7 +33,7 @@ once and **persists nothing**: every write is lost when the server stops. It is 
 compatibility.md. Array replies are streamed element by element, so a reply larger than the heap
 (an `MGET` naming one 64 MiB value 40 times) is written without being held whole. An `MSET` is one
 write: no reader sees part of it, and a failed commit leaves none of it. A push or a pop stages only what it changes, whatever the list's length, and popped elements are
-sent only after the pop is committed. Planted bugs (96 so far)
+sent only after the pop is committed. Planted bugs (105 so far)
 are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
 about performance or durability.
 

@@ -1256,3 +1256,22 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix commit: none; design only.
 - Regression test: planned with the log's directory code in step 6.2.
 - Planted or real: real (a surprise; no bug in Strata).
+
+### 2026-12-23 · Step 6.2 · The search for a later record could have made a start take hours
+- Symptom: none in running code; found in the design before the search was written.
+- How found: working out the false-match estimate for [ADR-004](adr/004-write-ahead-log.md), section 8.
+- Minimal reproduction: a 136 MiB record whose value is full of forged records that each claim to reach to the end of the file, cut before its end. Adding up each
+  one's checksum on its own reads 242 TB (computed). Even random bytes give 2.4 million plausible lengths in 136 MiB if only the length is checked first.
+- Root cause: the design checked the length and then the checksum, so a client's value decided how much work a start does.
+- Fix commit: 64c98e4. The cheap rules come first, and a checksum is computed from notes taken every 256 bytes.
+- Regression test: `RecoveryTest.aValueFullOfForgedRecordsIsSearchedInBoundedWork`, which counts the bytes read.
+- Planted or real: real (a design gap, never released).
+
+### 2026-12-23 · Step 6.2 · A refused second open could give up the first one's lock
+- Symptom: none in running code; a known trap, avoided when the lock was written.
+- How found: the documentation of Java's `FileLock`: on some systems, closing any channel on a file gives up all locks that the process holds on it.
+- Minimal reproduction: in one process, lock `LOCK`, open a second channel on it, be refused, close that channel. Another process could then get the lock.
+- Root cause: such a lock belongs to the process, not to the channel.
+- Fix commit: the lock's first version. A directory already locked by this process is refused before `LOCK` is opened.
+- Regression test: `LogDirectoryTest.aRefusedAttemptInTheSameProcessDoesNotLoseTheLock`, with a second process.
+- Planted or real: real (a surprise; no bug in Strata).
