@@ -1,0 +1,626 @@
+# ADR-004: Write-ahead log, durability limits and checkpoint
+
+Purpose: how a write reaches the disk, when its reply may leave, how much can be lost and when, and how a
+restart rebuilds the state.
+
+- Status: Proposed
+- Date: 2026-12-23
+- Step: 6.1 (design only; built in steps 6.2 to 6.5). The flush checkpoint (B4) is added here in Section 8
+- Issues: B3 (byte limit and time target). Builds on B2 (ADR-003). B4 stays open for Section 8
+
+## Context
+
+Until now a restart loses everything. This ADR puts a log behind the `CommitStage` interface of ADR-003. Every write is
+appended to the log, and its reply waits until the log has reached the level the server runs at.
+
+What earlier decisions fix:
+
+- **ADR-002.** The executor never does disk I/O and never waits. Pending-write credit (256 MiB) bounds writes that are not
+  yet committed.
+- **ADR-003.** The commit stage reports "committed through S", then at most one "failed from F". `always` commits when a record
+  is synced, `everysec` when it is written. A failure is final until a restart.
+- **ADR-009.** Every record carries its command's time, never decreasing along the log, across restarts too (E-4).
+  Replay never reads the clock (E-1) and removes nothing (section 3a). `MSET` is one record.
+- **ADR-010.** Two more effects, `ListWrite` and `HashWrite`. All effects hold results, not changes. `storage` sees only bytes.
+
+Words used below:
+
+| Term | Meaning |
+|---|---|
+| written | `write` returned: the record is in the operating system's memory. It survives `kill -9`, not a power failure. |
+| synced | `FileChannel.force` returned after the record was written. |
+| C, D | The commit point (ADR-003), and the durable point: every record with seq ≤ D is synced. Under `always`, C ≤ D. Under `everysec`, D ≤ C. |
+| U | Unsynced acknowledged bytes: the log bytes of the records in (D, C]. |
+
+All measurements are from the development Mac (Apple M3, APFS, Java 21.0.13.1) on 2026-12-23, with throwaway prototypes that
+are not Strata code. They are in the [results log](../../results/results-log.md).
+
+## 1. Record format
+
+### Options
+
+- **What a record is.** (a) One record per command (chosen): one checksum covers a whole `MSET`, so it is there or it is not.
+  (b) One record per key with begin and end markers: recovery must then find and undo half a batch.
+- **Integers.** (a) Fixed width (chosen): simple, and easy to check by hand. (b) Variable width: saves about 25 of the 54 bytes a
+  `SET` adds. Worth another look only if log volume becomes a problem.
+- **Where the checksum goes.** (a) After the body (chosen): a 128 MiB record is encoded, summed and written in one pass.
+  (b) In front: a large record needs a pass for the sum and another to write.
+
+### Format, version 1
+
+All integers are big-endian. A segment file is one header, then records with nothing between them.
+
+**Segment header, 48 bytes**
+
+| Field | Bytes | Meaning |
+|---|---|---|
+| magic | 8 | `STRATAWL` |
+| format version | 4 | 1 |
+| header size | 4 | 48 |
+| first seq | 8 | seq of the first record this file will hold |
+| time floor | 8 | highest record time before this file, 0 if none |
+| log id | 8 | random, chosen when the directory is created; the same in every file |
+| reserved | 4 | 0 |
+| CRC32C | 4 | of the 44 bytes before it |
+
+**Record**
+
+| Field | Bytes | Meaning |
+|---|---|---|
+| length | 4 | bytes of the body |
+| body: type | 1 | 1 = a write |
+| body: seq | 8 | exactly the previous record's plus 1 |
+| body: time | 8 | the command's executor time; never less than the previous record's |
+| body: synced | 8 | D when this record was encoded (used in section 8) |
+| body: count | 4 | number of effects, at least 1 |
+| body: effects | | see below |
+| CRC32C | 4 | of the length and the body |
+
+**Effects.** `bytes` is a 4-byte length and the bytes. `at` is 8 bytes; "no expiry" is −2^63, as in memory.
+
+| Kind | Effect | Holds |
+|---|---|---|
+| 1 | `Put` | key bytes, `at`, value bytes |
+| 2 | `Delete` | key bytes |
+| 3 | `Expire` | key bytes, `at` |
+| 4 | `ListWrite` | key bytes; generation, head, tail, `at`; first index; count; that many element bytes |
+| 5 | `HashWrite` | key bytes; generation, field count, `at`; count of puts, each field bytes and value bytes; count of removed, each field bytes |
+
+- **The checksum covers the length**, so a damaged length cannot pass. A block of zeros is not a valid record either.
+- A `SET` costs 54 bytes besides its key and value. An `LPUSH` of 100 bytes to a 10-byte key takes 200 bytes, whatever the
+  length of the list (ADR-010's prototype estimated 180).
+
+### Versions
+
+| Situation | What the server does |
+|---|---|
+| A file has a newer version than the server knows | Refuses to start, names the file and both versions, changes nothing. |
+| A file has an older version | Reads it with that version's rules. New files are written in the current version. |
+| An unknown record type or effect kind in a record whose checksum is right | Refuses to start. It is never skipped: skipping would lose a write. |
+
+Any change to a byte of the format gives it a new version number.
+
+### The largest record
+
+A request is at most 128 MiB **counting its framing**, and at most 1,048,576 elements (ADR-008). Per element, the log adds at most 5
+bytes more than the shortest RESP framing does, for each of the 524,287 pairs of an `MSET` (17 bytes against 12); for `DEL`, pushes and
+`HSET` it adds less than RESP does. So the largest record is below 128 MiB + 2.6 MiB.
+
+- **Limit: 136 MiB.** A length above it is damage, found before any memory is allocated for it. Writing one is a bug and stops the server.
+- **How it is written.** Records are encoded into one reused 4 MiB buffer. A larger record goes through the same buffer in pieces, with a running
+  checksum, so no buffer is ever sized by a record. Its seq is reported only after its last byte is written.
+- A record is never split over two files. A file can therefore be as large as the 64 MiB target plus one record.
+
+## 2. Files
+
+| Question | Decision | Why, and what else was considered |
+|---|---|---|
+| Directory | `--dir PATH`, default `strata-data` in the working directory; printed at start | It must be easy to find. Created if missing, and its parent is then synced. |
+| Name | `wal-<first seq, 19 digits>.log` | Sorting by name is sorting by seq. A counter would need the header to order files. |
+| Size | A new file starts when the next record would pass **64 MiB** | Section 8 deletes whole files, so smaller files free space sooner. 16 MiB would mean more than one new file a second at the highest rate measured. |
+| Preallocation | **None** | Measured: a sync after an append to a growing file takes 2.93 ms, and to a zero-filled one 2.97 ms, so here it gains nothing. The end of the file is then the end of the log. On Linux it may help; measure there first. |
+| One server per directory | A lock on the file `LOCK`, which also holds the process id | Two servers on one log would destroy it. The system frees the lock when the process dies, also by `kill -9`. |
+| Network volumes | Refused (NFS, SMB, WebDAV and similar); an unknown type gets a warning | Section 3. |
+
+**Creating a file.** Nothing is acknowledged from a file that might vanish:
+
+1. The previous file is synced. **Only the last file can ever hold unsynced records.** Recovery depends on this.
+2. Create the new file (it must not exist), write its header, and sync it.
+3. Sync the directory. Only now may a record go into the file.
+
+This takes about 7 ms once per 64 MiB. If the process dies between steps 2 and 3, the last file is empty or has a partial header, and recovery removes it.
+
+**Deleting files** starts in Section 8: oldest first, then sync the directory. A crash in between leaves a run of files without a gap.
+
+**Disk full (ENOSPC).** It can appear at `write`, at `force` (on systems that allocate late) or when a file is created. All are a failure at F
+(section 7): no waiting for space and no second try, because a rule with one case is easier to trust. After a restart recovery needs room for one copy
+of the last file. Without it the server refuses to start and says how much is missing.
+
+## 3. What a sync does on macOS and on Linux
+
+**Finding: on this Mac `FileChannel.force` is `F_FULLFSYNC`, not plain `fsync`.** Three checks agree:
+
+1. **Source**, JDK 21.0.13.1, [`macosx/.../FileDispatcherImpl.c`](https://github.com/openjdk/jdk21u/blob/jdk-21.0.13.1-ga/src/java.base/macosx/native/libnio/ch/FileDispatcherImpl.c):
+   `force0` calls `fcntl(fd, F_FULLFSYNC)`. It ignores the `metaData` argument.
+2. **The installed library:** `libnio.dylib` calls `fcntl` with 0x33, which is `F_FULLFSYNC`.
+3. **Time** for a 128-byte append, then the sync, medians of 3 rounds of 400:
+
+| Call | Median | p99 |
+|---|---|---|
+| `fsync` | 0.03 ms | 0.05 ms |
+| `F_BARRIERFSYNC` | 0.16 ms | 0.59 ms |
+| `F_FULLFSYNC` | 2.94 ms | 3.09 ms |
+| **Java `force(false)`** | **2.93 ms** | 3.34 ms |
+| Java `force(true)` | 2.93 ms | 3.87 ms |
+
+Apple's `fsync` manual page says that after a plain `fsync` the drive may still hold the data in its cache, and that databases should use `F_FULLFSYNC`,
+which asks the drive to flush it. `F_BARRIERFSYNC` only keeps order. It is faster, but it does not say the data is safe, and Java 21 offers no way to call it.
+
+**A trap on network volumes.** If `F_FULLFSYNC` fails and the volume is not local, the JDK calls plain `fsync` and returns that result. That
+is a retry after a failed sync, hidden inside the JDK. So network volumes are refused.
+
+**On Linux** `force(false)` is `fdatasync` and `force(true)` is `fsync` ([source](https://github.com/openjdk/jdk21u/blob/jdk-21.0.13.1-ga/src/java.base/unix/native/libnio/ch/UnixFileDispatcherImpl.c)).
+Their [manual page](https://man7.org/linux/man-pages/man2/fsync.2.html) says they flush the disk's cache if there is one, and that `fdatasync` also writes a changed file size. A new file's directory entry needs its own sync.
+
+Strata uses `force(false)` for records, and `force(true)` for a new file, a rewritten file and the directory.
+
+**What Strata will promise**
+
+| System | Under `always`, once an OK has been sent |
+|---|---|
+| macOS, local APFS or HFS+ volume | The drive was asked to flush its cache and said it had. The write survives a power failure **if the drive tells the truth**. |
+| Linux, local file system | The same, through `fdatasync`. This rests on the manual page only: nothing has been run on Linux. It is not claimed until the tests run there. |
+| A network volume, or a drive that ignores the flush | Nothing. |
+
+Section 6 can test the order of calls and `kill -9`. Neither shows that data survives a power failure, so [guarantees.md](../guarantees.md) will not claim that
+before Section 7 simulates one.
+
+**Comparison with Redis.** The installed redis-server 8.12.2 also uses `F_FULLFSYNC` on macOS (its `config.h` at that version, and the installed program), so `always` against `appendfsync always` compares like with like.
+
+## 4. Group commit
+
+### Options
+
+1. **No waiting: a batch is whatever arrived during the previous sync** (chosen). One client waits for one sync. With more clients, batches grow by themselves.
+2. **Wait a little for more records.** Helps only if clients arrive just after a sync starts, and makes a lone client slower.
+3. **One sync per record.** At 2.93 ms, about 330 writes a second for all clients together.
+
+### How it works
+
+The **log thread** repeats:
+
+1. Take queued records in seq order until the 4 MiB buffer is full. A larger record is a batch of its own.
+2. Start a new file if the batch needs one. Encode and write. `write` may take only part of the buffer, so repeat until all of it is written.
+3. Under `always`, `force(false)`.
+4. Report `committedThrough(last seq of the batch)`.
+
+`submit` adds the record to a queue and wakes the thread. It never waits.
+
+**Under `everysec`, a second thread syncs.** With one thread a slow sync would hold up every reply, which is what `everysec` is meant to avoid. The **sync
+thread** starts a sync when the oldest unsynced record is 1 s old, or when U passes B / 2. It notes the last written seq **before** calling
+`force`, and only that seq becomes D: a record written during the sync may not be covered by it.
+
+**A third thread watches** and does no I/O. The other two can be stuck in the kernel on a stalled disk, so neither can be trusted to raise the alert (section 6).
+
+This changes ADR-002's thread table, which has one commit thread (question 7).
+
+**Fit with the `CommitStage` contract**
+
+| Contract (ADR-003, section 8) | How the log keeps it |
+|---|---|
+| 1. Reports strictly increase | Only the log thread reports commits. |
+| 2. Never past what was submitted | It reports only what it took from the queue. |
+| 3. One failure, F = last report + 1, nothing after it | Reports and the failure go through one short lock and a `failed` flag. A sync failure and a finished write cannot cross: whichever takes the lock second sees the first. |
+| 4. `submit` never blocks or calls the listener | It adds to a queue and wakes a thread. |
+| 5. Everything is reported if it can be committed | The loop runs until the queue is empty. While section 6's gate is closed, records wait and are not lost. |
+
+`CommitStageContract` runs against the log in both levels, unchanged. "Hold" is a file whose `force` (or `write`, for `everysec`) waits for the test.
+**On close,** the stage writes everything, syncs and then returns, so a normal stop loses nothing in either level.
+
+### Measured
+
+The real server on the event loop with a prototype of this stage. `redis-benchmark`, `SET`, 100-byte values, 100,000 keys, medians of 3 rounds. Requests per second, with p99 in ms:
+
+| Clients | No log | Strata `everysec` | Redis `everysec` | Strata `always` | Redis `always` |
+|---|---|---|---|---|---|
+| 1 | 21,775 / 0.06 | 19,930 / 0.06 | 29,455 / 0.06 | **331** / 3.9 | 331 / 3.9 |
+| 50 | 139,431 / 0.53 | 136,166 / 0.61 | 142,857 / 0.32 | **8,268** / 6.7 | 6,723 / 9.1 |
+| 500 | 142,613 / 5.2 | 139,665 / 4.8 | 141,483 / 3.7 | **81,566** / 9.9 | 51,706 / 13.0 |
+
+- **`always`:** a sync covered 1, 25 and 244 records: about half the clients. While one half is being synced, the other half's requests arrive. A
+  write therefore waits for about two syncs.
+- **`everysec`** costs 2 to 9% against no log. A single thread for both jobs gave the same throughput on a healthy disk (19,166, 134,264 and 139,665). The second thread is for a slow disk, not for speed.
+- At most 24 MB were unsynced at about 140,000 writes a second.
+- These are prototype numbers from short runs. In round 3 some later cases were disturbed. Step 6.5 measures the real thing.
+
+## 5. When a reply may leave
+
+Each timeline starts with C = D = 10.
+
+**(a) `always`**
+
+| # | Thread | What happens | C / D | Reply |
+|---|---|---|---|---|
+| 1 | executor | A: `SET k v2` → seq 11, submitted | 10 / 10 | held |
+| 2 | executor | B: `GET k` reads the overlay, depends on 11 | 10 / 10 | held |
+| 3 | log | writes 11; `write` returns. **Nothing is reported** | 10 / 10 | held |
+| 4 | log | `force` starts | 10 / 10 | held |
+| 5 | executor | E: `SET j x` → seq 12. It waits for the next batch | 10 / 10 | held |
+| 6 | log | `force` returns; reports 11 | 10 / 11 | held |
+| 7 | executor | applies 11 | 11 / 11 | A: `+OK`; B: `v2` |
+| 8 | log | writes 12, syncs, reports | 12 / 12 | E: `+OK` |
+
+A `kill -9` after step 3 may leave 11 in the log although A got no answer. A power failure there may lose it. Both are allowed: nobody was told.
+
+**(b) `everysec`, healthy disk**
+
+| Time | Thread | What happens | C / D | Reply |
+|---|---|---|---|---|
+| 0 ms | log | writes 11; reports 11 | 11 / 10 | A: `+OK` |
+| 500 ms | log | writes 12; reports 12 | 12 / 10 | E: `+OK` |
+| 1,000 ms | sync | 11 is 1 s old: notes 12, calls `force` | 12 / 10 | |
+| 1,001 ms | log | writes 13 **during the sync**; reports 13 | 13 / 10 | `+OK` |
+| 1,003 ms | sync | `force` returns: D = 12, not 13 | 13 / 12 | |
+
+`kill -9` at any point loses nothing that was acknowledged. A power failure at 999 ms can lose 11 and 12, although both clients have their `+OK`.
+
+**(c) `everysec`, the sync fails.** C = 13, D = 10; 14 is executed but not yet written.
+
+| # | What happens | Clients |
+|---|---|---|
+| 1 | `force` fails. The stage reports "failed from 14" | 14 gets `-UNCERTAIN` |
+| 2 | The node is read-only | 11 to 13 stay readable; new writes get `-READONLY` |
+| 3 | Restart | 11 to 13 may be gone, although acknowledged (ADR-003, section 5) |
+
+**In one line each**
+
+- `always`: the reply leaves after the sync that covers its record.
+- `everysec`: the reply leaves after the `write` of its record, if the gate of section 6 is open.
+
+## 6. Limits under `everysec` (B3)
+
+### The hard limit: B
+
+**U never exceeds B = 32 MiB.** A power failure can lose at most B bytes of acknowledged log records. The amount is counted in log bytes, including each record's overhead.
+
+*Where it is enforced*
+
+1. **A gate in the log thread, before the write** (chosen). A record is written, and so acknowledged, only if U plus its size is at most B. Otherwise the thread
+   waits for a sync. The check is where the acknowledgement is decided, so no other path can pass it.
+2. A second credit taken by the connection layer. It would have to be taken before the size of the record is known, and it adds a second global queue to ADR-002's order of waiting.
+3. Keep the pending-write credit until the sync. One number would then bound two things, memory and loss, which need different sizes.
+
+*How it fits ADR-002's credit.* The two limits follow each other. A write holds pending-write credit until it commits, and counts in U from then until it is synced. When the gate closes, writes stop
+committing, their credit is not returned, and at 256 MiB the readers stop. That is the path a stalled disk already takes. Nothing new waits, so no new deadlock is possible: the log thread waits for the sync thread, which waits only for the disk.
+
+*A record larger than B.* It waits until U is 0, is written, and is acknowledged only **after its sync**. So B holds for every record, and B may be smaller than the largest value.
+
+*Why 32 MiB.* At the highest rate measured, one second is 24 MB. A sync starts at B / 2, so a healthy disk never reaches the gate. A larger B would only lose more.
+
+### The target: age
+
+Time cannot be a hard limit. Writes already acknowledged keep ageing while the disk stands still, and nothing can take the replies back.
+
+- **Measured** from the moment a batch is reported until D passes it, on the monotonic clock. The age is that of the oldest unsynced batch.
+- **T_warn = 2 s.** Normal is about 1 s plus one sync. The watching thread checks every 100 ms.
+- **The alert** is a warning in the server log with the age, U and the durable seq; again every 10 s while it lasts; and one line when it ends, with the longest age. `INFO` shows the same at any time. Under `always` the same alert covers a sync that has been running for 2 s.
+- **T_stop = 10 s.** The gate closes until a sync completes.
+
+`INFO` gains `durability`, `durable_seq`, `unsynced_bytes`, `max_unsynced_bytes`, `oldest_unsynced_ms`, `max_oldest_unsynced_ms`, `log_stalled`, `log_bytes` and `log_segments`.
+
+### What clients see while the gate is closed
+
+1. **Writes wait** (chosen). They execute and get no reply until the disk recovers. Reads of keys without a pending write carry on, and so does `PING`. A full B, `always` on a stalled disk and a full credit all behave this way.
+2. An error at once. Kinder to a client without a timeout, but it needs a new report from the stage to the executor and a new error code. It would also turn a stall that ends after 11 s into failures.
+
+A disk that never answers is not reported as failed, because nobody can know that it has. (Question 3.)
+
+**A stalled disk, busy server**
+
+| Time | What happens | New writes |
+|---|---|---|
+| 0 s | Acknowledged write 11 is the oldest unsynced | `+OK` |
+| 1 s | `force` starts and does not return | `+OK` |
+| 2 s | Warning: oldest unsynced write is 2 s old | `+OK` |
+| 1 to 10 s | If U reaches B, the gate closes now | wait |
+| 10 s | T_stop: the gate closes in any case | wait |
+| 14 s | `force` returns. The gate opens; "longest age 14 s" is logged | the waiting writes get `+OK` |
+
+On a real stalled disk `write` can block too: in the prototype a 4 KiB write during a sync took 3 ms at p99 instead of 0.016. Replies then stop earlier than T_stop, which is safe.
+
+## 7. Failure
+
+**Rule: the first failed `write`, `force`, file creation or directory sync is final.** A call that failed is never repeated, and no write is accepted until a restart.
+
+**Why a failed sync is never tried again.** On Linux, dirty pages are marked clean even when writing them back fails, so a second `fsync` has nothing left to write. The
+[kernel documentation](https://docs.kernel.org/filesystems/vfs.html) says that after an error has been reported, further requests on the same descriptor "should return 0" unless a new error occurs. The second call would
+therefore report success for data that is not on the disk. PostgreSQL [found this in 2018](https://wiki.postgresql.org/wiki/Fsync_Errors) and now stops instead. Nothing Apple documents promises better for macOS.
+
+**What happens at F**
+
+| Failure | F | Acknowledged writes |
+|---|---|---|
+| `always`: `write` or `force` | first seq of the batch | all before F are synced |
+| `everysec`: `write` | first seq of the batch | those in (D, C] get one ordinary sync, which has not failed before; if it succeeds they are safe |
+| `everysec`: `force` | C + 1 | those in (D, C] may be lost |
+
+Then ADR-003, section 6: every write at or after F and every reply that depends on it gets `-UNCERTAIN`, the overlay is dropped, and the node is read-only until restart.
+
+If a `write` fails in the middle of a batch, all of the batch fails, also records that were written completely. That is allowed for UNCERTAIN writes, and one rule is enough.
+
+**What is on disk afterwards, and what recovery does with it**
+
+| In the last file, from F on | Recovery |
+|---|---|
+| nothing, or part of a record | cuts it |
+| whole, valid records | keeps them: these writes were UNCERTAIN and take effect at the restart (ADR-003, section 7) |
+| records that can be read from memory but never reached the disk | keeps them, **and writes them again** (section 8, step 5) |
+
+The third row is the dangerous one. If only the process restarts, the system may still serve the lost pages from memory. A server that trusted them would add new, properly synced records behind a hole, and the
+next power failure would make the log unreadable from the hole on.
+
+**Implementation note.** An interrupt closes a Java `FileChannel`. The log's threads are never interrupted; they stop by a flag.
+
+## 8. Recovery
+
+The server recovers before it opens its port.
+
+1. **Lock** the directory. Remove `*.tmp`.
+2. **Check the files.** Names and headers agree; one log id; versions known; the first file starts at seq 1 (from Section 8: at most K + 1); each file starts where the one before it ends. A last file with only a partial header is removed.
+3. **Read** the files in order. For each record check the length, the checksum, the seq (previous + 1) and the time (not less than the previous).
+4. **Apply** each record with the store's `apply`, as a commit does. A record at or below the last seq already in the store is skipped, so nothing is applied twice.
+5. **Rewrite the last file**: copy its valid bytes to `<name>.tmp`, sync, rename over the original, sync the directory. New records go into this copy.
+6. **Return `StartState`**: the store, the last seq, and the highest record time, which becomes the clock floor. With no record in the last file, its header's time floor is used.
+
+**Why step 5 always runs.** It cuts a torn end and makes section 7's third case safe, with one path that every start exercises. A crash during it leaves the original in place. The cost is one copy of at most 64 MiB plus one record. Alternatives: cut the file in place (does not repair lost pages); do it only after a failure (the failure would have to be recorded on a disk that has just failed).
+
+### A torn end, or damage?
+
+A bad record can be the end of an interrupted write, which is normal, or damage to a write that was promised. The first is cut. The second must stop the server.
+
+"Is anything after it?" is not enough. A power failure can lose one page of an unsynced batch and keep the next, so valid records after a bad one do not prove damage. That is what each record's **synced** field is for:
+
+| Bad record at seq X | Meaning | Action |
+|---|---|---|
+| In a file that is not the last | That file was synced before the next was created | **Stop** |
+| In the last file, and a valid record after it says synced ≥ X | X had been synced, then changed | **Stop** |
+| In the last file, and no later record says so | An interrupted write | **Cut** from X on, and log what was cut |
+
+Later records are found by searching the rest of the file for a plausible length with a correct checksum. That runs only after a bad record.
+
+**Stop** means: exit with the file, the offset, the expected seq and the reason, and change nothing. There is no option to skip a record. A repair tool is not planned (question 5).
+
+**Known limit.** If the very last synced batch is damaged and nothing was written after it, this cannot be told apart from an interrupted write. The records are cut, and the log line says how many bytes and from which seq.
+
+### Replay
+
+- **By (key, seq).** Each record is applied once, in seq order, and its effects are results. Section 8 will replay records over tables that already contain some of them; each entry keeps its seq and the highest wins (ADR-010, L-6).
+- **Generations** need nothing extra: a generation is the seq of the record that created the value (ADR-010).
+- **Expiry.** A `Put` that has already expired is applied, not skipped, because a later `Expire` or `ListWrite` may need it. Nothing is removed during replay. Afterwards the executor's normal rule applies.
+- **Seqs are used again.** A seq whose record was cut is given to the next write. Section 7's history checker must treat each start as a new part of the history.
+
+### Time
+
+Estimated before measuring: 5 s for 1 GB of `SET`s with 100-byte values. Measured on a prototype, medians of 3, file already in memory:
+
+| 1 GB of log | Records | Read and checksum | Read, checksum and apply | Heap after |
+|---|---|---|---|---|
+| 100-byte values, all keys different | 6,340,447 | 0.24 s | **1.9 s** | 1.4 GB |
+| 1 KiB values, all keys different | 985,081 | 0.30 s | **0.73 s** | 1.1 GB |
+
+Applying the records is most of it, so the time follows the number of records. A cold file adds the disk's read time, which was not measured. Step 6.5 measures the real recovery.
+
+## 9. What stays in memory until Section 8
+
+There is no flush yet. All data is in memory **and** in the log, the log is the only copy on disk, and nothing in it is ever deleted. Overwriting one key a million times leaves a million records.
+
+| | Section 6 | Section 8 |
+|---|---|---|
+| Data | must fit the heap (default: a quarter of the machine's memory). If it does not, the process ends (ADR-002) and ends again at each start | flushed tables; memory is bounded in Section 12 |
+| Log size | grows until **8 GiB** (`--max-log-bytes`) | files are deleted once their data is in tables |
+| Start time | grows with everything ever written | only records after the checkpoint |
+
+**At the limit** the log behaves as if the disk were full: read-only, and still so after a restart. The message names the setting. Without a limit, a benchmark left running would fill the disk of the machine it runs on. A
+warning is logged at half the limit. (Question 6.)
+
+The manifest will store the highest record time (ADR-009, section 1), because after a flush no log file may be left to give it.
+
+## 10. The crash harness, version 1
+
+**One cycle:** start the server on a directory, run a mixed load from several connections, `kill -9` it at a random moment, start it again, read every key back, and check. The next cycle goes on in the same directory.
+
+- **Load:** 8 connections over few keys: `SET` with and without expiry, `MSET`, `DEL`, counters, `EXPIRE`, `PERSIST`, pushes, pops, `HSET`, `HDEL`, and reads. Every value is a unique id.
+- **The kill** comes after a random number of replies, not after a random time, so a slow machine does not change what is tested.
+- **What is checked**
+  1. Every write a client got OK for is present: P is at least the highest OK seq, where P is `last_assigned_seq` after the restart.
+  2. The state equals the model after exactly the writes up to P. It is a seq prefix, and no `MSET` is half there.
+  3. Every read before the crash matches the state at its position, as `HistoryChecker` does today.
+  4. Record times do not go back over the restart.
+- **How it knows the seqs.** The server under test is the production wiring started from test code, with the existing `ReplyObserver` writing each reply's seq, position and time to a file before the reply leaves. What was written to a file survives `kill -9`. The model applies the clients' *commands*, not the log's effects, so a mistake in encoding cannot hide itself.
+- One extra cycle per level uses the real start script and checks point 1 only, by value.
+
+**What it cannot find.** After `kill -9` the system still has every written byte. A missing sync, a missing directory sync or a reply before its sync passes this test. Those need the recording file of section 11 now, and Section 7's simulated power loss later.
+
+| Run | Cycles | Time |
+|---|---|---|
+| `scripts/ci.sh`, every push, as an ordinary test | 10 per level, both connection layers taking turns | budget: 60 s |
+| `scripts/crash.sh --cycles 1000`, on the maintainer's machine | 1,000 | about 35 min, estimated at 2 s a cycle |
+
+There is no hosted CI, so "nightly" means that script, started by hand or by a local timer (question 8). It prints its seed; a failing directory and its histories are kept.
+
+## 11. Tests and planted bugs
+
+**The seam.** `storage` reaches the disk through two small interfaces, one for the directory (create, rename, list, sync, lock) and one for a file (write at a position, force, size, close). Test fixtures implement them three ways: a **recording** disk that keeps the order of all calls; a **failing** one that returns an error, a short write or a stall at a chosen call; and a **forgetful** one where a failed sync leaves the data readable but not on disk. Section 7's power-loss layer goes in the same place.
+
+| Bug | What the patch does | Must be caught by |
+|---|---|---|
+| W1 | `always` reports a batch before its sync | `LogStageTest.underAlwaysNothingIsReportedBeforeItsSync` |
+| W2 | A failed sync is tried again, and the second result is believed | `LogFailureTest.aFailedSyncIsNeverRetried` |
+| W3 | An `MSET` is written as one record per key | `RecoveryTest.aLogCutAnywhereInsideAnMsetLeavesNoneOfIt` (cut at every byte) |
+| W4 | A torn last record stops the start | `RecoveryTest.aTornEndIsCutAndReported` |
+| W5 | A damaged record in an earlier file is skipped | `RecoveryTest.damageInAnEarlierFileStopsTheStart` |
+| W6 | The synced field is ignored: all damage in the last file is cut | `RecoveryTest.damageBelowTheSyncedPointStopsTheStart` |
+| W7 | Replay applies records the store already has | `RecoveryTest.replayOverAStoreThatHasTheRecordsChangesNothing` |
+| W8 | The clock floor is not restored | `RecoveryExpiryTest.recordTimesNeverDecreaseAcrossRestart` |
+| W9 | Replay skips a `Put` whose expiry has passed | `RecoveryExpiryTest.replayAppliesAnExpiredPut` |
+| W10 | A new file is used without syncing the directory | `SegmentTest.noRecordIsWrittenBeforeTheDirectoryIsSynced` |
+| W11 | A new file is started before the old one is synced | `SegmentTest.onlyTheLastFileCanHoldUnsyncedRecords` |
+| W12 | The gate does not check B | `EverysecLimitTest.unsyncedBytesNeverExceedTheLimitOnAStalledDisk` |
+| W13 | The gate does not check T_stop | `EverysecLimitTest.newWritesStopAtTStop` |
+| W14 | D is read after the sync instead of before | `EverysecLimitTest.aRecordWrittenDuringASyncIsNotCountedAsSynced` |
+| W15 | Under `everysec` a failed sync is only logged | `LogFailureTest.aFailedSyncUnderEverysecStopsTheNode` |
+| W16 | The last file is cut in place, not rewritten | `RecoveryTest.recordsThatNeverReachedTheDiskAreWrittenAgain` (the forgetful disk) |
+| W17 | The checksum leaves out the length | `RecordFormatTest.everyChangedByteIsDetected` |
+| W18 | A short `write` is taken as complete | `LogStageTest.aShortWriteIsCompleted` |
+| W19 | `everysec` reports before the write, with a delay between them | `CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill` |
+| W20 | A second server may open the same directory | `LogDirectoryTest.aSecondServerIsRefused` |
+
+W19 checks the harness itself. More tests, by layer:
+
+- **Format:** encoding then decoding gives the same record for every effect (property); the largest `MSET`, push and `DEL` stay under the limit; a stored version 1 file is read by every later build.
+- **Contract:** `CommitStageContract` for the log at both levels.
+- **Failure:** B2's checks over the real server with an injected failure at F, for `write` and `force`, at both levels: errors from F on, no client sees the value, read-only afterwards.
+- **Crash points:** the process "stops" after each call of file creation, rewriting and first start; recovery is right after each.
+- **Named by earlier ADRs:** `RecoveryExpiryTest.persistAfterExpiryTimeSurvivesReplay` with a string, a list and a hash; every effect replayed over a store that already has it.
+- **Age:** the longest age on a stalled disk is measured and reported (B3); the alert at T_warn. Tests inject the clock and do not wait for real seconds.
+
+## 12. Benchmarks for the section
+
+`scripts/bench-log.sh`, in step 6.5:
+
+- **Servers:** Strata (event loop) with `always` and `everysec`; `redis-server` with `appendonly yes` and `appendfsync always` and `everysec`, no snapshots, no rewriting of its file. Same volume, a fresh directory each time.
+- **Load:** `SET` with 100-byte values over 100,000 keys, 50 and 500 clients, 5 rounds with the order rotated. Throughput, p50, p99, records per sync, most unsynced bytes.
+- **Also:** recovery of 1 GB; the longest age on a stalled disk, with an injected stall; `bench-servers.sh --quick` before and after, for the cost on the default benchmark.
+- **Refuses to run** when the load is above 2, swap above 512 MB, or another process uses more than 20% of a core. Flags a server's run if that happens during it. Raw output stays in `build/`.
+
+## 13. Build split
+
+| Step | What | Tests |
+|---|---|---|
+| **6.2** The log's files | In `storage`: the seam and its three test disks, record and segment format, creating files, reading, torn or damaged, rewriting, the lock | `RecordFormatTest`, `SegmentTest`, `LogDirectoryTest`, the parts of `RecoveryTest` that need no engine. Planted W4 to W6, W10, W11, W16, W17, W20 |
+| **6.3** `always`, recovery, first crash runs | In `engine`: the effect encoding, the log thread, failure, `StartState`. In `server`: `--dir`, `--durability`, `--max-log-bytes`, recovery before listening. The crash harness for `always`, in `ci.sh` | `CommitStageContract`, `LogStageTest`, `LogFailureTest`, `RecoveryTest`, `RecoveryExpiryTest`, B2's checks end to end, `CrashHarnessTest`. Planted W1 to W3, W7 to W9, W18 |
+| **6.4** `everysec` | The sync and watching threads, the gate, T_warn and T_stop, the `INFO` fields, the harness for `everysec` | `EverysecLimitTest`, the contract and failure tests at this level. Planted W12 to W15, W19 |
+| **6.5** Closing | 1,000 crash cycles, `bench-log.sh`, guarantees.md, README, compatibility.md, the manual test; full `planted.sh`, `compat.sh`, `clients.sh --upstream` | |
+
+`compat.sh` and `clients.sh` run at the default level in a temporary directory, so they test the server people will run.
+
+## 14. What guarantees.md will claim after Section 6
+
+Nothing is added now. In step 6.5, each entry with a link to its test:
+
+1. **Process crash (`kill -9`).** Under `always` and `everysec`, every write a client got a success for is there after a restart. The state is that after all writes up to some point in their order. An `MSET` is there completely or not at all. *Conditions:* the log directory is intact, and under `everysec` no sync failure was reported before the crash.
+2. **A failed write or sync of the log.** The two paragraphs ADR-003, section 5, has ready for `always` and `everysec`.
+3. **Stalled disk under `everysec`.** At most B = 32 MiB of acknowledged log records are unsynced at any time. There is **no** limit in time: a warning at 2 s, no new acknowledgements from 10 s.
+4. **Torn or damaged log.** An interrupted last write is cut and reported. Damage to records known to be synced stops the start; nothing is skipped. *Limit:* damage to the very last batch looks like an interrupted write.
+
+And under **not claimed**: power failure or a crash of the operating system (Section 7); anything on Linux; network volumes; drives that ignore a flush; a memory limit.
+
+## 15. Manual test at the end of the section
+
+Two windows, **A** (the server) and **B** (the client), both in the repository folder. Do the steps in order. No step depends on how fast you type. Port 6380 must be free.
+
+**Prepare**
+
+1. **A:** `./gradlew -q :server:installDist` → prints nothing.
+2. **A:** `rm -rf /tmp/strata-manual` → prints nothing.
+3. **A:** `server/build/install/server/bin/server --dir /tmp/strata-manual --durability always` → a line saying the log is new and empty, then `Strata listening on /127.0.0.1:6380 ...`.
+
+**Kill it during writes**
+
+4. **B:** `( while [ "$(redis-cli -p 6380 DBSIZE)" -lt 200 ]; do sleep 0.1; done; kill -9 $(cat /tmp/strata-manual/LOCK) ) &` → a job number. It kills the server once 200 keys are in.
+5. **B:** `i=0; while [ "$(redis-cli -p 6380 SET k$((i+1)) $((i+1)) 2>/dev/null)" = OK ]; do i=$((i+1)); done; echo "last OK: $i"` → after a few seconds `last OK: <n>`, with n at least 199. **A** shows `zsh: killed` and its prompt returns.
+6. **A:** the command of step 3 again → a line with the number of records recovered, n or n + 1, then the listening line.
+7. **B:** `redis-cli -p 6380 GET k$i` → `"<n>"`, the last write that got an OK.
+8. **B:** `redis-cli -p 6380 DBSIZE` → `(integer) <n>`, or n + 1 if the kill came between a write and its reply. Never less than n: no acknowledged write is missing.
+
+**All or nothing, types and expiry after a kill**
+
+9. **B:** `redis-cli -p 6380 MSET a 1 b 2 c 3` → `OK`. `redis-cli -p 6380 RPUSH l x y z` → `(integer) 3`. `redis-cli -p 6380 HSET h f 1` → `(integer) 1`. `redis-cli -p 6380 SET t v EX 100000` → `OK`.
+10. **B:** `kill -9 $(cat /tmp/strata-manual/LOCK)` → **A** shows `zsh: killed` and its prompt returns. **A:** step 3 again → the listening line.
+11. **B:** `redis-cli -p 6380 MGET a b c` → `1`, `2`, `3`. `redis-cli -p 6380 LRANGE l 0 -1` → `x`, `y`, `z`. `redis-cli -p 6380 HGET h f` → `"1"`. `redis-cli -p 6380 TTL t` → a number below 100000 (it kept counting while the server was down).
+
+**An interrupted last write**
+
+12. **A:** Ctrl-C → the prompt returns. **A:** `printf 'garbage' >> "$(ls /tmp/strata-manual/wal-*.log | tail -1)"` → prints nothing.
+13. **A:** step 3 again → a warning that 7 bytes after the last record were cut, then the listening line. **B:** `redis-cli -p 6380 GET a` → `"1"`.
+
+**Damage in the middle**
+
+14. **A:** Ctrl-C. **A:** `cp -R /tmp/strata-manual /tmp/strata-damaged` → prints nothing.
+15. **A:** `printf '\377' | dd of="$(ls /tmp/strata-damaged/wal-*.log | head -1)" bs=1 seek=100 conv=notrunc 2>/dev/null` → prints nothing.
+16. **A:** `server/build/install/server/bin/server --dir /tmp/strata-damaged` → an error naming the file, the offset and the seq, saying nothing was changed; the prompt returns. The server does not start.
+
+**`everysec`, and one server per directory**
+
+17. **A:** step 3 with `--durability everysec` → the listening line. **B:** `redis-cli -p 6380 SET e 1` → `OK`, then `kill -9 $(cat /tmp/strata-manual/LOCK)`. **A:** the same command again. **B:** `redis-cli -p 6380 GET e` → `"1"`.
+18. **B:** `server/build/install/server/bin/server --dir /tmp/strata-manual --port 6381` → an error that the directory is in use, with the process id. **A** still runs.
+19. **B:** `redis-cli -p 6380 INFO persistence` → `durability:everysec`, `unsynced_bytes:0`, `read_only:0`.
+20. **A:** Ctrl-C. **A:** `rm -rf /tmp/strata-manual /tmp/strata-damaged`.
+
+Step 6.5 runs these steps and corrects the texts. A failing or stalled disk cannot be produced by hand safely; the tests of section 11 cover it.
+
+## Decision (summary)
+
+| # | Decision |
+|---|---|
+| 1 | One checksummed record per command, fixed-width, format version in each file, at most 136 MiB |
+| 2 | 64 MiB files named by first seq; the old file is synced before a new one starts; the directory is synced before a record goes in; no preallocation |
+| 3 | `force` is `F_FULLFSYNC` on macOS; network volumes refused; power failure not claimed before Section 7 |
+| 4 | Batches form during the previous sync; a log thread, plus a sync and a watching thread for `everysec` |
+| 5 | `always` replies after the sync, `everysec` after the write |
+| 6 | B = 32 MiB enforced before the write; T_warn 2 s; T_stop 10 s; writes wait |
+| 7 | The first failure is final until a restart |
+| 8 | Torn ends are cut, damage stops the start, told apart by a synced field; the last file is rewritten at every start |
+| 9 | A log limit of 8 GiB until Section 8 |
+| 10 | Crash cycles in `ci.sh`, 1,000 by script |
+
+## Consequences
+
+- **Easier:** Sections 7, 8 and 10 get a seam for power loss and disk errors, a log that is always an unbroken run of seqs, and one recovery path that every start uses.
+- **Harder:** three threads instead of one; 8 more bytes per record; every start copies up to 64 MiB; scripts need a directory.
+- **Given up:** availability after any disk error; a start in spite of damage; a time limit under `everysec`; a bounded log before Section 8.
+
+## Failure modes
+
+| What goes wrong | What happens |
+|---|---|
+| `kill -9` | Everything written is still there; a partial last record is cut |
+| Power failure under `always` | Only writes without a reply can be missing, if the drive honours the flush |
+| Power failure under `everysec` | Up to B bytes of acknowledged writes can be lost |
+| Write or sync error, disk full, log limit reached | Read-only from F until restart (section 7) |
+| Disk stalls | Replies wait; under `everysec` first a warning, then the gate (section 6) |
+| A synced record is damaged | The server refuses to start (section 8) |
+| No room to rewrite the last file at start | The server refuses to start and says how much it needs |
+| The clock is earlier after a restart | Time stands still until it catches up (ADR-009) |
+| The data no longer fits the heap | The process ends, at each start again, until it gets a larger heap |
+| Two servers on one directory | The second refuses to start |
+
+## How it is tested
+
+Sections 10 and 11.
+
+## Where this differs from the plan and earlier ADRs
+
+- **Plan, Section 5, "torn or corrupted record: recovery keeps everything before it and reports the damage".** True here for a torn end. For damage to synced records the server stops instead: going on would silently drop acknowledged writes behind the damage.
+- **Plan, Section 5, "process crash: no acknowledged write lost under `everysec`".** Already narrowed by ADR-003: not after a reported sync failure.
+- **Plan, Day 6, "admission control" for B.** The gate is where a record enters the log, not where a command enters the server (section 6).
+- **Plan, "nightly".** There is no hosted CI, so it is a script on the maintainer's machine.
+- **ADR-002, section 1:** one commit thread becomes up to three. Section 4's row for B gets its value.
+- **ADR-003, section 8:** the production server has "no flag" that selects a commit stage. `--durability` is one. The rule's purpose stays: the controllable stage cannot be loaded.
+- **ADR-010, section 7:** `INFO` gets new fields, and `persistence:none` changes.
+
+These amendments are made when this ADR is accepted, not before.
+
+## Questions
+
+| # | Question | Recommendation |
+|---|---|---|
+| 1 | Which level should the server use if you do not say? | **`always`.** The safe choice should be the one you get by doing nothing. It is slow for a single client here (331 writes a second), and `--durability everysec` is one option away. Redis defaults to `everysec`. |
+| 2 | How much may `everysec` lose, and when should it warn and stop? | **32 MiB, 2 s and 10 s.** One busy second is 24 MB, so a healthy disk never reaches the limits. |
+| 3 | When the disk stalls, should new writes wait or get an error? | **Wait.** It is what already happens when the disk is slow, and everything goes on by itself when the disk recovers. Clients that cannot wait have timeouts. |
+| 4 | Keep a mode that saves nothing? | **Yes, `--durability none`**, with a loud warning. It lets the old speed numbers be compared with new ones. |
+| 5 | If a synced record is damaged, should there be a way to start anyway? | **No, not now.** The server says exactly where the damage is and changes nothing, so the files can still be copied and examined. |
+| 6 | Limit the size of the log until Section 8 can shrink it? | **Yes, 8 GiB.** Then the server becomes read-only instead of filling your disk. |
+| 7 | Allow three threads for the log, where ADR-002 planned one? | **Yes.** With one thread a slow disk would hold up every `everysec` reply, and nobody would be left to raise the alert. |
+| 8 | How should the 1,000 crash cycles be run without hosted CI? | **By hand before the section closes**, about 35 minutes. A nightly timer on your Mac can come later; it would also run while you use the machine. |
+| 9 | Copy the last log file at every start? | **Yes.** It costs a fraction of a second and closes a hole that otherwise appears only after a failed sync, the worst moment to find it. |
