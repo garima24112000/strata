@@ -1244,3 +1244,15 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix commit: none; no case is slower.
 - Regression test: none; a measurement.
 - Planted or real: real (a measurement; no bug).
+
+### 2026-12-23 · Step 6.1 · Java's force() on macOS flushes the drive, except on network volumes
+- Symptom: none; an answer the log's design depends on. It was not known whether `FileChannel.force` is a plain `fsync` on macOS, which can leave data
+  in the drive's cache.
+- How found: the JDK 21.0.13.1 source, the installed `libnio.dylib`, and timing. All three say `F_FULLFSYNC`: 2.93 ms for each sync, where a plain
+  `fsync` takes 0.03 ms.
+- The surprise: if `F_FULLFSYNC` fails on a volume that is not local, the JDK calls plain `fsync` and returns that result. It is a failed sync tried again, out of the
+  caller's sight, which ADR-003 forbids.
+- Consequence: [ADR-004](adr/004-write-ahead-log.md) (proposed) refuses network volumes.
+- Fix commit: none; design only.
+- Regression test: planned with the log's directory code in step 6.2.
+- Planted or real: real (a surprise; no bug in Strata).

@@ -7,8 +7,10 @@ client histories.
 
 ## Status
 
-Section 5, lists, hashes and the compatibility matrix, is built and waits for its merge
-([ADR-010](docs/adr/010-lists-hashes.md), accepted): lists, hashes, `INFO`, `DBSIZE` and the client suites are built, and the closing checks and speed measurements are done: no measured case became slower, and no large read or pop holds up another client longer than Redis does. [Week 1](docs/week-1.md) sums up Sections 1 to 5. Sections 1 to 4 are merged.
+Section 6, the write-ahead log, is being designed ([ADR-004](docs/adr/004-write-ahead-log.md), proposed); no code yet, so
+**nothing is saved to disk**. Sections 1 to 5 are merged, and [Week 1](docs/week-1.md) sums them up.
+Section 5 added lists, hashes, `INFO`, `DBSIZE` and the client suites ([ADR-010](docs/adr/010-lists-hashes.md)). No measured case became slower, and no large
+read or pop holds up another client longer than Redis does.
 Section 4 added time and expiry, counters, `MGET`, and `MSET` as one write
 ([ADR-009](docs/adr/009-expiry-counters-mset.md)). The I/O model and the rules for ordering,
 visibility and commit are decided ([ADR-002](docs/adr/002-io-model.md),
