@@ -613,6 +613,8 @@ works, what was measured, what is not claimed; numbers only from the results log
 - `HistoryChecker` gains the new commands. Elements are unique ids, so it can check that no element is
   popped twice by successful pops, and none is popped that was not pushed. `DBSIZE` must lie between
   the live keys and the live plus expired keys at its position.
+- **As built** (step 5.5): `ParallelClientsTest` runs once with the failure at an `MSET` and once inside a pop, with
+  1,600 commands per client ([decision log](../decision-log.md)).
 - Self-tests that must be rejected: one element popped twice; an `LRANGE` missing a middle element; an
   `HGETALL` mixing two positions; a `WRONGTYPE` that matches no state.
 
@@ -653,8 +655,8 @@ and gone; binary and 1 MiB elements; 100,000 elements; `DBSIZE`; `INFO` of an un
 ## 11. Manual test at the end of Section 5
 
 Three windows: **Console**, **A** and **B**. Do the steps in order; no step depends on how fast you
-type. "Waits" means no reply appears and the prompt does not return. The outputs are what the design
-requires; step 5.5 runs these steps and corrects the text before they are used.
+type. "Waits" means no reply appears and the prompt does not return. Step 5.5 ran these steps on both layers and
+corrected the text. After a wait, `redis-cli` adds a line with the time it waited, for example `(4.20s)`.
 
 **Setup**
 
@@ -686,13 +688,13 @@ requires; step 5.5 runs these steps and corrects the text before they are used.
 12. Console: `fail`. A shows `(error) UNCERTAIN ... the outcome of this write is unknown`. B shows the
     same error, and not `"two"`.
 13. B: `LRANGE p 0 -1` → `1) "one"`. A: `RPUSH p x` → `(error) READONLY ...`.
-14. Console: `quit`, then step 1 again (the server was read-only). A and B reconnect by themselves on
-    their next command.
+14. Console: `quit`, then step 1 again (the server was read-only). In A and in B: `PING` → `Error: Server closed the
+    connection`, then `PING` → `PONG`. The first command after a restart is lost.
 
 **`WRONGTYPE` waits too**
 
 15. A: `SET k v` → `OK`. Console: `pause`. A: `DEL k` → waits. B: `RPUSH k x` → waits.
-16. In a fourth window: `redis-cli -p 6380 GET k` → waits.
+16. In a fourth window: `redis-cli -p 6380`, then `GET k` → waits.
 17. Console: `release`. A `(integer) 1`; B `(integer) 1`; the fourth window `(error) WRONGTYPE ...`.
     Console: `resume`.
 
@@ -700,13 +702,13 @@ requires; step 5.5 runs these steps and corrects the text before they are used.
 
 18. Console: `clock freeze`. A: `RPUSH e a b` → `(integer) 2`. A: `EXPIRE e 100` → `(integer) 1`.
     A: `RPUSH e c` → `(integer) 3`. A: `TTL e` → `(integer) 100`.
-19. Console: `clock advance 100001`. B: `LRANGE e 0 -1` → `(empty array)`. B: `RPUSH e new` →
+19. Console: `clock advance 100001` (a warning that the clock jumped follows). B: `LRANGE e 0 -1` → `(empty array)`. B: `RPUSH e new` →
     `(integer) 1`. B: `TTL e` → `(integer) -1`.
 20. A: `RPUSH s a` → `(integer) 1`. A: `SET s str` → `OK`. A: `GET s` → `"str"`.
 
 **`DBSIZE`, `INFO` and clients**
 
-21. Console: `quit`, then step 1 again. A: `MSET a 1 b 2` → `OK`. A: `RPUSH c x` → `(integer) 1`.
+21. Console: `quit`, then step 1 again, and `PING` twice in A and in B as in step 14. A: `MSET a 1 b 2` → `OK`. A: `RPUSH c x` → `(integer) 1`.
     A: `DBSIZE` → `(integer) 3`.
 22. Console: `pause`. A: `SET d 1` → waits. B: `INFO keyspace` → answers at once with
     `db0:keys=3,expires=0`. B: `DBSIZE` → waits. Console: `release`. A `OK`; B `(integer) 4`.

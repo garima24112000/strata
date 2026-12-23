@@ -8,7 +8,7 @@ client histories.
 ## Status
 
 Section 5, lists, hashes and the compatibility matrix, is in progress
-([ADR-010](docs/adr/010-lists-hashes.md), accepted): lists, hashes, `INFO`, `DBSIZE` and the client suites are built; the closing checks are next. Sections 1 to 4 are merged.
+([ADR-010](docs/adr/010-lists-hashes.md), accepted): lists, hashes, `INFO`, `DBSIZE` and the client suites are built, and the closing checks have passed except the speed measurements, which wait for a quiet machine. [Week 1](docs/week-1.md) sums up Sections 1 to 5. Sections 1 to 4 are merged.
 Section 4 added time and expiry, counters, `MGET`, and `MSET` as one write
 ([ADR-009](docs/adr/009-expiry-counters-mset.md)). The I/O model and the rules for ordering,
 visibility and commit are decided ([ADR-002](docs/adr/002-io-model.md),
@@ -312,6 +312,7 @@ piece 2: 3 bytes 'K\x0d\x0a'
 
 ## Documents
 
+- [Week 1](docs/week-1.md): what Sections 1 to 5 built, what was measured, and what is missing
 - [Guarantees](docs/guarantees.md): what holds after each failure type
 - [Compatibility](docs/compatibility.md): supported command subset
 - [Architecture decision records](docs/adr/README.md)
