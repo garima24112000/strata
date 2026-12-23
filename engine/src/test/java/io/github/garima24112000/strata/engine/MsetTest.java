@@ -50,7 +50,8 @@ class MsetTest {
                 assertArrayEquals(bytes(List.of("1", "22", "333").get(i)), p.value());
                 assertEquals(Expiry.NONE, p.at());
             }
-            assertEquals(1 + 1 + 1 + 2 + 1 + 3, r.bytes(), "staged bytes: every key and value");
+            assertEquals(WriteCharge.PER_WRITE + 3L * WriteCharge.PER_KEY + 1 + 1 + 1 + 2 + 1 + 3, r.bytes(),
+                    "one charge per write, one per key, every key and value");
             assertEquals(List.of(1L, 1L, 1L), List.of(h.overlaySeq("a"), h.overlaySeq("b"), h.overlaySeq("c")));
             h.stage.releaseAll();
             h.sync();
@@ -80,7 +81,7 @@ class MsetTest {
             assertEquals(List.of(key("b"), key("a")), r.effects().stream().map(Effect::key).toList(),
                     "one effect per distinct key, in the order of last occurrence");
             assertArrayEquals(bytes("3"), ((Effect.Put) r.effects().get(1)).value());
-            assertEquals(1 + 1 + 1 + 1, r.bytes(), "a repeated key is staged once");
+            assertEquals(WriteCharge.PER_WRITE + 2L * WriteCharge.PER_KEY + 1 + 1 + 1 + 1, r.bytes(), "a repeated key is staged and charged once");
             h.stage.releaseAll();
             h.sync();
             assertEquals(List.of(Result.OK, array("3", "2", "3")), c.results());

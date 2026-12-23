@@ -101,6 +101,52 @@ class JedisTest {
         }
     }
 
+    /** ADR-010, section 5: Jedis's list calls, their reply shapes, and WRONGTYPE as a Jedis exception. */
+    @Test
+    void lists() throws Exception {
+        try (TestServer t = new TestServer(); Jedis j = jedis(t)) {
+            assertEquals(3L, j.rpush("l", "a", "b", "c"));
+            assertEquals(5L, j.lpush("l", "y", "x"));
+            assertEquals(java.util.List.of("x", "y", "a", "b", "c"), j.lrange("l", 0, -1));
+            assertEquals(java.util.List.of(), j.lrange("l", 3, 1));
+            assertEquals("x", j.lpop("l"));
+            assertEquals("c", j.rpop("l"));
+            assertEquals(java.util.List.of("b", "a"), j.rpop("l", 2));
+            assertEquals(1L, j.llen("l"));
+            assertEquals(java.util.List.of("y"), j.lpop("l", 10));
+            assertEquals(false, j.exists("l"), "the pop that empties a list deletes the key");
+            assertNull(j.lpop("l"));
+            assertNull(j.lpop("l", 2), "a null array");
+            j.rpush("l", "a");
+            redis.clients.jedis.exceptions.JedisDataException wrong = org.junit.jupiter.api.Assertions.assertThrows(
+                    redis.clients.jedis.exceptions.JedisDataException.class, () -> j.get("l"));
+            assertEquals("WRONGTYPE Operation against a key holding the wrong kind of value", wrong.getMessage());
+            assertEquals(1L, j.llen("l"), "the connection is still usable");
+        }
+    }
+
+    /** ADR-010, section 5: Jedis's hash calls. */
+    @Test
+    void hashes() throws Exception {
+        try (TestServer t = new TestServer(); Jedis j = jedis(t)) {
+            assertEquals(2L, j.hset("h", java.util.Map.of("a", "1", "b", "2")));
+            assertEquals(1L, j.hset("h", "c", "3"));
+            assertEquals(0L, j.hset("h", "a", "9"));
+            assertEquals(java.util.Map.of("a", "9", "b", "2", "c", "3"), j.hgetAll("h"));
+            assertEquals("9", j.hget("h", "a"));
+            assertNull(j.hget("h", "none"));
+            assertEquals(2L, j.hdel("h", "b", "c", "none"));
+            assertEquals(1L, j.hlen("h"));
+            assertEquals(1L, j.hdel("h", "a"));
+            assertEquals(false, j.exists("h"), "the last field takes the key with it");
+            assertEquals(java.util.Map.of(), j.hgetAll("h"));
+            j.set("s", "v");
+            redis.clients.jedis.exceptions.JedisDataException wrong = org.junit.jupiter.api.Assertions.assertThrows(
+                    redis.clients.jedis.exceptions.JedisDataException.class, () -> j.hget("s", "a"));
+            assertEquals("WRONGTYPE Operation against a key holding the wrong kind of value", wrong.getMessage());
+        }
+    }
+
     @Test
     void pipelineOfManyCommands() throws Exception {
         try (TestServer t = new TestServer(); Jedis j = jedis(t)) {

@@ -58,6 +58,18 @@ public final class ControllableCommitStage implements CommitStage {
         return new ControllableCommitStage(true);
     }
 
+    /**
+     * A paused stage for an executor that starts after {@code lastSeq} ({@link StartState}): it
+     * expects {@code lastSeq + 1} first and counts everything up to {@code lastSeq} as committed.
+     */
+    public static ControllableCommitStage pausedAfter(long lastSeq) {
+        ControllableCommitStage stage = new ControllableCommitStage(true);
+        stage.highestSubmitted = lastSeq;
+        stage.reported = lastSeq;
+        stage.releaseTarget = lastSeq;
+        return stage;
+    }
+
     @Override
     public void start(CommitListener listener) {
         lock.lock();

@@ -1,0 +1,13 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index b2f8d51..7fb6ecd 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -837,7 +837,7 @@ public final class CommandExecutor implements AutoCloseable {
+      * if it is pending (ADR-010, G-2). It changes nothing and gets no seq.
+      */
+     private Session.Slot wrongType(Lookup l) {
+-        return read(new Result.Err(WRONG_TYPE), l.dependency());
++        return read(new Result.Err(WRONG_TYPE), NONE);
+     }
+ 
+     /**

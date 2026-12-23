@@ -37,9 +37,9 @@ public sealed interface Command {
     }
 
     /**
-     * The most bytes a write-class command can stage (ADR-009, section 6): its write credit is the
-     * larger of this and its request bytes, so a write never stages more than it took. 0 for a
-     * command that is not write-class.
+     * The most a write-class command can stage (ADR-009, section 6), {@link WriteCharge}'s fixed part
+     * included: its write credit is the larger of this and its request bytes, so a write never stages
+     * more than it took. 0 for a command that is not write-class.
      */
     default long mostStagedBytes() {
         return 0;
@@ -89,7 +89,75 @@ public sealed interface Command {
 
         @Override
         public long mostStagedBytes() {
-            return key.length() + (long) value.length + (ttl == 0 ? 0 : Long.BYTES);
+            return WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) value.length + (ttl == 0 ? 0 : Long.BYTES);
+        }
+    }
+
+    /**
+     * {@code LPUSH key element [element ...]} ({@code left}) or {@code RPUSH} (ADR-010, section 5). The
+     * elements are in the order sent: {@code LPUSH l a b} leaves b first.
+     */
+    record Push(Key key, boolean left, byte[][] elements) implements Command {
+        public Push {
+            Objects.requireNonNull(key, "key");
+            if (elements.length == 0) {
+                throw new IllegalArgumentException("a push needs at least one element");
+            }
+        }
+
+        @Override
+        public boolean writeClass() {
+            return true;
+        }
+
+        /** Key, header, first index and elements (ADR-010, section 6). */
+        @Override
+        public long mostStagedBytes() {
+            long bytes = WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) ListHeader.STAGED_BYTES + Long.BYTES;
+            for (byte[] e : elements) {
+                bytes += WriteCharge.PER_ELEMENT + e.length;
+            }
+            return bytes;
+        }
+    }
+
+    /**
+     * {@code LPOP key [count]} ({@code left}) or {@code RPOP key [count]}; {@code count} is
+     * {@link #NO_COUNT} when none was sent, which changes the reply's shape (ADR-010, section 5).
+     */
+    record Pop(Key key, boolean left, long count) implements Command {
+        public static final long NO_COUNT = -1;
+
+        public Pop {
+            Objects.requireNonNull(key, "key");
+            if (count < NO_COUNT) {
+                throw new IllegalArgumentException("count must not be negative: " + count);
+            }
+        }
+
+        @Override
+        public boolean writeClass() {
+            return true;
+        }
+
+        /** Key and header, whatever the count. */
+        @Override
+        public long mostStagedBytes() {
+            return WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) ListHeader.STAGED_BYTES;
+        }
+    }
+
+    /** {@code LRANGE key start stop}: both ends included; a negative index counts from the end. */
+    record ListRange(Key key, long start, long stop) implements Command {
+        public ListRange {
+            Objects.requireNonNull(key, "key");
+        }
+    }
+
+    /** {@code LLEN key}. */
+    record ListLength(Key key) implements Command {
+        public ListLength {
+            Objects.requireNonNull(key, "key");
         }
     }
 
@@ -108,9 +176,10 @@ public sealed interface Command {
             return true;
         }
 
+        /** Key and header: a list's or a hash's expiry is written with its whole header, and a list's is the larger (ADR-010, section 1). */
         @Override
         public long mostStagedBytes() {
-            return key.length() + (long) Long.BYTES;
+            return WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) ListHeader.STAGED_BYTES;
         }
     }
 
@@ -125,9 +194,10 @@ public sealed interface Command {
             return true;
         }
 
+        /** Key and header: a list's or a hash's expiry is written with its whole header, and a list's is the larger (ADR-010, section 1). */
         @Override
         public long mostStagedBytes() {
-            return key.length() + (long) Long.BYTES;
+            return WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) ListHeader.STAGED_BYTES;
         }
     }
 
@@ -152,7 +222,7 @@ public sealed interface Command {
         /** Key, the longest result and an expiry kept from the old value (ADR-009, section 6). */
         @Override
         public long mostStagedBytes() {
-            return key.length() + (long) MOST_DIGITS + Long.BYTES;
+            return WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) MOST_DIGITS + Long.BYTES;
         }
     }
 
@@ -198,11 +268,87 @@ public sealed interface Command {
         /** Every pair's key and value: a repeated key only makes the write smaller. */
         @Override
         public long mostStagedBytes() {
-            long bytes = 0;
+            long bytes = WriteCharge.PER_WRITE;
             for (Pair p : pairs) {
-                bytes += p.key().length() + (long) p.value().length;
+                bytes += WriteCharge.PER_KEY + p.key().length() + (long) p.value().length;
             }
             return bytes;
+        }
+    }
+
+    /**
+     * {@code HSET key field value [field value ...]} (ADR-010, section 5): {@code fields[i]} takes
+     * {@code values[i]}, in the order sent; a field named twice takes its last value.
+     */
+    record HashSet(Key key, Key[] fields, byte[][] values) implements Command {
+        public HashSet {
+            Objects.requireNonNull(key, "key");
+            if (fields.length == 0 || fields.length != values.length) {
+                throw new IllegalArgumentException("HSET needs a value for each of at least one field");
+            }
+        }
+
+        @Override
+        public boolean writeClass() {
+            return true;
+        }
+
+        /** Key, header, fields and values: a repeated field only makes the write smaller. */
+        @Override
+        public long mostStagedBytes() {
+            long bytes = WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) HashHeader.STAGED_BYTES;
+            for (int i = 0; i < fields.length; i++) {
+                bytes += WriteCharge.PER_FIELD + fields[i].length() + (long) values[i].length;
+            }
+            return bytes;
+        }
+    }
+
+    /** {@code HGET key field}. */
+    record HashGet(Key key, Key field) implements Command {
+        public HashGet {
+            Objects.requireNonNull(key, "key");
+            Objects.requireNonNull(field, "field");
+        }
+    }
+
+    /** {@code HDEL key field [field ...]}; a field named twice counts once (ADR-010, section 5). */
+    record HashDelete(Key key, List<Key> fields) implements Command {
+        public HashDelete {
+            Objects.requireNonNull(key, "key");
+            fields = List.copyOf(fields);
+            if (fields.isEmpty()) {
+                throw new IllegalArgumentException("HDEL needs at least one field");
+            }
+        }
+
+        @Override
+        public boolean writeClass() {
+            return true;
+        }
+
+        /** Key, header and the names of the fields. */
+        @Override
+        public long mostStagedBytes() {
+            long bytes = WriteCharge.PER_WRITE + WriteCharge.PER_KEY + key.length() + (long) HashHeader.STAGED_BYTES;
+            for (Key field : fields) {
+                bytes += WriteCharge.PER_FIELD + field.length();
+            }
+            return bytes;
+        }
+    }
+
+    /** {@code HGETALL key}: every field and its value, in no defined order (ADR-010, section 5). */
+    record HashGetAll(Key key) implements Command {
+        public HashGetAll {
+            Objects.requireNonNull(key, "key");
+        }
+    }
+
+    /** {@code HLEN key}. */
+    record HashLength(Key key) implements Command {
+        public HashLength {
+            Objects.requireNonNull(key, "key");
         }
     }
 
@@ -230,9 +376,9 @@ public sealed interface Command {
 
         @Override
         public long mostStagedBytes() {
-            long bytes = 0;
+            long bytes = WriteCharge.PER_WRITE;
             for (Key k : keys) {
-                bytes += k.length();
+                bytes += WriteCharge.PER_KEY + k.length();
             }
             return bytes;
         }
@@ -245,6 +391,24 @@ public sealed interface Command {
             if (keys.isEmpty()) {
                 throw new IllegalArgumentException("EXISTS needs at least one key");
             }
+        }
+    }
+
+    /**
+     * {@code DBSIZE} (ADR-010, section 7): the keys in the state at this position, pending writes
+     * included; an expired key counts until it is removed, as in Redis.
+     */
+    record DbSize() implements Command {
+    }
+
+    /**
+     * {@code INFO [section ...]} (ADR-010, section 7): committed state only, so it never waits.
+     *
+     * @param sections the sections asked for, as sent but in lower case; empty for the default
+     */
+    record Info(java.util.Set<String> sections) implements Command {
+        public Info {
+            sections = java.util.Set.copyOf(sections);
         }
     }
 

@@ -6,7 +6,8 @@ leave, and what happens when a write cannot be persisted.
 - Status: Accepted (2026-12-18)
 - Date: 2026-12-17
 - Step: 2.1 (design only; built in steps 2.2 to 2.4; the WAL joins in Section 6, cache-miss reads
-  in Section 9); 4.1 (amended by [ADR-009](009-expiry-counters-mset.md), section 13: time and expiry)
+  in Section 9); 4.1 (amended by [ADR-009](009-expiry-counters-mset.md), section 13: time and expiry); 5.2
+  (amended by [ADR-010](010-lists-hashes.md): lists and hashes)
 - Issues: B1 (ordered execution, gated replies, pending overlay), B2 (persistence failure)
 
 ## Context
@@ -105,8 +106,8 @@ them; other threads learn about them only through replies and events.
 | **commit point** (C) | The highest seq such that every write with seq ≤ C has been reported committed by the commit stage, and the executor has moved those writes into committed state. Never decreases. | The executor processes a "committed through" report. |
 | **failure point** (F) | The first seq that failed; unset until a failure. Once set it never changes, and C = F − 1 forever. | The executor processes a "failed from" report. |
 | **committed state** | The data that results from applying every write with seq ≤ C, in seq order. Section 2: a hash map; Section 6 on: memtables, then SSTables. Memtables never hold anything else. | C advances. |
-| **pending log** | The writes with C < seq ≤ L, in seq order; each entry holds its seq, its command's time, its effects (`Put` of a value with its expiry, `Delete`, or `Expire` of an existing entry; ADR-009, section 7) and its size. Record times never decrease along the log (ADR-009, E-4). | A write executes (append); C advances (remove from the head); failure (cleared). |
-| **pending overlay** | An index over the pending log: for each key that a pending write touches, the latest pending entry for it (seq and value or tombstone). | Same as the pending log. |
+| **pending log** | The writes with C < seq ≤ L, in seq order; each entry holds its seq, its command's time, its effects (`Put` of a value with its expiry, `Delete`, `Expire` of an existing string, `ListWrite` or `HashWrite`; ADR-009, section 7; ADR-010, section 1) and its size. Record times never decrease along the log (ADR-009, E-4). | A write executes (append); C advances (remove from the head); failure (cleared). |
+| **pending overlay** | An index over the pending log: for each key that a pending write touches, the latest pending entry for it (seq and value or tombstone). For a list or hash the entry is the latest seq, the resulting header, and the pending pushes (runs) or changed fields, each with its own seq, over the committed value (ADR-010, section 2). | Same as the pending log. |
 | **dependency** (d) | The seq that must be committed before a command's reply may leave as a success: for a write, its own seq; for anything else, the highest seq among the overlay entries it read, **including entries it found expired** (ADR-009, section 2), or none (0). | Fixed at execution. |
 | **reply slot** | One per admitted command: its result (or "not yet filled", for Section 9's cache-miss reads), its dependency, and its kind (write, read, other). | Created and filled at execution. |
 | **reply gate** | Per connection: its slots in command order. The head slot is released when it is filled and either d ≤ C (its result is sent) or F is set and d ≥ F (an error is sent). Release stops at the first slot that cannot go. | A slot is filled; C advances; F is set. |
@@ -157,6 +158,10 @@ and every later key index use `Key`.
 | `DEL k` where `k` is absent only because of a pending delete at seq t | no | t | `:0` | `-UNCERTAIN` |
 | A command that touches no data (`PING`, `ECHO`, `QUIT`, unknown command, wrong arity) | no | none | `+PONG`, the echo, `+OK`, `-ERR ...` | — |
 | Any write-class command in read-only mode | no | none | — | `-READONLY` (rejected; never executed) |
+| A pop that removes something (`LPOP`, `RPOP`; ADR-010, section 3) | yes, s | s | the element, or an array | `-UNCERTAIN`: the popped value is not sent |
+| `HSET` (always), `HDEL` that removes a field, a push | yes, s | s | `:n` | `-UNCERTAIN` |
+| A pop of an absent key or with count 0, `HDEL` of absent fields | no | the key's pending seq, or none | nil, an empty or null array, `:0` | `-UNCERTAIN` |
+| Any command that finds a value of another type (`WRONGTYPE`) | no | the key's pending seq, or none: the error is a fact about that value | `-WRONGTYPE ...` | `-UNCERTAIN` |
 | A write-class command that changes nothing: `SET NX` on a live key, `SET XX` on an absent one, `EXPIRE`/`PEXPIRE`/`PERSIST` of an absent key, `PERSIST` of a key without expiry, a counter that fails (ADR-009, section 2c) | no | the highest seq among the overlay entries it consulted, or none | nil, `:0` or the error | `-UNCERTAIN` |
 
 Why a no-op write may skip the seq: its result equals the state at its position (as for any
@@ -192,7 +197,9 @@ The rule when C advances to S: while the head of the pending log has seq ≤ S, 
 each of its effects to committed state (an `Expire` effect needs the key's committed entry to exist,
 which ADR-009's removal rule guarantees; its absence is a bug that stops the server), and remove a
 key from the overlay only if the overlay's
-entry for that key has this same seq (a later pending write to the key keeps it there). Then
+entry for that key has this same seq (a later pending write to the key keeps it there). If a later
+pending write keeps a list or hash there, the runs or fields that carry this seq are removed from it:
+they are now read from committed state (ADR-010, section 2). Then
 return the entry's pending-write credit (ADR-002). A multi-key entry is applied as one step, so no
 reader ever sees half of it (the executor is the only reader in Section 2; Section 9's pinned
 versions are published only between steps).
@@ -404,7 +411,9 @@ Tests also need to know when the executor has processed everything sent to it. T
 `call(task)`, which runs a read-only task on the executor thread and returns its result. It goes
 through the command inbox, so it runs after every command submitted before it, and after every
 control event posted before it (the executor reads the control inbox after taking an item and
-before running it). It is production code (INFO will use it on Day 5) and changes nothing.
+before running it). It is production code and changes nothing. (`INFO` was to use it; it is an
+ordinary command instead, because `call` has no reply slot and could not keep its place in a pipeline:
+ADR-010, section 7.)
 
 **The manual test.** A launcher in `server`'s test code, like the parser playground:
 

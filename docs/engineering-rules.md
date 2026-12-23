@@ -12,6 +12,8 @@ A change is done when it has:
 - the planted-bug check (`scripts/planted.sh`) passing, before a section closes;
 - the comparison with a real Redis (`scripts/compat.sh`) passing, before a section closes: every
   difference fixed, or listed with its reason and explained in [compatibility.md](compatibility.md);
+- redis-py's own tests (`scripts/clients.sh --upstream`) passing, before a section closes: each does what
+  `compat/redis-py/upstream.tsv` says;
 - an ADR if a design decision changed;
 - a row in the [results log](../results/results-log.md) if it produced a number;
 - [guarantees.md](guarantees.md) and the [journal](journal.md) updated where relevant.
@@ -75,8 +77,17 @@ real bugs.
   needs no GitHub access. See the [decision log](decision-log.md) for why, and for its limits.
 - CI fails if any test fails, if no test ran, or if any test or test class is skipped or aborted.
   It prints the tries of each property, since a property with 10,000 tries counts as one test.
+- CI also runs `scripts/clients.sh`: redis-py's suite against the server just built. It needs `python3` (3.12 or
+  later; a missing one is an error) and, on its first run only, PyPI.
 - `scripts/ci.sh --publish` also posts the commit status "local-ci", which the main branch
   requires. Every step ends with it, after the step's last commit is pushed.
+
+## Benchmarks
+
+- Raw output is kept in the main clone's `build/` (ignored by git), also when the run used a temporary worktree:
+  it is copied there before the worktree is removed.
+- A script's load or swap limit is not overridden without the maintainer's agreement. If a limit blocks a run, what is
+  using the machine is reported, and the run waits.
 
 ## Git
 

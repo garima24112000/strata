@@ -16,8 +16,10 @@
 #   4. Reads the test reports. Prints the tests run per JUnit Platform engine and the tries of every
 #      jqwik property (10,000 tries count as one test). Fails if zero tests ran, if the two report
 #      formats disagree on the count, or if any test or test class was skipped or aborted.
-#   5. Keeps the full log and test reports in build/ci/<commit>/ (gitignored).
-#   6. Always removes the worktree: on success, failure, Ctrl-C or SIGTERM.
+#   5. Runs scripts/clients.sh there: redis-py's suite against the server just built, on both connection
+#      layers. It needs python3 (3.12 or later; a missing one is an error) and, on its first run only, PyPI.
+#   6. Keeps the full log and test reports in build/ci/<commit>/ (gitignored).
+#   7. Always removes the worktree: on success, failure, Ctrl-C or SIGTERM.
 #
 # With --publish, "pending" is posted before the build. The final state is "failure" unless every
 # check passed: success is posted only from the end of a fully passing run, never from an
@@ -133,6 +135,8 @@ if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
   git status --short >&2
   die "refusing to run: the working tree is dirty. Commit or stash first; CI tests only HEAD."
 fi
+
+command -v python3 >/dev/null 2>&1 || die "python3 not found: scripts/clients.sh needs it"
 
 sha=$(git rev-parse HEAD)
 short=$(git rev-parse --short=12 HEAD)
@@ -275,15 +279,22 @@ wt="$tmp/worktree"
 git worktree add --detach --quiet "$wt" "$sha"
 say "testing $short in $wt"
 
-# The build runs as a background job in its own process group (set -m), so an interrupt can stop
-# it and every process it started (Gradle, test JVMs) before the worktree is removed.
-set -m
-( cd "$wt" && ./gradlew clean build --no-build-cache --no-daemon --console=plain </dev/null 2>&1 | tee "$log" ) &
-build_pid=$!
-set +m
+# Runs a command in the worktree, its output also added to the log. It is a background job in its own process
+# group (set -m), so an interrupt can stop it and every process it started (Gradle, test JVMs, a server) before the
+# worktree is removed.
+run_in_worktree() {
+  local rc=0
+  set -m
+  ( cd "$wt" && "$@" </dev/null 2>&1 | tee -a "$log" ) &
+  build_pid=$!
+  set +m
+  wait "$build_pid" || rc=$?
+  build_pid=""
+  return "$rc"
+}
+
 build_rc=0
-wait "$build_pid" || build_rc=$?
-build_pid=""
+run_in_worktree ./gradlew clean build --no-build-cache --no-daemon --console=plain || build_rc=$?
 
 reports_rc=0
 check_reports "$wt" > "$out/reports.txt" || reports_rc=$?
@@ -299,9 +310,23 @@ if [ "$reports_rc" -ne 0 ]; then
   exit 1
 fi
 
+clients_rc=0
+run_in_worktree scripts/clients.sh --no-build || clients_rc=$?
+if [ "$clients_rc" -ne 0 ]; then
+  description="redis-py suite failed (scripts/clients.sh, exit $clients_rc)"
+  say "$description"
+  exit 1
+fi
+clients=$(sed -n 's/^clients: PASS redis-py tests: \([0-9]*\) on threads, \([0-9]*\) on event-loop$/\1 \2/p' "$log" | awk '{ print $1 + $2 }')
+if [ "${clients:-0}" -eq 0 ]; then
+  description="scripts/clients.sh reported no tests"
+  say "$description"
+  exit 1
+fi
+
 engine_table=$("$script_dir/test-reports.sh" engines $(find "$wt" -path '*/build/test-results/*/open-test-report.xml' -type f | sort))
 summary=$(printf '%s\n' "$engine_table" | awk -F'\t' 'NF { printf "%s%s %d", sep, $1, $2; sep = ", " }')
-description="passed: $summary tests; $(uname -s) $(uname -m), JDK $(java -version 2>&1 | awk -F'"' 'NR==1{print $2}')"
+description="passed: $summary, redis-py $clients tests; $(uname -s) $(uname -m), JDK $(java -version 2>&1 | awk -F'"' 'NR==1{print $2}')"
 description=${description:0:140}
 result="success"
 exit 0

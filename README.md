@@ -7,8 +7,9 @@ client histories.
 
 ## Status
 
-Section 4, expiry, counters and atomic multi-key writes, is built and awaiting review (Sections 2
-and 3 are merged): time and expiry, counters, `MGET`, and `MSET` as one write
+Section 5, lists, hashes and the compatibility matrix, is built and waits for its merge
+([ADR-010](docs/adr/010-lists-hashes.md), accepted): lists, hashes, `INFO`, `DBSIZE` and the client suites are built, and the closing checks and speed measurements are done: no measured case became slower, and no large read or pop holds up another client longer than Redis does. [Week 1](docs/week-1.md) sums up Sections 1 to 5. Sections 1 to 4 are merged.
+Section 4 added time and expiry, counters, `MGET`, and `MSET` as one write
 ([ADR-009](docs/adr/009-expiry-counters-mset.md)). The I/O model and the rules for ordering,
 visibility and commit are decided ([ADR-002](docs/adr/002-io-model.md),
 [ADR-003](docs/adr/003-ordering-visibility-commit.md)). The `protocol` module has an incremental
@@ -16,7 +17,7 @@ RESP2 parser and a canonical encoder ([ADR-008](docs/adr/008-resp2-parser.md)). 
 module executes commands on one executor thread, holds uncommitted writes in a pending overlay, and
 releases each reply only after what it depends on is committed. The `server` module is a RESP2
 server for `PING`, `ECHO`, `GET`, `SET` (with `NX`, `XX`, `EX`, `PX`), `DEL`, `EXISTS`, `EXPIRE`,
-`PEXPIRE`, `TTL`, `PTTL`, `PERSIST`, `INCR`, `DECR`, `INCRBY`, `MGET`, `MSET` and `QUIT` ([compatibility](docs/compatibility.md)), with every bound of ADR-002, and two connection layers
+`PEXPIRE`, `TTL`, `PTTL`, `PERSIST`, `INCR`, `DECR`, `INCRBY`, `MGET`, `MSET`, `LPUSH`, `RPUSH`, `LPOP`, `RPOP`, `LRANGE`, `LLEN`, `HSET`, `HGET`, `HDEL`, `HGETALL`, `HLEN`, `DBSIZE`, `INFO` and `QUIT` ([compatibility](docs/compatibility.md)), with every bound of ADR-002, and two connection layers
 ([ADR-001](docs/adr/001-server.md), accepted): a NIO event loop (the default) and virtual threads
 (`--server threads`). The whole server suite runs against both; the event loop limits what one
 connection gets in each turn (64 commands, 256 replies, 16 KiB read, 64 KiB written), values chosen
@@ -24,11 +25,12 @@ from measurements in the [results log](results/results-log.md). The default was 
 `redis-benchmark` measurements of both, by a rule written before they were taken (ADR-001,
 section 6); the choice compares these two implementations only. Its commit stage commits at
 once and **persists nothing**: every write is lost when the server stops. It is tested with
-`redis-cli` and Jedis, and compared byte for byte with a real `redis-server` by `scripts/compat.sh`
+`redis-cli`, Jedis and redis-py, and compared byte for byte with a real `redis-server` by `scripts/compat.sh`
 (below), against both connection layers; every difference found is fixed or listed in
 compatibility.md. Array replies are streamed element by element, so a reply larger than the heap
 (an `MGET` naming one 64 MiB value 40 times) is written without being held whole. An `MSET` is one
-write: no reader sees part of it, and a failed commit leaves none of it. Planted bugs (70 so far)
+write: no reader sees part of it, and a failed commit leaves none of it. A push or a pop stages only what it changes, whatever the list's length, and popped elements are
+sent only after the pop is committed. Planted bugs (96 so far)
 are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
 about performance or durability.
 
@@ -93,15 +95,18 @@ seq, the failure point, the pending seqs, the overlay's keys with their seqs and
 replies held for each connection, the executor's time, the number of keys with an expiry, and the
 credits. The executor's clock follows the wall clock until `clock freeze`; `clock advance` and
 `clock back` then move it (time never goes back for the executor: the floor holds it), `clock real`
-returns to the wall clock and prints how long the executor's time will stand still, and `expire`
-runs active-expiry slices at once and prints what they removed. An unknown command prints a message and changes nothing. For
+returns to the wall clock and prints how long the executor's time will stand still. The executor
+learns of an advance only when it reads the clock, so send a command (`PING` will do) between
+`clock advance` and `clock real`, or it can print 0; and advance by much more than you take to type,
+for example `clock advance 3600000`. `expire` runs active-expiry slices at once and prints what they removed. An unknown command prints a message and changes nothing. For
 example, in the console type `pause`; then `redis-cli -p 6380 set k v` waits; `release` lets
 its `OK` through. After `fail`, held writes get `-UNCERTAIN ...` and later writes `-READONLY ...`
 until the server restarts.
 
 ## Build and test
 
-Needs a JDK 21 and git; Gradle comes with the wrapper. From a fresh clone:
+Needs a JDK 21 and git; Gradle comes with the wrapper. `scripts/ci.sh` also needs `python3`, 3.12 or later. From a
+fresh clone:
 
 ```
 git clone https://github.com/garima24112000/strata.git
@@ -113,8 +118,8 @@ scripts/ci.sh            # the CI checks, exactly as they gate every commit
 `scripts/ci.sh` is the project's CI; GitHub Actions is not used. It refuses to run with uncommitted
 changes, builds exactly the HEAD commit in a temporary git worktree with `./gradlew clean build`,
 prints the tests run per engine (JUnit Jupiter and jqwik) and the tries of each jqwik property, and
-exits non-zero on any failure, if no tests ran, or if any test was skipped or aborted. The full log and test reports are kept in `build/ci/<commit>/`. It needs no GitHub
-access. `scripts/ci.sh --publish` also posts the result as the commit status "local-ci", which the
+exits non-zero on any failure, if no tests ran, or if any test was skipped or aborted. Then it runs `scripts/clients.sh`. The full log and test reports are kept in `build/ci/<commit>/`. It needs no GitHub
+access, and PyPI only on its first run. `scripts/ci.sh --publish` also posts the result as the commit status "local-ci", which the
 main branch requires; those results come from the maintainer's machine, so they are
 self-reported (see the [decision log](docs/decision-log.md)).
 
@@ -138,6 +143,11 @@ difference not listed in `scripts/compat/known-differences.tsv`. It runs against
 layers, and the two must answer every case the same (`scripts/compat.sh threads` runs one). It
 needs `redis-server` (`STRATA_REDIS_SERVER` or `PATH`), so it is not part of `scripts/ci.sh`; it
 must pass before a section closes.
+
+`scripts/clients.sh` tests the server with redis-py, a Python client library, on both connection layers. The
+packages are pinned with hashes and installed once into `build/clients/`. `scripts/clients.sh --upstream` runs
+redis-py's own tests that use only Strata's commands instead (it fetches them from GitHub once); each must do what
+`compat/redis-py/upstream.tsv` says. It must pass before a section closes.
 
 Every server test runs against both connection layers (`:server:test` for virtual threads,
 `:server:testEventLoop` for the event loop), except the classes that start no server and those
@@ -171,28 +181,40 @@ no idle step and no `redis-server`):
 scripts/bench-servers.sh --quick
 ```
 
-It ends with the summary. Compare with the results log (666a6b5, c7458fc and 6b342d8, the owner's
-8-core Mac). Each range below is the lowest to the highest single round of those three runs, 9
+It ends with the summary. Compare with the results log (666a6b5, c7458fc, 6b342d8 and 8e26d0d, the
+owner's 8-core Mac). Each range below is the lowest to the highest single round of those runs, 17
 rounds per server in all, rounded outward. Throughput, thousand requests/s:
 
 | Case | threads | event-loop |
 |---|---|---|
 | `SET`, 50 clients | 87–106 | 125–144 |
 | `GET`, 50 clients | 102–116 | 140–146 |
-| `SET`, `-P 16` | 644–704 | 682–722 |
-| `GET`, `-P 16` | 833–904 | 787–832 |
+| `SET`, `-P 16` | 573–704 | 682–722 |
+| `GET`, `-P 16` | 771–904 | 787–844 |
 
 These ranges were widened in step 3.4. The earlier ones came from the 5-round run and one 2-round
 check, and were too narrow for a 2-round check: on 6b342d8 both `SET` results with 50 clients came
 in 2–5% below them (medians; 3 of the 4 runs were flagged BUSY), and one threads `GET` round 3%
 above. A result a few percent outside these ranges, on a busy machine, is not by itself a
 regression; a whole case well outside, or "Rounds left out of the medians" not saying none, is
-worth a look. With 2 rounds the summary's "threads against event-loop" table says "not measured":
+worth a look.
+
+They were widened again in step 5.1, by adding the 8 rounds of 8e26d0d. Section 4 made every command
+do a little more on the executor (a clock reading, and expiry checks), and pipelined `SET` on the
+threads layer came out 6.6% lower (573–637 against 637–686 on the code before it, both on a quiet
+machine). That extra work may account for up to half of it; the cause is not established
+([journal](docs/journal.md), 2026-12-21). It is below ADR-001's 10% for a real difference, and the
+default server, the event loop, did not slow down.
+
+At the end of Section 5 (44ee19f) one case left its range: event loop `SET -P 16` gave 744–779. The code before Section 5
+gave 596–624 in the same session, below the range, and the reason is not known ([journal](docs/journal.md), 2026-12-23).
+
+With 2 rounds the summary's "threads against event-loop" table says "not measured":
 ADR-001's rule needs at least 4.
 
 On another machine the numbers differ, but the event loop should be about a third faster than
-virtual threads with 50 clients, and pipelined the two should be within about 10% of each other
-(so far the event loop has been 6–9% below virtual threads for pipelined `GET`).
+virtual threads with 50 clients. Pipelined, the two have been within about 10% of each other, except
+for `SET` on 8e26d0d, where the event loop was 16% faster.
 
 ## Benchmark one command with a million keys
 
@@ -206,7 +228,11 @@ is flagged BUSY. Compare with the results log (dc0098a; 8e26d0d for `MSET`).
 
 ```
 scripts/bench-multikey.sh
+scripts/bench-multikey.sh --collections
 ```
+
+With `--collections` it measures one command on one large list or hash instead: `LRANGE`, `LPOP` of
+every element, `HGETALL` and `DEL`, at 100,000 and 1,000,000 elements of 10 bytes.
 
 ## Troubleshooting
 
@@ -289,6 +315,7 @@ piece 2: 3 bytes 'K\x0d\x0a'
 
 ## Documents
 
+- [Week 1](docs/week-1.md): what Sections 1 to 5 built, what was measured, and what is missing
 - [Guarantees](docs/guarantees.md): what holds after each failure type
 - [Compatibility](docs/compatibility.md): supported command subset
 - [Architecture decision records](docs/adr/README.md)

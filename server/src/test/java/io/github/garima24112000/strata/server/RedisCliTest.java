@@ -93,6 +93,42 @@ class RedisCliTest {
         }
     }
 
+    /** ADR-010, section 5: lists from redis-cli, as it prints them. */
+    @Test
+    void lists() throws Exception {
+        try (TestServer t = new TestServer()) {
+            assertEquals("3\n", out(t, "RPUSH", "l", "a", "b", "c"));
+            assertEquals("5\n", out(t, "LPUSH", "l", "y", "x"));
+            assertEquals("1) \"x\"\n2) \"y\"\n3) \"a\"\n4) \"b\"\n5) \"c\"\n", out(t, "--no-raw", "LRANGE", "l", "0", "-1"));
+            assertEquals("b\nc\n", out(t, "LRANGE", "l", "-2", "-1"));
+            assertEquals("(empty array)\n", out(t, "--no-raw", "LRANGE", "l", "9", "10"));
+            assertEquals("x\n", out(t, "LPOP", "l"));
+            assertEquals("1) \"c\"\n2) \"b\"\n", out(t, "--no-raw", "RPOP", "l", "2"));
+            assertEquals("2\n", out(t, "LLEN", "l"));
+            assertEquals("(nil)\n", out(t, "--no-raw", "LPOP", "missing"));
+            assertEquals("(nil)\n", out(t, "--no-raw", "LPOP", "missing", "2"));
+            assertEquals("(error) WRONGTYPE Operation against a key holding the wrong kind of value\n", out(t, "--no-raw", "GET", "l"));
+            assertEquals("(error) ERR value is out of range, must be positive\n", out(t, "--no-raw", "LPOP", "l", "-1"));
+        }
+    }
+
+    /** ADR-010, section 5: hashes from redis-cli. One field where the order would show. */
+    @Test
+    void hashes() throws Exception {
+        try (TestServer t = new TestServer()) {
+            assertEquals("2\n", out(t, "HSET", "h", "a", "1", "b", "2"));
+            assertEquals("0\n", out(t, "HSET", "h", "a", "9"));
+            assertEquals("9\n", out(t, "HGET", "h", "a"));
+            assertEquals("(nil)\n", out(t, "--no-raw", "HGET", "h", "none"));
+            assertEquals("1\n", out(t, "HDEL", "h", "b", "b", "none"));
+            assertEquals("1) \"a\"\n2) \"9\"\n", out(t, "--no-raw", "HGETALL", "h"));
+            assertEquals("1\n", out(t, "HLEN", "h"));
+            assertEquals("(empty array)\n", out(t, "--no-raw", "HGETALL", "missing"));
+            assertEquals("(error) WRONGTYPE Operation against a key holding the wrong kind of value\n", out(t, "--no-raw", "LLEN", "h"));
+            assertEquals("(error) ERR wrong number of arguments for 'hset' command\n", out(t, "--no-raw", "HSET", "h", "a", "1", "b"));
+        }
+    }
+
     /** {@code printf ... | redis-cli}: commands from standard input, one per line, answered in order. */
     @Test
     void pipedInput() throws Exception {

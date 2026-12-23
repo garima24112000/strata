@@ -17,12 +17,27 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.reporting)
 }
 
-// The production server: ./gradlew :server:run --args='--port 6380'
+// The production server: ./gradlew :server:run --args='--port 6380', or the start script that
+// installDist writes (build/install/server/bin/server). A server whose heap has run out must exit, not
+// stay up without answering (ADR-002, section 4; OutOfMemoryExitTest): its own handler of a fatal error
+// needs heap too, so the JVM ends the process at the first OutOfMemoryError, with exit code 3.
 application {
     mainClass = "io.github.garima24112000.strata.server.Main"
+    applicationDefaultJvmArgs = listOf("-XX:+ExitOnOutOfMemoryError")
 }
 
 tasks.test {
+    // OutOfMemoryExitTest starts the server with its production start script.
+    inputs.files(tasks.installDist).withPropertyName("installedServer")
+    systemProperty("strata.production.install", layout.buildDirectory.dir("install/server").get().asFile.absolutePath)
+    // CompatibilityMatrixTest reads the command table and looks for the tests and cases it names.
+    systemProperty("strata.root", rootDir.absolutePath)
+    inputs.files(
+        rootProject.file("docs/compatibility.md"),
+        rootProject.file("scripts/compat/known-differences.tsv"),
+        rootProject.fileTree("compat/redis-py/suite") { include("*.py") },
+        rootProject.fileTree("engine/src/test/java") { include("**/*.java") },
+    ).withPropertyName("compatibilityMatrix").withPathSensitivity(PathSensitivity.RELATIVE)
     // The server suite against the virtual-thread layer, named here and not taken from ServerConfig's
     // default, so changing that default cannot change what this task covers (TestServer.taskLayer).
     systemProperty("strata.test.server", "threads")
@@ -56,7 +71,7 @@ tasks.register<JavaExec>("compat") {
     classpath = sourceSets["test"].runtimeClasspath
     mainClass = "io.github.garima24112000.strata.server.CompatCompare"
     val production = configurations.runtimeClasspath
-    val mainClasses = sourceSets["main"].output.classesDirs
+    val mainOutput = sourceSets["main"].output // classes, and the version file INFO shows
     val redisServer = providers.gradleProperty("redisServer")
     val known = rootProject.file("scripts/compat/known-differences.tsv")
     val server = providers.gradleProperty("compatServer")
@@ -65,7 +80,7 @@ tasks.register<JavaExec>("compat") {
     argumentProviders += CommandLineArgumentProvider {
         listOf(
             "--redis-server", redisServer.orNull ?: throw GradleException("compat needs -PredisServer=PATH"),
-            "--strata-classpath", (production.get().files + mainClasses.files).joinToString(File.pathSeparator) { it.absolutePath },
+            "--strata-classpath", (production.get().files + mainOutput.files).joinToString(File.pathSeparator) { it.absolutePath },
             "--known", known.absolutePath,
             "--out", out.get().asFile.absolutePath,
             "--server", server.orNull ?: throw GradleException("compat needs -PcompatServer=threads|event-loop"),

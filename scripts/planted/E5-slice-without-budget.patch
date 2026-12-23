@@ -1,16 +1,16 @@
 diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-index 122e628..4160c09 100644
+index b2f8d51..aa205f0 100644
 --- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
 +++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-@@ -492,8 +492,10 @@ public final class CommandExecutor implements AutoCloseable {
+@@ -509,8 +509,10 @@ public final class CommandExecutor implements AutoCloseable {
          int seen = 0;
          int removed = 0;
          int blocked = 0;
 -        for (int i = 0; i < settings.sliceSize() && committed.volatileCount() > 0; i++) {
 +        boolean lastExpired = false;
 +        for (int i = 0; (i < settings.sliceSize() || lastExpired) && committed.volatileCount() > 0; i++) {
-             ExpiringValue e = committed.sample(random);
-+            lastExpired = now > e.at; // no budget: keep going while samples are expired
+             CommittedStore.VolatileKey e = committed.sample(random);
++            lastExpired = now > e.at(); // no budget: keep going while samples are expired
              seen++;
-             if (now > e.at) {
-                 if (removable(e)) {
+             if (now > e.at()) {
+                 if (removable(e.key(), e.at())) {

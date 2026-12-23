@@ -32,8 +32,8 @@ public interface Ticket {
 
     /**
      * The command executed. {@code result} is what its slot holds now (a held reply may still
-     * become an error if a failure comes first). {@code stagedBytes} is the size of the write
-     * handed to the commit stage, or 0 if the command got no seq (a read, a write that changed
+     * become an error if a failure comes first). {@code stagedBytes} is the pending-write
+     * credit the write holds from now until it is settled ({@link CommitRecord#bytes}), or 0 if the command got no seq (a read, a write that changed
      * nothing, a rejected write).
      */
     default void executed(Result result, long stagedBytes) {

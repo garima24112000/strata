@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.stream.Collectors;
 
 /**
  * A parsed request to an engine {@link Command} (ADR-002, section 2): the name resolved
@@ -28,6 +29,30 @@ public final class CommandCodec {
     static final int SHOWN_ARGUMENT_CHARS = 128;
 
     static final String NOT_AN_INTEGER = "ERR value is not an integer or out of range";
+
+    static final String NOT_POSITIVE = "ERR value is out of range, must be positive";
+
+    /**
+     * Every command Strata knows. {@link #decode} switches over it without a default, so a command cannot
+     * be known here and not decoded, or the reverse; CompatibilityMatrixTest compares it with the
+     * table in docs/compatibility.md.
+     */
+    enum Name {
+        PING, ECHO, GET, SET, EXPIRE, PEXPIRE, TTL, PTTL, PERSIST, DEL, EXISTS, INCR, DECR, INCRBY, MGET,
+        MSET, LPUSH, RPUSH, LPOP, RPOP, LRANGE, LLEN, HSET, HGET, HDEL, HGETALL, HLEN, DBSIZE, INFO, QUIT;
+
+        private static final Name[] ALL = values();
+
+        /** The command a client named, in any case, or null. */
+        static Name of(byte[] name) {
+            for (Name known : ALL) {
+                if (is(name, known.name())) {
+                    return known;
+                }
+            }
+            return null;
+        }
+    }
 
     private CommandCodec() {
     }
@@ -49,66 +74,90 @@ public final class CommandCodec {
         }
         byte[] name = args.get(0);
         int n = args.size() - 1;
-        if (is(name, "PING")) {
-            return n == 0 ? new Command.Ping(null) : n == 1 ? new Command.Ping(args.get(1)) : arity("ping");
+        Name known = Name.of(name);
+        if (known == null) {
+            return unknown(name, args);
         }
-        if (is(name, "ECHO")) {
-            return n == 1 ? new Command.Echo(args.get(1)) : arity("echo");
-        }
-        if (is(name, "GET")) {
-            return n == 1 ? new Command.Get(Key.of(args.get(1))) : arity("get");
-        }
-        if (is(name, "SET")) {
-            return n < 2 ? arity("set") : set(args);
-        }
-        if (is(name, "EXPIRE")) {
-            return n < 2 ? arity("expire") : expire(args, "EXPIRE", Command.TimeUnit.SECONDS);
-        }
-        if (is(name, "PEXPIRE")) {
-            return n < 2 ? arity("pexpire") : expire(args, "PEXPIRE", Command.TimeUnit.MILLISECONDS);
-        }
-        if (is(name, "TTL")) {
-            return n == 1 ? new Command.Ttl(Key.of(args.get(1)), Command.TimeUnit.SECONDS) : arity("ttl");
-        }
-        if (is(name, "PTTL")) {
-            return n == 1 ? new Command.Ttl(Key.of(args.get(1)), Command.TimeUnit.MILLISECONDS) : arity("pttl");
-        }
-        if (is(name, "PERSIST")) {
-            return n == 1 ? new Command.Persist(Key.of(args.get(1))) : arity("persist");
-        }
-        if (is(name, "DEL")) {
-            return n >= 1 ? new Command.Del(keys(args)) : arity("del");
-        }
-        if (is(name, "EXISTS")) {
-            return n >= 1 ? new Command.Exists(keys(args)) : arity("exists");
-        }
-        if (is(name, "INCR")) {
-            return n == 1 ? new Command.Incr(Key.of(args.get(1)), 1) : arity("incr");
-        }
-        if (is(name, "DECR")) {
-            return n == 1 ? new Command.Incr(Key.of(args.get(1)), -1) : arity("decr");
-        }
-        if (is(name, "INCRBY")) {
-            if (n != 2) {
-                return arity("incrby");
+        return switch (known) {
+            case PING -> n == 0 ? new Command.Ping(null) : n == 1 ? new Command.Ping(args.get(1)) : arity("ping");
+            case ECHO -> n == 1 ? new Command.Echo(args.get(1)) : arity("echo");
+            case GET -> n == 1 ? new Command.Get(Key.of(args.get(1))) : arity("get");
+            case SET -> n < 2 ? arity("set") : set(args);
+            case EXPIRE -> n < 2 ? arity("expire") : expire(args, "EXPIRE", Command.TimeUnit.SECONDS);
+            case PEXPIRE -> n < 2 ? arity("pexpire") : expire(args, "PEXPIRE", Command.TimeUnit.MILLISECONDS);
+            case TTL -> n == 1 ? new Command.Ttl(Key.of(args.get(1)), Command.TimeUnit.SECONDS) : arity("ttl");
+            case PTTL -> n == 1 ? new Command.Ttl(Key.of(args.get(1)), Command.TimeUnit.MILLISECONDS) : arity("pttl");
+            case PERSIST -> n == 1 ? new Command.Persist(Key.of(args.get(1))) : arity("persist");
+            case DEL -> n >= 1 ? new Command.Del(keys(args)) : arity("del");
+            case EXISTS -> n >= 1 ? new Command.Exists(keys(args)) : arity("exists");
+            case INCR -> n == 1 ? new Command.Incr(Key.of(args.get(1)), 1) : arity("incr");
+            case DECR -> n == 1 ? new Command.Incr(Key.of(args.get(1)), -1) : arity("decr");
+            case INCRBY -> {
+                if (n != 2) {
+                    yield arity("incrby");
+                }
+                // The increment is checked before the stored value, as in Redis (ADR-009, section 6).
+                yield StrictInteger.isValid(args.get(2))
+                        ? new Command.Incr(Key.of(args.get(1)), StrictInteger.parse(args.get(2)))
+                        : new Command.Reject(NOT_AN_INTEGER, false);
             }
-            // The increment is checked before the stored value, as in Redis (ADR-009, section 6).
-            return StrictInteger.isValid(args.get(2))
-                    ? new Command.Incr(Key.of(args.get(1)), StrictInteger.parse(args.get(2)))
-                    : new Command.Reject(NOT_AN_INTEGER, false);
-        }
-        if (is(name, "MGET")) {
-            return n >= 1 ? new Command.Mget(keys(args)) : arity("mget");
-        }
-        if (is(name, "MSET")) {
-            return n >= 2 && n % 2 == 0 ? new Command.Mset(pairs(args)) : arity("mset");
-        }
-        if (is(name, "QUIT")) {
-            return new Command.Quit(); // Redis ignores QUIT's arguments
-        }
-        return unknown(name, args);
+            case MGET -> n >= 1 ? new Command.Mget(keys(args)) : arity("mget");
+            case MSET -> n >= 2 && n % 2 == 0 ? new Command.Mset(pairs(args)) : arity("mset");
+            case LPUSH -> n >= 2 ? push(args, true) : arity("lpush");
+            case RPUSH -> n >= 2 ? push(args, false) : arity("rpush");
+            case LPOP -> n == 1 || n == 2 ? pop(args, true) : arity("lpop");
+            case RPOP -> n == 1 || n == 2 ? pop(args, false) : arity("rpop");
+            case LRANGE -> {
+                if (n != 3) {
+                    yield arity("lrange");
+                }
+                // Both integers are checked before the key is looked at, as in Redis (ADR-010, section 5).
+                yield StrictInteger.isValid(args.get(2)) && StrictInteger.isValid(args.get(3))
+                        ? new Command.ListRange(Key.of(args.get(1)), StrictInteger.parse(args.get(2)), StrictInteger.parse(args.get(3)))
+                        : new Command.Reject(NOT_AN_INTEGER, false);
+            }
+            case LLEN -> n == 1 ? new Command.ListLength(Key.of(args.get(1))) : arity("llen");
+            case HSET -> n >= 3 && n % 2 == 1 ? hashSet(args) : arity("hset");
+            case HGET -> n == 2 ? new Command.HashGet(Key.of(args.get(1)), Key.of(args.get(2))) : arity("hget");
+            case HDEL -> n >= 2 ? new Command.HashDelete(Key.of(args.get(1)), keys(args.subList(1, args.size()))) : arity("hdel");
+            case HGETALL -> n == 1 ? new Command.HashGetAll(Key.of(args.get(1))) : arity("hgetall");
+            case HLEN -> n == 1 ? new Command.HashLength(Key.of(args.get(1))) : arity("hlen");
+            case DBSIZE -> n == 0 ? new Command.DbSize() : arity("dbsize");
+            case INFO -> new Command.Info(args.subList(1, args.size()).stream().map(CommandCodec::lowerCase)
+                    .collect(Collectors.toSet()));
+            case QUIT -> new Command.Quit(); // Redis ignores QUIT's arguments
+        };
     }
 
+    private static Command push(List<byte[]> args, boolean left) {
+        return new Command.Push(Key.of(args.get(1)), left, args.subList(2, args.size()).toArray(byte[][]::new));
+    }
+
+    /** {@code LPOP key [count]}: the count is checked before the key is looked at, as in Redis. */
+    private static Command pop(List<byte[]> args, boolean left) {
+        long count = Command.Pop.NO_COUNT;
+        if (args.size() == 3) {
+            byte[] arg = args.get(2);
+            if (!StrictInteger.isValid(arg) || StrictInteger.parse(arg) < 0) {
+                return new Command.Reject(NOT_POSITIVE, false);
+            }
+            count = StrictInteger.parse(arg);
+        }
+        return new Command.Pop(Key.of(args.get(1)), left, count);
+    }
+
+    /** {@code HSET}'s arguments, a repeated field included: the executor keeps its last value. */
+    private static Command hashSet(List<byte[]> args) {
+        Key[] fields = new Key[(args.size() - 2) / 2];
+        byte[][] values = new byte[fields.length][];
+        for (int i = 0; i < fields.length; i++) {
+            fields[i] = Key.of(args.get(2 + 2 * i));
+            values[i] = args.get(3 + 2 * i);
+        }
+        return new Command.HashSet(Key.of(args.get(1)), fields, values);
+    }
+
+    /** Every argument after the first: keys, or a hash's field names. */
     private static List<Key> keys(List<byte[]> args) {
         List<Key> keys = new ArrayList<>(args.size() - 1);
         for (int i = 1; i < args.size(); i++) {
@@ -141,6 +190,11 @@ public final class CommandCodec {
             }
         }
         return true;
+    }
+
+    /** A section name of {@code INFO}: ASCII letters in lower case, one character per byte. */
+    private static String lowerCase(byte[] arg) {
+        return new String(arg, StandardCharsets.ISO_8859_1).toLowerCase(Locale.ROOT);
     }
 
     private static Command arity(String name) {

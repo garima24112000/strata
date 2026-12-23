@@ -1,0 +1,14 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 7b062d0..406a35e 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -1241,6 +1241,9 @@ public final class CommandExecutor implements AutoCloseable {
+      */
+     private Lookup lookup(Key key) {
+         PendingValue pending = overlay.get(key);
++        if (pending != null && pending.list() != null && Expiry.live(pending.at(), now)) {
++            return new Lookup(null, pending.listHeader(), null, pending.at(), NONE);
++        }
+         if (pending != null) {
+             if (pending.deleted() || !Expiry.live(pending.at(), now)) {
+                 return new Lookup(null, null, null, Expiry.NONE, pending.seq());

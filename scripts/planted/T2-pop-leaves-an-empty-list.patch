@@ -1,0 +1,27 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index b2f8d51..8209931 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -900,8 +900,7 @@ public final class CommandExecutor implements AutoCloseable {
+         long head = p.left() ? old.head() + n : old.head();
+         long tail = p.left() ? old.tail() : old.tail() - n;
+         byte[][] popped = p.left() ? elements(p.key(), old, old.head(), head) : reversed(elements(p.key(), old, tail, old.tail()));
+-        Effect effect = head == tail ? new Effect.Delete(p.key())
+-                : new Effect.ListWrite(p.key(), new ListHeader(old.generation(), head, tail, old.at()));
++        Effect effect = new Effect.ListWrite(p.key(), new ListHeader(old.generation(), head, tail, old.at()));
+         return write(List.of(effect), counted ? new Result.Array(popped) : new Result.Bulk(popped[0]));
+     }
+ 
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/ListHeader.java b/engine/src/main/java/io/github/garima24112000/strata/engine/ListHeader.java
+index 2994ac6..f1cf0fd 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/ListHeader.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/ListHeader.java
+@@ -15,7 +15,7 @@ public record ListHeader(long generation, long head, long tail, long at) {
+         if (generation <= 0) {
+             throw new IllegalArgumentException("a generation is a seq: " + generation);
+         }
+-        if (head >= tail) {
++        if (head > tail) {
+             throw new IllegalArgumentException("a list is never empty: [" + head + ", " + tail + ")"); // L-4
+         }
+     }

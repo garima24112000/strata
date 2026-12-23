@@ -57,9 +57,9 @@ public final class CompatCompare {
      * (ADR-009, section 10: a PTTL depends on the milliseconds that passed); an empty range (low
      * above high) compares every byte.
      */
-    private record Case(String name, String group, List<Step> steps, long rangeLow, long rangeHigh) {
+    private record Case(String name, String group, List<Step> steps, long rangeLow, long rangeHigh, boolean pairs) {
         Case(String name, String group, List<Step> steps) {
-            this(name, group, steps, 1, 0);
+            this(name, group, steps, 1, 0, false);
         }
     }
 
@@ -106,13 +106,65 @@ public final class CompatCompare {
 
     /** As {@link #send}; integer replies within [low, high] are compared by range (ADR-009, section 10). */
     private static Case ranged(String group, String name, long low, long high, byte[]... parts) {
-        return new Case(name, group, List.of(new Send(concat(parts))), low, high);
+        return new Case(name, group, List.of(new Send(concat(parts))), low, high, false);
+    }
+
+    /**
+     * As {@link #send}; every array reply is compared as a set of pairs: {@code HGETALL}'s order is not defined
+     * (ADR-010, section 5). Only for cases whose array replies are all {@code HGETALL}'s.
+     */
+    private static Case pairs(String group, String name, byte[]... parts) {
+        return new Case(name, group, List.of(new Send(concat(parts))), 1, 0, true);
+    }
+
+    /** The replies with the pairs of each array of bulk strings sorted by their bytes; nothing is dropped. */
+    static byte[] withSortedPairs(byte[] replies) {
+        String text = new String(replies, StandardCharsets.ISO_8859_1); // one char per byte
+        StringBuilder out = new StringBuilder();
+        int at = 0;
+        while (at < text.length()) {
+            int end = replyEnd(text, at);
+            if (text.charAt(at) != '*') {
+                out.append(text, at, end);
+                at = end;
+                continue;
+            }
+            int n = Integer.parseInt(text.substring(at + 1, end - 2));
+            out.append(text, at, end);
+            at = end;
+            if (n % 2 != 0) {
+                throw new IllegalStateException("an array of " + n + " elements is not a set of pairs");
+            }
+            List<String> sorted = new ArrayList<>();
+            for (int i = 0; i < n / 2; i++) {
+                int value = replyEnd(text, at);
+                int next = replyEnd(text, value);
+                sorted.add(text.substring(at, next));
+                at = next;
+            }
+            sorted.sort(null);
+            sorted.forEach(out::append);
+        }
+        return out.toString().getBytes(StandardCharsets.ISO_8859_1);
+    }
+
+    /** Where the bulk string or the line that starts at {@code at} ends (for an array, its header line). */
+    private static int replyEnd(String text, int at) {
+        int line = text.indexOf("\r\n", at) + 2;
+        if (line < 2) {
+            throw new IllegalStateException("a cut reply at " + at);
+        }
+        return text.charAt(at) == '$' && text.charAt(at + 1) != '-'
+                ? line + Integer.parseInt(text.substring(at + 1, line - 2)) + 2 : line;
     }
 
     private static final java.util.regex.Pattern INTEGER_REPLY = java.util.regex.Pattern.compile(":(-?[0-9]+)\r\n");
 
     /** Replaces each integer reply within the case's range by {@code :in[low,high]}; other bytes are kept. */
     static Outcome normalized(Case c, Outcome o) {
+        if (c.pairs()) {
+            return new Outcome(withSortedPairs(o.replies()), o.end());
+        }
         if (c.rangeLow() > c.rangeHigh()) {
             return o;
         }
@@ -146,6 +198,8 @@ public final class CompatCompare {
             allBytes[i] = (byte) i;
         }
         String longArg = "x".repeat(200);
+
+        keyspaceCases(c); // first: they count keys, and later cases leave different keys (refused options)
 
         // Supported commands
         c.add(send("commands", "ping", cmd("PING")));
@@ -183,10 +237,13 @@ public final class CompatCompare {
         c.add(send("expiry", "set-ex", cmd("SET", "e2", "v", "EX", "100")));
         c.add(send("expiry", "set-nx", cmd("SET", "e3", "v", "NX")));
         c.add(send("errors", "set-get-option", cmd("SET", "e4", "v", "GET")));
+        c.add(send("errors", "set-ifeq", cmd("SET", "e5", "v"), cmd("SET", "e5", "w", "IFEQ", "v"), cmd("GET", "e5")));
         c.add(send("errors", "error-then-more", cmd("GET"), cmd("PING")));
 
         expiryCases(c);
         counterAndMgetCases(c);
+        listCases(c);
+        hashCases(c);
 
         // Inline commands
         c.add(send("inline", "inline-ping", raw("PING\r\n")));
@@ -269,6 +326,40 @@ public final class CompatCompare {
      * range, expiries that must have happened after a 50 ms pause, overflow far from the
      * time-dependent boundary, and the options Strata refuses (listed differences).
      */
+    /** Every case and the text it sends, in capitals, for CompatibilityMatrixTest. */
+    static Map<String, String> sentByCase() {
+        Map<String, String> sent = new LinkedHashMap<>();
+        for (Case c : cases()) {
+            StringBuilder text = new StringBuilder();
+            for (Step step : c.steps()) {
+                if (step instanceof Send s) {
+                    text.append(new String(s.bytes(), StandardCharsets.ISO_8859_1)).append('\n');
+                }
+            }
+            sent.put(c.name(), text.toString().toUpperCase(java.util.Locale.ROOT));
+        }
+        sent.put("max-clients-reached", "PING");
+        return sent;
+    }
+
+    /**
+     * DBSIZE and INFO. Each case removes its keys. An expired key that is not removed yet counts on both
+     * servers, but for how long depends on their timing, so the case waits until both have removed it.
+     */
+    private static void keyspaceCases(List<Case> c) {
+        String g = "keyspace";
+        c.add(send(g, "dbsize", cmd("DBSIZE"), cmd("SET", "d1", "v"), cmd("SET", "d1", "w"), cmd("RPUSH", "d2", "a", "b"),
+                cmd("HSET", "d3", "f", "1", "g", "2"), cmd("DBSIZE"), cmd("LPOP", "d2", "2"), cmd("DBSIZE"), cmd("DEL", "d1", "d3"),
+                cmd("dbsize")));
+        c.add(steps(g, "dbsize-after-expiry", new Send(concat(cmd("SET", "d4", "v", "PX", "1"), cmd("SET", "d5", "v"))),
+                new Pause(1_000), new Send(concat(cmd("DBSIZE"), cmd("DEL", "d5"), cmd("DBSIZE")))));
+        c.add(send(g, "dbsize-arity", cmd("DBSIZE", "x")));
+        c.add(send(g, "info-unknown-section", cmd("INFO", "nosuchsection"), cmd("INFO", ""), cmd("INFO", "a", "b")));
+        c.add(send(g, "info-keyspace-empty", cmd("INFO", "keyspace"), cmd("info", "KEYSPACE", "keyspace")));
+        c.add(send(g, "info-keyspace", cmd("SET", "d6", "v"), cmd("INFO", "keyspace"), cmd("DEL", "d6")));
+        c.add(send(g, "info-replication", cmd("INFO", "replication")));
+    }
+
     private static void expiryCases(List<Case> c) {
         String g = "expiry";
         c.add(send(g, "set-ex-then-ttl", cmd("SET", "t1", "v", "EX", "1000"), cmd("TTL", "t1")));
@@ -402,6 +493,148 @@ public final class CompatCompare {
         }
         c.add(send(g, "mset-two-thousand-pairs", cmd(pairs.toArray(String[]::new)), cmd("MGET", "s7-0", "s7-499", "s7-250"),
                 cmd("EXISTS", "s7-0", "s7-1", "s7-499", "s7-500")));
+    }
+
+    /**
+     * ADR-010, section 5: every row about lists and about keys of another type. TTLs only where
+     * rounding absorbs the delay; an expired key after a 50 ms pause.
+     */
+    private static void listCases(List<Case> c) {
+        String g = "lists";
+        c.add(send(g, "list-push-order-and-length", cmd("RPUSH", "q1", "a", "b", "c"), cmd("LPUSH", "q1", "x", "y"),
+                cmd("rpush", "q1", "d"), cmd("LRANGE", "q1", "0", "-1"), cmd("LLEN", "q1"), cmd("LLEN", "q1-absent")));
+        c.add(send(g, "list-pop-without-count", cmd("RPUSH", "q2", "a", "b", "c"), cmd("LPOP", "q2"), cmd("RPOP", "q2"),
+                cmd("LRANGE", "q2", "0", "-1"), cmd("LPOP", "q2-absent"), cmd("RPOP", "q2-absent")));
+        c.add(send(g, "list-pop-with-count", cmd("RPUSH", "q3", "a", "b", "c", "d", "e", "f"), cmd("LPOP", "q3", "2"),
+                cmd("RPOP", "q3", "2"), cmd("LPOP", "q3", "0"), cmd("RPOP", "q3", "1"), cmd("RPOP", "q3", "100"),
+                cmd("EXISTS", "q3")));
+        c.add(send(g, "list-pop-absent-with-count", cmd("LPOP", "q4", "1"), cmd("RPOP", "q4", "5"), cmd("LPOP", "q4", "0")));
+        List<byte[]> counts = new ArrayList<>(List.of(cmd("RPUSH", "q5", "a", "b")));
+        for (String count : List.of("-1", "abc", "01", "+1", "-0", "", " 1", "1.0", "9223372036854775808", "-9223372036854775808")) {
+            counts.add(cmd("LPOP", "q5", count));
+            counts.add(cmd("RPOP", "q5-absent", count));
+        }
+        counts.add(cmd("LPOP", "q5", "9223372036854775807"));
+        c.add(send(g, "list-pop-count-errors", counts.toArray(byte[][]::new)));
+        c.add(send(g, "list-emptied-is-gone", cmd("RPUSH", "q6", "a"), cmd("RPOP", "q6"), cmd("EXISTS", "q6"), cmd("LLEN", "q6"),
+                cmd("TTL", "q6"), cmd("LRANGE", "q6", "0", "-1"), cmd("SET", "q6", "s", "NX"), cmd("GET", "q6")));
+        List<byte[]> ranges = new ArrayList<>(List.of(cmd("RPUSH", "q7", "a", "b", "c", "d", "e")));
+        String min = Long.toString(Long.MIN_VALUE);
+        String max = Long.toString(Long.MAX_VALUE);
+        for (int start = -7; start <= 7; start++) {
+            for (int stop = -7; stop <= 7; stop++) {
+                ranges.add(cmd("LRANGE", "q7", Integer.toString(start), Integer.toString(stop)));
+            }
+        }
+        for (String[] r : new String[][] {{min, max}, {max, min}, {min, min}, {max, max}, {"0", max}, {min, "-1"}}) {
+            ranges.add(cmd("LRANGE", "q7", r[0], r[1]));
+        }
+        ranges.add(cmd("LRANGE", "q7-absent", "0", "-1"));
+        c.add(send(g, "lrange-every-pair-of-indexes", ranges.toArray(byte[][]::new)));
+        c.add(send(g, "lrange-not-an-integer", cmd("RPUSH", "q8", "a"), cmd("LRANGE", "q8", "x", "1"), cmd("LRANGE", "q8", "0", "01"),
+                cmd("LRANGE", "q8-absent", "0", "+1"), cmd("LRANGE", "q8", "9223372036854775808", "0"), cmd("SET", "q8s", "v"),
+                cmd("LRANGE", "q8s", "x", "1"), cmd("LRANGE", "q8", "", "1")));
+        c.add(send(g, "list-arity", cmd("LPUSH"), cmd("LPUSH", "q9"), cmd("RPUSH", "q9"), cmd("LPOP"), cmd("LPOP", "q9", "1", "2"),
+                cmd("RPOP"), cmd("RPOP", "q9", "1", "2"), cmd("LRANGE", "q9"), cmd("LRANGE", "q9", "0"),
+                cmd("LRANGE", "q9", "0", "1", "2"), cmd("LLEN"), cmd("LLEN", "q9", "q9"), cmd("EXISTS", "q9")));
+        // Every command against a key of the other type.
+        c.add(send(g, "string-commands-on-a-list", cmd("RPUSH", "q10", "a"), cmd("GET", "q10"), cmd("INCR", "q10"), cmd("DECR", "q10"),
+                cmd("INCRBY", "q10", "5"), cmd("INCRBY", "q10", "x"), cmd("SET", "q10b", "v"), cmd("MGET", "q10b", "q10", "q10-absent"),
+                cmd("SET", "q10", "w", "NX"), cmd("LRANGE", "q10", "0", "-1")));
+        c.add(send(g, "list-commands-on-a-string", cmd("SET", "q11", "v"), cmd("LPUSH", "q11", "a"), cmd("RPUSH", "q11", "a"),
+                cmd("LPOP", "q11"), cmd("RPOP", "q11"), cmd("LPOP", "q11", "2"), cmd("RPOP", "q11", "0"), cmd("LPOP", "q11", "-1"),
+                cmd("LRANGE", "q11", "0", "-1"), cmd("LLEN", "q11"), cmd("GET", "q11")));
+        c.add(send(g, "set-and-mset-replace-a-list", cmd("RPUSH", "q12", "a"), cmd("EXPIRE", "q12", "100"), cmd("SET", "q12", "s"),
+                cmd("GET", "q12"), cmd("TTL", "q12"), cmd("RPUSH", "q12b", "a"), cmd("SET", "q12b", "x", "XX"), cmd("GET", "q12b"),
+                cmd("RPUSH", "q12c", "a"), cmd("MSET", "q12c", "1", "q12d", "2"), cmd("MGET", "q12c", "q12d")));
+        c.add(send(g, "del-and-exists-on-lists", cmd("RPUSH", "q13", "a", "b"), cmd("SET", "q13s", "v"),
+                cmd("EXISTS", "q13", "q13", "q13s"), cmd("DEL", "q13", "q13s", "q13", "q13-absent"), cmd("EXISTS", "q13"),
+                cmd("RPUSH", "q13", "z"), cmd("LRANGE", "q13", "0", "-1")));
+        c.add(send(g, "list-ttl-kept-by-pushes-and-pops", cmd("RPUSH", "q14", "a", "b", "c"), cmd("TTL", "q14"),
+                cmd("EXPIRE", "q14", "100"), cmd("LPUSH", "q14", "z"), cmd("TTL", "q14"), cmd("RPOP", "q14", "2"), cmd("TTL", "q14"),
+                cmd("PERSIST", "q14"), cmd("TTL", "q14"), cmd("PERSIST", "q14"), cmd("EXPIRE", "q14", "0"), cmd("EXISTS", "q14")));
+        c.add(send(g, "list-created-again-has-no-ttl", cmd("RPUSH", "q15", "a"), cmd("EXPIRE", "q15", "100"), cmd("LPOP", "q15"),
+                cmd("RPUSH", "q15", "b"), cmd("TTL", "q15"), cmd("LRANGE", "q15", "0", "-1")));
+        c.add(steps(g, "expired-list-is-absent", new Send(concat(cmd("RPUSH", "q16", "a", "b"), cmd("PEXPIRE", "q16", "1"))),
+                new Pause(50), new Send(concat(cmd("LLEN", "q16"), cmd("LPOP", "q16", "1"), cmd("GET", "q16"), cmd("INCR", "q16")))));
+        c.add(send(g, "list-binary-empty-and-large-elements", cmd("RPUSH".getBytes(), "q17".getBytes(),
+                new byte[] {0, '\r', '\n', (byte) 0xff}, new byte[0], new byte[1 << 20]), cmd("LRANGE", "q17", "0", "-1"),
+                cmd("RPOP", "q17"), cmd("LPOP", "q17", "2")));
+        List<String> many = new ArrayList<>(List.of("RPUSH", "q18"));
+        for (int k = 0; k < 100_000; k++) {
+            many.add("element-" + k);
+        }
+        c.add(send(g, "list-of-100000-elements", cmd(many.toArray(String[]::new)), cmd("LRANGE", "q18", "0", "-1"),
+                cmd("LRANGE", "q18", "50000", "50002"), cmd("LPOP", "q18", "99999"), cmd("LLEN", "q18")));
+        List<byte[]> reuse = new ArrayList<>(List.of(cmd("RPUSH", "q19", "a", "b", "c")));
+        for (int k = 0; k < 50; k++) { // the same places popped and pushed again (ADR-010, L-6)
+            reuse.add(cmd("RPOP", "q19"));
+            reuse.add(cmd("RPUSH", "q19", "r" + k));
+            reuse.add(cmd("LPOP", "q19", "2"));
+            reuse.add(cmd("LPUSH", "q19", "l" + k, "m" + k));
+            reuse.add(cmd("LRANGE", "q19", "0", "-1"));
+        }
+        c.add(send(g, "list-popped-and-pushed-again", reuse.toArray(byte[][]::new)));
+    }
+
+    /**
+     * ADR-010, section 5: every row about hashes and about a hash under another type's command. A case
+     * with an {@code HGETALL} of several fields compares pairs; its other replies are compared as they are.
+     */
+    private static void hashCases(List<Case> c) {
+        String g = "hashes";
+        c.add(pairs(g, "hset-counts-new-fields", cmd("HSET", "w1", "a", "1", "b", "2"), cmd("HSET", "w1", "a", "9", "c", "3"),
+                cmd("hset", "w1", "a", "9"), cmd("HGETALL", "w1"), cmd("HLEN", "w1")));
+        c.add(pairs(g, "hset-repeated-field", cmd("HSET", "w2", "d", "1", "d", "2"), cmd("HGET", "w2", "d"),
+                cmd("HSET", "w2", "e", "1", "d", "3", "e", "4"), cmd("HGETALL", "w2")));
+        c.add(send(g, "hget-present-and-absent", cmd("HSET", "w3", "a", "1"), cmd("HGET", "w3", "a"), cmd("HGET", "w3", "A"),
+                cmd("HGET", "w3-absent", "a"), cmd("HLEN", "w3-absent"), cmd("HGETALL", "w3-absent"), cmd("HDEL", "w3-absent", "a")));
+        c.add(pairs(g, "hdel-counts-a-field-once", cmd("HSET", "w4", "a", "1", "b", "2", "c", "3"), cmd("HDEL", "w4", "a", "a", "none"),
+                cmd("HDEL", "w4", "a"), cmd("HLEN", "w4"), cmd("HGETALL", "w4")));
+        c.add(send(g, "hash-emptied-is-gone", cmd("HSET", "w5", "a", "1", "b", "2"), cmd("HDEL", "w5", "b", "a"), cmd("EXISTS", "w5"),
+                cmd("HLEN", "w5"), cmd("TTL", "w5"), cmd("HGETALL", "w5"), cmd("SET", "w5", "s", "NX"), cmd("GET", "w5")));
+        c.add(send(g, "hash-arity", cmd("HSET"), cmd("HSET", "w6"), cmd("HSET", "w6", "a"), cmd("HSET", "w6", "a", "1", "b"),
+                cmd("HGET"), cmd("HGET", "w6"), cmd("HGET", "w6", "a", "b"), cmd("HDEL"), cmd("HDEL", "w6"), cmd("HGETALL"),
+                cmd("HGETALL", "w6", "w6"), cmd("HLEN"), cmd("HLEN", "w6", "w6"), cmd("EXISTS", "w6")));
+        c.add(send(g, "string-commands-on-a-hash", cmd("HSET", "w7", "a", "1"), cmd("GET", "w7"), cmd("INCR", "w7"), cmd("DECR", "w7"),
+                cmd("INCRBY", "w7", "2"), cmd("INCRBY", "w7", "abc"), cmd("MGET", "w7", "w7-absent"), cmd("EXISTS", "w7"),
+                cmd("SET", "w7", "x", "NX"), cmd("HGETALL", "w7")));
+        c.add(send(g, "list-commands-on-a-hash", cmd("HSET", "w8", "a", "1"), cmd("LPUSH", "w8", "x"), cmd("RPUSH", "w8", "x"),
+                cmd("LPOP", "w8"), cmd("RPOP", "w8", "0"), cmd("LPOP", "w8", "-1"), cmd("LRANGE", "w8", "0", "-1"),
+                cmd("LRANGE", "w8", "x", "1"), cmd("LLEN", "w8"), cmd("HGETALL", "w8")));
+        List<byte[]> wrong = new ArrayList<>(List.of(cmd("SET", "w9s", "v"), cmd("RPUSH", "w9l", "x")));
+        for (String key : List.of("w9s", "w9l")) {
+            wrong.addAll(List.of(cmd("HSET", key, "a", "1"), cmd("HSET", key, "a"), cmd("HGET", key, "a"), cmd("HDEL", key, "a"),
+                    cmd("HGETALL", key), cmd("HLEN", key)));
+        }
+        wrong.addAll(List.of(cmd("GET", "w9s"), cmd("LRANGE", "w9l", "0", "-1")));
+        c.add(send(g, "hash-commands-on-other-types", wrong.toArray(byte[][]::new)));
+        c.add(send(g, "set-and-mset-replace-a-hash", cmd("HSET", "w10", "a", "1"), cmd("EXPIRE", "w10", "100"), cmd("SET", "w10", "s"),
+                cmd("GET", "w10"), cmd("TTL", "w10"), cmd("HSET", "w10b", "a", "1"), cmd("SET", "w10b", "x", "XX"), cmd("GET", "w10b"),
+                cmd("HSET", "w10c", "a", "1"), cmd("MSET", "w10c", "1", "w10d", "2"), cmd("MGET", "w10c", "w10d")));
+        c.add(send(g, "hash-ttl-kept-by-hset-and-hdel", cmd("HSET", "w11", "a", "1", "b", "2"), cmd("TTL", "w11"),
+                cmd("EXPIRE", "w11", "100"), cmd("HSET", "w11", "c", "3", "a", "9"), cmd("TTL", "w11"), cmd("HDEL", "w11", "b", "c"),
+                cmd("TTL", "w11"), cmd("HGETALL", "w11"), cmd("PERSIST", "w11"), cmd("TTL", "w11"), cmd("PERSIST", "w11")));
+        c.add(send(g, "hash-created-again-has-no-ttl", cmd("HSET", "w12", "a", "1"), cmd("EXPIRE", "w12", "100"), cmd("HDEL", "w12", "a"),
+                cmd("HSET", "w12", "b", "2"), cmd("TTL", "w12"), cmd("HGETALL", "w12"), cmd("DEL", "w12"), cmd("RPUSH", "w12", "x"),
+                cmd("TTL", "w12"), cmd("LRANGE", "w12", "0", "-1")));
+        c.add(steps(g, "expired-hash-is-absent", new Send(concat(cmd("HSET", "w13", "a", "1"), cmd("PEXPIRE", "w13", "1"))), new Pause(50),
+                new Send(concat(cmd("HLEN", "w13"), cmd("HGET", "w13", "a"), cmd("HDEL", "w13", "a"), cmd("GET", "w13"),
+                        cmd("HSET", "w13", "b", "2"), cmd("TTL", "w13"), cmd("HGETALL", "w13")))));
+        byte[] binary = {0, '\r', '\n', (byte) 0xff};
+        c.add(pairs(g, "hash-binary-empty-and-large", cmd("HSET".getBytes(), "w14".getBytes(), binary, binary, new byte[0], new byte[0],
+                "big".getBytes(), new byte[1 << 20]), cmd("HGET".getBytes(), "w14".getBytes(), binary), cmd("HGET", "w14", ""),
+                cmd("HGETALL", "w14")));
+        List<String> many = new ArrayList<>(List.of("HSET", "w15"));
+        List<String> half = new ArrayList<>(List.of("HDEL", "w15"));
+        for (int i = 0; i < 100_000; i++) {
+            many.addAll(List.of("field" + i, "value" + i));
+            if (i % 2 == 0) {
+                half.add("field" + i);
+            }
+        }
+        c.add(pairs(g, "hash-of-100000-fields", cmd(many.toArray(String[]::new)), cmd("HGETALL", "w15"),
+                cmd(half.toArray(String[]::new)), cmd("HLEN", "w15"), cmd("HGETALL", "w15"), cmd("DEL", "w15"), cmd("HLEN", "w15")));
     }
 
     // ---- running

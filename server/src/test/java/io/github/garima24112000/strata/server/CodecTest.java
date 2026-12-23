@@ -25,6 +25,12 @@ import org.junit.jupiter.api.Test;
 @Tag("layer-independent")
 @net.jqwik.api.Tag("layer-independent") // jqwik reads its own tag; starts no server, or tests virtual threads only: runs once, in :server:test
 class CodecTest {
+    /** The fixed charges as numbers (ADR-010, section 2). */
+    private static final long WRITE = 832;
+    private static final long KEY = 384;
+    private static final long ELEMENT = 48;
+    private static final long FIELD = 192;
+
 
     private static Command decode(String... args) {
         List<RespValue> parts = new ArrayList<>();
@@ -59,12 +65,81 @@ class CodecTest {
                 decode("DECRBY", "k", "1"));
     }
 
+    @Test
+    void listCommandsDecode() {
+        Command.Push push = (Command.Push) decode("lpush", "l", "a", "b");
+        assertTrue(push.left() && push.writeClass());
+        assertEquals(2, push.elements().length);
+        assertTrue(!((Command.Push) decode("RPUSH", "l", "a")).left());
+        io.github.garima24112000.strata.engine.Key l = io.github.garima24112000.strata.engine.Key.of("l".getBytes());
+        assertEquals(new Command.Pop(l, true, Command.Pop.NO_COUNT), decode("LPOP", "l"));
+        assertEquals(new Command.Pop(l, false, 0), decode("rpop", "l", "0"));
+        assertTrue(decode("LPOP", "l").writeClass());
+        assertEquals(new Command.ListRange(l, Long.MIN_VALUE, -1), decode("LRANGE", "l", "-9223372036854775808", "-1"));
+        assertTrue(!decode("LRANGE", "l", "0", "1").writeClass());
+        assertEquals(new Command.ListLength(l), decode("LLEN", "l"));
+    }
+
+    /** ADR-010, section 6: what a push, a pop and an expiry change of a list can stage. */
+    @Test
+    void listWriteCreditCoversWhatCanBeStaged() {
+        assertEquals(WRITE + KEY + 1 + 41 + 2 * ELEMENT + 3, CommandCodec.writeCredit(decode("RPUSH", "l", "a", "bc"), 7));
+        assertEquals(WRITE + KEY + 1 + 33, CommandCodec.writeCredit(decode("LPOP", "l", "1000"), 7));
+        assertEquals(WRITE + KEY + 1 + 33, CommandCodec.writeCredit(decode("PERSIST", "l"), 10));
+        assertEquals(WRITE + KEY + 1 + 33, CommandCodec.writeCredit(decode("EXPIRE", "l", "9"), 10));
+        assertEquals(5_000, CommandCodec.writeCredit(decode("RPUSH", "l", "a"), 5_000));
+    }
+
+    /** compat.sh's comparison of HGETALL: the order of pairs is ignored, and nothing else is. */
+    @Test
+    void compatComparesHgetallAsPairs() {
+        java.util.function.Function<String, String> sorted = s -> new String(CompatCompare.withSortedPairs(
+                s.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1)), java.nio.charset.StandardCharsets.ISO_8859_1);
+        String ab = ":2\r\n*4\r\n$1\r\na\r\n$2\r\n\r\n\r\n$1\r\nb\r\n$0\r\n\r\n+OK\r\n$-1\r\n*0\r\n";
+        String ba = ":2\r\n*4\r\n$1\r\nb\r\n$0\r\n\r\n$1\r\na\r\n$2\r\n\r\n\r\n+OK\r\n$-1\r\n*0\r\n";
+        String swapped = ":2\r\n*4\r\n$1\r\nb\r\n$2\r\n\r\n\r\n$1\r\na\r\n$0\r\n\r\n+OK\r\n$-1\r\n*0\r\n";
+        assertEquals(sorted.apply(ab), sorted.apply(ba));
+        assertEquals(ab, sorted.apply(ab));
+        assertTrue(!sorted.apply(ab).equals(sorted.apply(swapped)), "values under the wrong fields");
+    }
+
+    @Test
+    void hashCommandsDecode() {
+        io.github.garima24112000.strata.engine.Key h = io.github.garima24112000.strata.engine.Key.of("h".getBytes());
+        io.github.garima24112000.strata.engine.Key f = io.github.garima24112000.strata.engine.Key.of("f".getBytes());
+        Command.HashSet set = (Command.HashSet) decode("hset", "h", "f", "1", "f", "2");
+        assertTrue(set.writeClass());
+        assertEquals(List.of(f, f), List.of(set.fields()), "a repeated field is the executor's business");
+        assertEquals("2", new String(set.values()[1]));
+        assertEquals(new Command.HashGet(h, f), decode("HGET", "h", "f"));
+        assertEquals(new Command.HashDelete(h, List.of(f, f)), decode("hDel", "h", "f", "f"));
+        assertTrue(decode("HDEL", "h", "f").writeClass());
+        assertEquals(new Command.HashGetAll(h), decode("HGETALL", "h"));
+        assertEquals(new Command.HashLength(h), decode("HLEN", "h"));
+        assertTrue(!decode("HGETALL", "h").writeClass());
+        assertEquals(new Command.DbSize(), decode("dbsize"));
+        assertEquals(new Command.Reject("ERR wrong number of arguments for 'dbsize' command", false), decode("DBSIZE", "x"));
+        assertEquals(new Command.Info(java.util.Set.of()), decode("INFO"));
+        assertEquals(new Command.Info(java.util.Set.of("stats", "keyspace")), decode("info", "Stats", "KEYSPACE", "stats"));
+        Command wrong = new Command.Reject("ERR wrong number of arguments for 'hset' command", false);
+        assertEquals(wrong, decode("HSET", "h", "f"));
+        assertEquals(wrong, decode("HSET", "h", "f", "1", "g"));
+    }
+
+    /** ADR-010, sections 2 and 6: what HSET and HDEL can stage. */
+    @Test
+    void hashWriteCreditCoversWhatCanBeStaged() {
+        assertEquals(WRITE + KEY + 1 + 25 + 2 * FIELD + 6, CommandCodec.writeCredit(decode("HSET", "h", "a", "bc", "d", "ef"), 7));
+        assertEquals(WRITE + KEY + 1 + 25 + 2 * FIELD + 3, CommandCodec.writeCredit(decode("HDEL", "h", "a", "bc"), 7));
+        assertEquals(5_000, CommandCodec.writeCredit(decode("HSET", "h", "a", "b"), 5_000));
+    }
+
     /** ADR-009, section 6: a counter's write credit covers its widest result and a kept expiry. */
     @Test
     void aCountersWriteCreditCoversWhatItCanStage() {
         Command incr = decode("INCR", "k");
-        assertEquals(1 + 20 + 8, CommandCodec.writeCredit(incr, 7));
-        assertEquals(100, CommandCodec.writeCredit(incr, 100));
+        assertEquals(WRITE + KEY + 1 + 20 + 8, CommandCodec.writeCredit(incr, 7));
+        assertEquals(5_000, CommandCodec.writeCredit(incr, 5_000));
     }
 
     /**

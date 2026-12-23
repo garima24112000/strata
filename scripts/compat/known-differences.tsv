@@ -7,6 +7,7 @@ unknown-binary-arg	Error text never carries raw client bytes (ADR-008, section 9
 set-get-option	SET option GET is not supported (ADR-009, section 5): Strata refuses it by name. compatibility.md, Expiry.
 set-keepttl	SET option KEEPTTL is not supported (ADR-009, section 5): Strata refuses it by name. compatibility.md, Expiry.
 set-exat-pxat	SET options EXAT and PXAT are not supported (ADR-009, section 5): Strata refuses them by name. compatibility.md, Expiry.
+set-ifeq	SET options IFEQ, IFNE, IFDEQ and IFDNE are not supported: Strata answers a syntax error. compatibility.md, Commands.
 expire-nx-xx-gt-lt	EXPIRE and PEXPIRE options NX, XX, GT and LT are not supported (ADR-009, section 5): Strata refuses the first by name. compatibility.md, Expiry.
 inline-double-quotes	Quoted inline arguments are not supported (ADR-008, section 5). compatibility.md, Inline commands.
 inline-single-quotes	Quoted inline arguments are not supported (ADR-008, section 5). compatibility.md, Inline commands.
@@ -24,3 +25,5 @@ proto-bulk-without-crlf	Strata checks the CRLF after a bulk payload (ADR-008); R
 proto-cr-without-lf-in-header	Both reply with a protocol error and close; the reason differs. compatibility.md, Request framing.
 proto-negative-multibulk	Strata skips only *0 and *-1 (ADR-008, Q2); Redis skips any count of 0 or below. compatibility.md, Request framing.
 decrby-unknown	DECRBY is not in Section 4 (ADR-009, question Q11): Strata answers it as an unknown command. compatibility.md, Counters.
+info-keyspace	Strata's db0 line has keys and expires only; Redis adds avg_ttl and subexpiry (ADR-010, section 7). compatibility.md, INFO.
+info-replication	Strata has no replication, so the section is unknown and the reply empty (ADR-010, section 7); Redis reports role and offsets. compatibility.md, INFO.

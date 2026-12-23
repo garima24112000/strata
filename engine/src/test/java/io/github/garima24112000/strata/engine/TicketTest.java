@@ -23,6 +23,8 @@ import org.junit.jupiter.api.Test;
  * its ticket gets the calls it needs, in order, exactly once.
  */
 class TicketTest {
+    /** The fixed charge of a write to one key, on top of its key and value bytes. */
+    private static final long CHARGE = WriteCharge.PER_WRITE + WriteCharge.PER_KEY;
 
     /** Records every call; "executed" carries the staged bytes, as "executed:N". */
     static class RecordingTicket implements Ticket {
@@ -88,12 +90,12 @@ class TicketTest {
             RecordingTicket write = send(h, c, set("k", "value"));
             RecordingTicket heldRead = send(h, c, get("k"));
             h.sync();
-            assertEquals(List.of("taken", "executed:6"), write.events, "staged bytes: key and value");
+            assertEquals(List.of("taken", "executed:" + (CHARGE + 6)), write.events, "staged bytes: the fixed charge, key and value");
             assertEquals(List.of("taken", "executed:0"), heldRead.events, "held behind the write");
 
             h.stage.releaseAll();
             h.sync();
-            assertEquals(List.of("taken", "executed:6", "settled", "released"), write.events);
+            assertEquals(List.of("taken", "executed:" + (CHARGE + 6), "settled", "released"), write.events);
             assertEquals(List.of("taken", "executed:0", "released"), heldRead.events);
         }
     }
@@ -110,8 +112,8 @@ class TicketTest {
             h.stage.failNow();
             RecordingTicket rejected = send(h, c, set("c", "3"));
             h.sync();
-            assertEquals(List.of("taken", "executed:2", "settled", "released"), first.events);
-            assertEquals(List.of("taken", "executed:2", "settled", "released"), second.events, "discarded at the failure");
+            assertEquals(List.of("taken", "executed:" + (CHARGE + 2), "settled", "released"), first.events);
+            assertEquals(List.of("taken", "executed:" + (CHARGE + 2), "settled", "released"), second.events, "discarded at the failure");
             assertEquals(List.of("taken", "executed:0", "released"), dependent.events);
             assertEquals(List.of("taken", "executed:0", "released"), rejected.events, "read-only rejection: no seq, no settle");
             assertEquals(List.of(Result.OK, Cmd.uncertainWrite(2), Cmd.uncertainDependent(2), Cmd.readOnly(2)), c.results());
@@ -131,7 +133,7 @@ class TicketTest {
         }
         h.close();
         for (int i = 0; i < tickets.size(); i++) {
-            List<String> expected = i % 2 == 0 ? List.of("taken", "executed:" + (2 + ("v" + i / 2).length()), "settled", "released")
+            List<String> expected = i % 2 == 0 ? List.of("taken", "executed:" + (CHARGE + 2 + ("v" + i / 2).length()), "settled", "released")
                     : List.of("taken", "executed:0", "released");
             assertEquals(expected, tickets.get(i).events, "ticket " + i);
         }
@@ -166,7 +168,7 @@ class TicketTest {
 
         Throwable cause = h.executor.fatalError().get(Harness.LIMIT.toMillis(), TimeUnit.MILLISECONDS);
         assertInstanceOf(CommandExecutor.ContractViolation.class, cause);
-        assertEquals(List.of("taken", "executed:2", "abandoned"), pending.events);
+        assertEquals(List.of("taken", "executed:" + (CHARGE + 2), "abandoned"), pending.events);
         assertEquals(List.of("taken", "executed:0", "abandoned"), held.events);
         assertEquals(List.of("abandoned"), queued1.events, "taken from the inbox, then the control check threw");
         assertEquals(List.of("abandoned"), queued2.events, "still in the inbox");
@@ -195,7 +197,7 @@ class TicketTest {
 
             Throwable cause = h.executor.fatalError().get(Harness.LIMIT.toMillis(), TimeUnit.MILLISECONDS);
             assertSame(boom, cause.getCause(), "the executor stops with the callback's exception as the cause");
-            assertEquals(List.of("taken", "executed:2", "settled", "released"), ok.events,
+            assertEquals(List.of("taken", "executed:" + (CHARGE + 2), "settled", "released"), ok.events,
                     "the step that was running completed: the later write was settled and released too");
             assertEquals(List.of(Result.OK, Result.OK), c.results());
         }

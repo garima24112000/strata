@@ -5,6 +5,7 @@ import io.github.garima24112000.strata.protocol.ArrayValue;
 import io.github.garima24112000.strata.protocol.BulkString;
 import io.github.garima24112000.strata.protocol.ErrorText;
 import io.github.garima24112000.strata.protocol.IntegerValue;
+import io.github.garima24112000.strata.protocol.NullArray;
 import io.github.garima24112000.strata.protocol.NullBulkString;
 import io.github.garima24112000.strata.protocol.RespEncoder;
 import io.github.garima24112000.strata.protocol.RespValue;
@@ -43,6 +44,7 @@ public final class ReplyCodec {
             case Result.Bulk b -> b.value().length;
             case Result.Int i -> Long.toString(i.value()).length();
             case Result.Nil n -> 0;
+            case Result.NilArray n -> 0;
             case Result.Array a -> encodedLength(a);
         };
     }
@@ -58,6 +60,7 @@ public final class ReplyCodec {
             case Result.Bulk b -> BulkString.of(b.value());
             case Result.Int i -> new IntegerValue(i.value());
             case Result.Nil n -> NullBulkString.INSTANCE;
+            case Result.NilArray n -> NullArray.INSTANCE;
             case Result.Array a -> {
                 List<RespValue> elements = new ArrayList<>(a.size());
                 for (byte[] v : a.values()) {

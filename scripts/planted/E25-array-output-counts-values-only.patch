@@ -1,11 +1,11 @@
 diff --git a/server/src/main/java/io/github/garima24112000/strata/server/ReplyCodec.java b/server/src/main/java/io/github/garima24112000/strata/server/ReplyCodec.java
-index bc3b666..4b4e038 100644
+index cd2b2b5..c93e188 100644
 --- a/server/src/main/java/io/github/garima24112000/strata/server/ReplyCodec.java
 +++ b/server/src/main/java/io/github/garima24112000/strata/server/ReplyCodec.java
-@@ -43,7 +43,7 @@ public final class ReplyCodec {
-             case Result.Bulk b -> b.value().length;
+@@ -45,7 +45,7 @@ public final class ReplyCodec {
              case Result.Int i -> Long.toString(i.value()).length();
              case Result.Nil n -> 0;
+             case Result.NilArray n -> 0;
 -            case Result.Array a -> encodedLength(a);
 +            case Result.Array a -> java.util.Arrays.stream(a.values()).mapToInt(v -> v == null ? 0 : v.length).sum();
          };

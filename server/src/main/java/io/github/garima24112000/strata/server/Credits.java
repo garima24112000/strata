@@ -36,6 +36,8 @@ public final class Credits {
     private int connections;
     private int registered;
     private boolean closed;
+    /** See {@link #connectionsAbandoned}. */
+    private boolean abandoned;
     /** Callbacks of loop waiters whose turn came, to run after unlocking. Guarded by lock. */
     private ArrayList<Runnable> callbacks = new ArrayList<>();
     /** Points where tests run another thread's step; {@link Interleaving#NONE} in production. */
@@ -66,18 +68,35 @@ public final class Credits {
         }
     }
 
-    /** Waits until every credit is back and no connection is registered; false on timeout. */
+    /**
+     * Waits until every credit is back and no connection is registered; false on timeout, and at once
+     * if that can no longer happen ({@link #connectionsAbandoned}).
+     */
     public boolean awaitIdle(Duration timeout) throws InterruptedException {
         long remaining = timeout.toNanos();
         lock.lock();
         try {
             while (!snapshotLocked().idle()) {
-                if (remaining <= 0) {
+                if (abandoned || remaining <= 0) {
                     return false;
                 }
                 remaining = idle.awaitNanos(remaining);
             }
             return true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * The event loop died: the connections still registered will never be freed, so nothing waits for
+     * them (ADR-001, section 5).
+     */
+    void connectionsAbandoned() {
+        lock.lock();
+        try {
+            abandoned = true;
+            idle.signalAll();
         } finally {
             lock.unlock();
         }

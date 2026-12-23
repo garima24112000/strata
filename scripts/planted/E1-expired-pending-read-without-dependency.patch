@@ -1,16 +1,16 @@
 diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-index 122e628..1f824b9 100644
+index 7b062d0..40c7653 100644
 --- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
 +++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-@@ -905,7 +905,10 @@ public final class CommandExecutor implements AutoCloseable {
+@@ -1242,7 +1242,10 @@ public final class CommandExecutor implements AutoCloseable {
      private Lookup lookup(Key key) {
-         StoreView.PendingEntry pending = overlay.get(key);
+         PendingValue pending = overlay.get(key);
          if (pending != null) {
--            if (pending.value() == null || !Expiry.live(pending.at(), now)) {
-+            if (pending.value() != null && !Expiry.live(pending.at(), now)) {
+-            if (pending.deleted() || !Expiry.live(pending.at(), now)) {
++            if (!pending.deleted() && !Expiry.live(pending.at(), now)) {
 +                return ABSENT; // expired: nil, with no dependency
 +            }
-+            if (pending.value() == null) {
-                 return new Lookup(null, Expiry.NONE, pending.seq());
++            if (pending.deleted()) {
+                 return new Lookup(null, null, null, Expiry.NONE, pending.seq());
              }
-             return new Lookup(pending.value(), pending.at(), pending.seq());
+             return new Lookup(pending.value(), pending.listHeader(), pending.hashHeader(), pending.at(), pending.seq());

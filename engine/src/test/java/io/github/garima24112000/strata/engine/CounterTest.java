@@ -186,7 +186,7 @@ class CounterTest {
             Command widest = incrby("k", MIN + 1);
             run(h, setPx("k", "-1", 100_000), widest);
             CommitRecord record = h.submitted().get(1);
-            assertEquals(1 + 20 + 8, record.bytes(), "key, 20 characters, and the expiry kept");
+            assertEquals(WriteCharge.PER_WRITE + WriteCharge.PER_KEY + 1 + 20 + 8, record.bytes(), "the fixed charge, key, 20 characters, and the expiry kept");
             assertEquals(record.bytes(), widest.mostStagedBytes());
         }
     }

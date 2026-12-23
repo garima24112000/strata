@@ -199,6 +199,7 @@ class OrderingProperties {
             case Result.Status s -> "+" + s.text();
             case Result.Bulk b -> "$" + new String(b.value(), StandardCharsets.UTF_8);
             case Result.Nil n -> "$nil";
+            case Result.NilArray n -> "*nil";
             case Result.Int i -> ":" + i.value();
             case Result.Err e -> "-" + e.text();
             case Result.Array a -> java.util.Arrays.stream(a.values())

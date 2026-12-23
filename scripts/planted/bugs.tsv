@@ -73,3 +73,29 @@ E3	E3-mset-one-write-per-key.patch	:engine:test	MsetTest.failureInsideAnMsetLeav
 E14	E14-mset-keeps-the-first-value.patch	:engine:test	MsetTest.aKeyNamedTwiceTakesItsLastValue	fail	MSET with a repeated key keeps the first value
 E19	E19-codec-splits-mset.patch	:server:test	MsetConcurrentReadersSocketTest.everyMgetSeesOneMset	fail	The codec turns MSET into one SET per pair (the server variant of E3), so readers see part of it
 E19L	E19-codec-splits-mset.patch	:server:testEventLoop	MsetConcurrentReadersSocketTest.everyMgetSeesOneMset	fail	E19 against the event loop
+T1	T1-pending-push-read-without-dependency.patch	:engine:test	ListVisibilityTest.readOfAPendingPushWaitsForItsCommit	fail	A read of a pending push records no dependency, so it is released before the push commits
+T2	T2-pop-leaves-an-empty-list.patch	:engine:test	ListTest.popOfTheLastElementRemovesTheKey	fail	Popping the last element leaves an empty list instead of deleting the key
+T4	T4-lrange-leaves-out-its-last-index.patch	:engine:test	ListRangeTest.indexesMatchRedis	fail	LRANGE leaves out its last index
+T6	T6-push-copies-the-list-into-the-overlay.patch	:engine:test	ListCostTest.aPendingPushCopiesNothing	fail	A push copies the whole list into the overlay
+T7	T7-wrongtype-without-dependency.patch	:engine:test	WrongTypeTest.errorAgainstAPendingValueDependsOnIt	fail	WRONGTYPE against a pending value has no dependency, so the error is released before the value commits
+T8	T8-pop-changes-committed-state-at-execution.patch	:engine:test	ListVisibilityTest.aFailedPopLeavesTheList	fail	A pop removes the element from committed state when it executes, not when it commits
+T9	T9-overlay-ignores-the-generation.patch	:engine:test	ListVisibilityTest.aPushAfterAPendingDeleteStartsANewList	fail	The overlay ignores the generation: a push after a pending delete continues the deleted list
+T10	T10-commit-removes-the-whole-overlay-entry.patch	:engine:test	ListCommitOrderTest.twoPendingPushesCommitInSeqOrder	fail	A commit removes the list's whole overlay entry, not only its own run
+T18	T18-push-credit-request-bytes-only.patch	:server:test	ListCommandsTest.anInlinePushNeverReturnsMoreThanItTook	fail	A push's write credit is its request bytes only, less than it stages
+T18L	T18-push-credit-request-bytes-only.patch	:server:testEventLoop	ListCommandsTest.anInlinePushNeverReturnsMoreThanItTook	fail	T18 against the event loop
+T19	T19-mget-fails-on-another-type.patch	:engine:test	WrongTypeTest.mgetGivesNilForOtherTypes	fail	MGET fails as a whole on a key of another type
+T20	T20-reused-index-reads-the-oldest.patch	:engine:test	ListIndexReuseTest.popAndPushAtTheSameIndexReadsTheNewest	fail	An index popped and pushed again in one generation is read from its oldest entry
+T3	T3-hlen-does-not-check-the-type.patch	:engine:test	WrongTypeTest.everyCommandRejectsEveryOtherType	fail	HLEN does not check the type: it replies as if the key were absent
+T5	E23-array-reply-in-one-buffer.patch	:server:test	HashCommandsTest.aHugeHgetallIsStreamed	fail	HGETALL's reply is encoded into one buffer sized by the whole reply
+T5L	E23-array-reply-in-one-buffer.patch	:server:testEventLoop	HashCommandsTest.aHugeHgetallIsStreamed	fail	T5 against the event loop
+T11	T11-hset-counts-pairs.patch	:engine:test	HashTest.hsetCountsOnlyNewFields	fail	HSET replies with the pairs sent, not the new fields
+T12	T12-hdel-counts-a-repeated-field-twice.patch	:engine:test	HashTest.hdelCountsAFieldOnce	fail	HDEL counts a repeated field twice
+T13	T13-hgetall-shows-removed-fields.patch	:engine:test	HashVisibilityTest.hgetallMergesPendingFields	fail	HGETALL shows a field whose HDEL is pending
+T14	T14-push-clears-the-ttl.patch	:engine:test	CollectionExpiryTest.writesKeepTheTtl	fail	A push clears the list's TTL
+T15	T15-a-new-list-keeps-the-old-ttl.patch	:engine:test	CollectionExpiryTest.aListCreatedAgainHasNoTtl	fail	A list created again while the pop that emptied it is pending keeps the old TTL
+T21	T21-no-fixed-charge.patch	:server:test	PendingWriteChargeTest.aSmallSetHoldsAtMostItsCharge	fail	A pending write is charged its bytes only, so the heap can run out before the credit does
+T21L	T21-no-fixed-charge.patch	:server:testEventLoop	PendingWriteChargeTest.aSmallSetHoldsAtMostItsCharge	fail	T21 against the event loop
+T22	T22-no-exit-when-the-heap-runs-out.patch	:server:test	OutOfMemoryExitTest.theServerProcessExitsWhenItsHeapRunsOut	fail	The start script does not end the process when the heap runs out
+T23	T23-hset-copies-the-hash-into-the-overlay.patch	:engine:test	HashCostTest.aPendingHsetCopiesNothing	fail	An HSET copies the whole hash into the overlay
+T16	T16-dbsize-counts-committed-keys-only.patch	:engine:test	DbSizeTest.countsPendingKeysAndWaits	fail	DBSIZE counts committed keys only and waits for nothing
+T17	T17-info-counts-pending-keys.patch	:server:test	InfoTest.showsCommittedStateOnly	fail	INFO counts the keys of pending writes

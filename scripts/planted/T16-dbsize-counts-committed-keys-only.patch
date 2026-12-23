@@ -1,0 +1,13 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index a7a1992..0a0a0b7 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -803,7 +803,7 @@ public final class CommandExecutor implements AutoCloseable {
+                 yield read(new Result.Int(count), dependency);
+             }
+             // Every key counts, so every pending write is a dependency; none is pending after a failure.
+-            case Command.DbSize d -> read(new Result.Int(keys), pendingLog.isEmpty() ? NONE : lastAssigned);
++            case Command.DbSize d -> read(new Result.Int(committed.size()), NONE);
+             case Command.Info i -> other(new Result.Bulk(settings.info().of(i, engineInfo())), false);
+             case Command.Set s -> failurePoint != NONE ? rejected() : set(s);
+             case Command.Del d -> failurePoint != NONE ? rejected() : delete(d.keys());

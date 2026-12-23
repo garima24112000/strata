@@ -1,0 +1,25 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+index 7b062d0..ddcc04a 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -1000,9 +1000,11 @@ public final class CommandExecutor implements AutoCloseable {
+         }
+         HashHeader old = l.hash();
+         HashSet<Key> removed = new HashSet<>();
++        int count = 0;
+         if (old != null) {
+             for (Key field : d.fields()) {
+                 if (field(d.key(), old, field) != null) {
++                    count++;
+                     removed.add(field);
+                 }
+             }
+@@ -1013,7 +1015,7 @@ public final class CommandExecutor implements AutoCloseable {
+         Effect effect = removed.size() == old.count() ? new Effect.Delete(d.key())
+                 : new Effect.HashWrite(d.key(), new HashHeader(old.generation(), old.count() - removed.size(), old.at()),
+                         Effect.HashWrite.NO_FIELDS, Effect.HashWrite.NO_VALUES, removed.toArray(Key[]::new));
+-        return write(List.of(effect), new Result.Int(removed.size()));
++        return write(List.of(effect), new Result.Int(count));
+     }
+ 
+     /** One field of a hash a command just looked up, or null if it does not have it. */

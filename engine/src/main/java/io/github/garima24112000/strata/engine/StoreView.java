@@ -6,7 +6,7 @@ import java.util.Map;
 /**
  * A read-only view of the executor's state, given to a task run with {@link CommandExecutor#call}.
  * Valid only while that task runs, on the executor thread. The maps and lists it returns are
- * copies. Used by tests, the manual test server's status line, and later by {@code INFO}.
+ * copies. Used by tests and the manual test server's status line.
  */
 public interface StoreView {
 
@@ -31,7 +31,7 @@ public interface StoreView {
     Map<Key, PendingEntry> overlay();
 
     /**
-     * Committed state: each key's value, including entries that have expired but are not yet
+     * Committed state: each key's string (null for a key that holds a list or a hash), including entries that have expired but are not yet
      * removed (ADR-009, section 3a: they are absent to every reader).
      */
     Map<Key, byte[]> committed();
@@ -58,17 +58,25 @@ public interface StoreView {
     List<String> invariantViolations();
 
     /**
-     * An overlay entry: the pending write's seq, and the key's resulting value (null for a delete)
-     * and expiry ({@link Expiry#NONE} for none).
+     * An overlay entry: the latest pending write's seq, and the key's resulting string, list or hash (all
+     * null for a delete) and expiry ({@link Expiry#NONE} for none).
      */
-    record PendingEntry(long seq, byte[] value, long at) {
-        public PendingEntry(long seq, byte[] value) {
-            this(seq, value, Expiry.NONE);
+    record PendingEntry(long seq, byte[] value, ListEntry list, HashEntry hash, long at) {
+        public boolean deleted() {
+            return value == null && list == null && hash == null;
         }
     }
 
-    /** A committed entry: its value and expiry ({@link Expiry#NONE} for none). */
-    record Entry(byte[] value, long at) {
+    /** A committed entry: its string, list or hash, and expiry ({@link Expiry#NONE} for none). */
+    record Entry(byte[] value, ListEntry list, HashEntry hash, long at) {
+    }
+
+    /** A whole list, copied for the view: its generation, the index of its first element, its elements. */
+    record ListEntry(long generation, long head, List<byte[]> elements) {
+    }
+
+    /** A whole hash, copied for the view: its generation, and its fields with their values. */
+    record HashEntry(long generation, Map<Key, byte[]> fields) {
     }
 
     /**

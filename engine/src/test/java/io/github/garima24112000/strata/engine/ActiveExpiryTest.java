@@ -165,7 +165,7 @@ class ActiveExpiryTest {
             c.send(get("k"));
             h.sync();
             assertEquals(List.of(), h.fatals, "the executor stopped");
-            assertEquals(new StoreView.Entry(Cmd.bytes("v"), S + 1_000).at(), h.committedEntry("k").at());
+            assertEquals(S + 1_000, h.committedEntry("k").at());
             assertEquals(List.of(Result.OK, Cmd.integer(1), bulk("v")), c.results());
         }
     }

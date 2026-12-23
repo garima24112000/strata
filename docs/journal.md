@@ -1114,3 +1114,133 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix commit: none; below ADR-001's threshold for a real difference.
 - Regression test: none; a measurement.
 - Planted or real: real (a measurement; no bug).
+
+### 2026-12-21 · Step 5.1 · Pipelined SET on threads: 30 more minutes, cause still not established
+- Symptom: as in the entry above (threads `SET -P 16` 6.6% lower after Section 4).
+- What was tried: the CPU time each thread group used per `SET`, before (13c3b5b) and after (f469794),
+  4 rounds each on both layers. The idea was that if the executor is the limit on the threads layer,
+  its extra work per command must show up as lost throughput there.
+- Result: not conclusive. Another program kept the machine at a load of 60 to 270, so throughput was
+  about a tenth of normal. The executor used more CPU per `SET` after Section 4 on both layers
+  (medians 1,248 to 1,661 ns on threads, 1,391 to 1,512 ns on the event loop), but the rounds overlap
+  and the increase is larger than the 46 ns measured on a quieter machine.
+- Decision: the README's quick-check ranges now include the 8 rounds of 8e26d0d, with the reason
+  given there. No code changed.
+- To settle it: the same measurement on a quiet machine, together with step 5.5's before-and-after
+  `bench-servers.sh` run.
+- Planted or real: real (a measurement; no bug).
+
+### 2026-12-21 · Step 5.1 · Two ExecutorStopTest tests ran into their time limit under load
+- Symptom: `scripts/ci.sh --publish` on 4458aa1 failed: `everyCallCompletesAndEveryAcceptedSubmitRunsWhenCloseRacesWithThem`
+  and `everyCallCompletesAndLostSubmitsAreCountedWhenTheExecutorDies` reached their 30 s limit. No
+  assertion failed.
+- How found: the closing CI run of the step.
+- Minimal reproduction: none; it needs a machine at a load of 100 to 200 on 8 cores.
+- Root cause: the load came from a virtual machine and another project's Python program. Alone, after the
+  load had fallen, the two tests took 0.46 s and 0.42 s, and the whole CI run then passed on the
+  same commit. The engine code was identical to `main`.
+- Fix commit: none. The limits were not raised.
+- Regression test: none needed. Since then the load is checked before a CI run.
+- Planted or real: real (the environment; no bug found in Strata).
+
+### 2026-12-21 · Step 5.2 · A list's expiry could return more write credit than it took
+- Symptom: none seen; found while writing the code. `EXPIRE`, `PEXPIRE` and `PERSIST` took at least
+  key + 8 bytes of write credit, but on a list they stage its header, key + 33.
+- How found: reading ADR-010, section 6 against section 1 before writing the commands.
+- Minimal reproduction: with commits paused, an inline `PERSIST l` (10 request bytes) on a list with an
+  expiry stages 34 bytes. Returning more credit than was taken stops the server.
+- Root cause: section 6 lists what pushes, pops and hash writes stage, and leaves out the commands
+  that already existed and now write a header.
+- Fix commit: 9b35fa0, before any version with lists was pushed (decision log, same date).
+- Regression test: `ListCommandsTest.anInlinePushNeverReturnsMoreThanItTook` (it sends `PEXPIRE` and
+  `PERSIST` too) and `CommitRecordTest.mostStagedBytesBoundWhatEachCommandCanStage`.
+- Planted or real: real (a design gap, never released).
+
+### 2026-12-22 · Step 5.3 · Small pending writes exhaust the heap before the pending-write credit is full
+- Symptom: with commits stopped, a server with its default limits and a 4 GiB heap ran out of memory with
+  only 18 to 238 of its 256 MiB of write credit in use. In two cases the event loop had died but the
+  process stayed up and answered nobody; on the threads layer the server spent its time in full
+  collections of about 10 s.
+- How found: a measurement of the worst case for ADR-010's known limit (results log, 2026-12-22).
+- Minimal reproduction: `scripts/bench-pending-heap.sh --layers event-loop --kinds set-keys`.
+- Root cause: credit counts the bytes of keys, values and headers, not objects. After it executes, a
+  one-byte `SET` keeps 2 to 9 B of credit and holds 445 to 530 B of heap (record, effect, ticket, reply
+  slot, overlay entry). For `SET` the credit can never fill: 10,000 connections with 1,024 unanswered commands
+  each are the only limit, 10.24 million writes. That takes thousands of connections, or a few hundred
+  that send large `MSET`s. The process stays up because the handler of a fatal error needs memory too.
+- Fix commits: 0d5779a, a fixed charge per write, key and element in the credit (ADR-002, section 4; ADR-010,
+  section 2); b6266aa, `-XX:+ExitOnOutOfMemoryError` in the start script. The first figures tried left 10%
+  above the measured heap and were raised before the commit; the least is now 29%.
+- Regression tests: `PendingWriteChargeTest`, which fails with the charge set to zero, and `OutOfMemoryExitTest`,
+  which fails without the flag. The 8 floods measured before the fix, and 4 more on threads, all
+  leave the server answering now.
+- Planted or real: real.
+
+### 2026-12-22 · Step 5.3 · ListTest.elementsAreAnyBytes depended on thread timing
+- Symptom: `Index 1 out of bounds for length 0`: no reply had been released when the test looked.
+- How found: a run of the engine tests against the credit prototype, which the failure has nothing to do with.
+- Minimal reproduction: the test repeated 5,000 times failed 1,807 times.
+- Root cause: the test called `releaseThrough(1)` without first waiting for the push to be submitted. If
+  the release came first, the stage committed the push later on its own thread, possibly after the
+  test's `sync()`. The other engine tests that release writes were checked and do not do this.
+- Fix commit: this entry's commit: `sync()` before the release. No limit was raised, nothing is retried.
+- Regression test: the test itself, 0 failures in 5,000 repetitions.
+- Planted or real: real (a bug in a test; Strata was correct).
+
+### 2026-12-22 · Step 5.4 · SET's IFEQ and IFNE options were an undocumented difference
+- Symptom: 7 of redis-py's own tests got `-ERR syntax error` from Strata where Redis replied.
+- How found: the first run of `scripts/clients.sh --upstream`.
+- Minimal reproduction: `SET k w IFEQ v`.
+- Root cause: compatibility.md and the compat cases were written from the options Strata refuses by name (`KEEPTTL`, `GET`,
+  `EXAT`, `PXAT`). redis-server 8.12.2 also has `IFEQ`, `IFNE`, `IFDEQ` and `IFDNE`, which nobody had compared.
+- Fix commits: 413a769 (compat case `set-ifeq`, listed as a difference), 9081e96 (the `SET` row). Strata's reply is unchanged.
+- Regression test: the compat case, and the 7 tests listed in `compat/redis-py/upstream.tsv`.
+- Planted or real: real (a gap in the documentation; Strata does not claim these options).
+
+### 2026-12-22 · Step 5.5 · close() could wait 12 seconds for an event loop that had died
+- Symptom: `EventLoopDeathTest.afterTheLoopDiedShutdownDoesNotWaitForIt` failed once on its own check: "nothing waited for
+  the dead loop (took 12012 ms)". The server had logged `connections=0, registered=2`.
+- How found: a local run of the whole server suite, on a busy machine (load 13.75 just after it).
+- Minimal reproduction: `EventLoopDeathTest.closeDoesNotWaitForALoopThatDiesDuringIt`: a bug kills the loop after `close()`
+  has begun. It failed at 12,036 ms, without any load.
+- Root cause: the server, not the test. After a bug on the loop, both the fatal error's own thread and a caller of
+  `close()` may do the shutdown; the first one does. The fatal path waits for no connection. `close()` waited the
+  shutdown timeout (10 s) and 2 s more until every connection was deregistered, which only the loop can do, and the
+  loop was dead. The fatal thread normally starts first, so the test passed; under load `close()` came first. In
+  production it needs a stop signal at the moment of a fatal error, and it delays the exit by up to 12 s.
+  ADR-001 (Failure modes) says shutdown does not wait for the dead loop.
+- Fix commit: this entry's commit. A loop that dies says so (`Credits.connectionsAbandoned`), and `awaitIdle` then
+  returns at once. No time limit was raised.
+- Regression test: the reproduction above, which forces the order, and the test that failed.
+- Planted or real: real.
+
+### 2026-12-22 · Step 5.5 · The parallel history run was too short for its own coverage checks
+- Symptom: `ParallelClientsTest` failed with "the run saw HSETs (39), HDELs that removed fields (0) and HGETALLs with
+  fields (19)". The history itself was correct.
+- How found: 20 repeated runs of the test, while the run with a failure inside a pop was being added.
+- Minimal reproduction: the test repeated 200 times on each layer failed 11 times on threads and 13 on the event
+  loop, about 1 run in 17. Every failure
+  was a coverage check: no `HDEL` that removed a field, no pop that removed an element, no `TTL` of a key with an
+  expiry, or no `LRANGE` or `HGETALL` with elements.
+- Root cause: the test. Steps 5.2 to 5.4 added lists, hashes, `DBSIZE` and `INFO` to the mix but not to its length, and all
+  types share five keys, so about a third of the commands get `WRONGTYPE`. Of 3,200 commands, a median of 4 `HDEL`s and
+  5 pops changed anything before the failure point, so now and then none did.
+- Fix commit: this entry's commit: 1,600 commands per client instead of 400. No check was removed or loosened, and
+  nothing is retried.
+- Regression test: the test itself: 1,000 runs on each layer, 500 of them with the failure inside a pop, with no failure;
+  the lowest count of any kind was 4 (results log).
+- Planted or real: real (a bug in a test; Strata was correct).
+
+### 2026-12-23 · Step 5.5 · Pipelined SET on the event loop: the same code, 14% slower than two days earlier
+- Symptom: in the closing throughput comparison, event loop `SET -P 16` was 23% faster on the branch (614 → 756 thousand/s,
+  ranges far apart). About 100 of the 142 thousand/s come from main being low: f469794 gave 596 to 624 in all 8 rounds, where 8e26d0d, whose code under
+  `engine`, `server` and `protocol` is the same, gave 709 to 719 in 8 rounds on 2026-12-21. The other seven cases moved by 3.5% or less.
+- How found: comparing the run with the results log's row of 2026-12-21.
+- Minimal reproduction: `scripts/bench-servers.sh --quick` in worktrees at f469794 and 44ee19f, alternated, 4 runs each.
+- Root cause: not established. Each build is steady within a session and differs between sessions, so noise between rounds
+  does not explain it. Not investigated further.
+- Consequence: the +23% is not claimed as an improvement. How much of it is Section 5's code and how much is whatever made
+  main slow in this session cannot be told from these runs. Numbers from different sessions are not compared to judge a change.
+- Fix commit: none; no case is slower.
+- Regression test: none; a measurement.
+- Planted or real: real (a measurement; no bug).

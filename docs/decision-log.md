@@ -18,10 +18,9 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 
 | Question | Settle by |
 |---|---|
-| How lists and hashes are stored in the LSM engine. | Step 5.1 |
 | What eviction means for data already in SSTables. | Step 12.1 |
 | The plan's Day 15 asks for one profiled optimization; its completion checklist asks for three. Which applies. | Step 15.2 |
-| What to cut if sections overrun. | End of Section 5 |
+| What a write does when its effect depends on data that is only on disk (`INCR`, `SET NX`, `HSET`; ADR-010, section 1). | Section 9's design, before cache-miss reads are built |
 | Whether the leader lease needs a majority to confirm each write, or only to confirm the leader (lease renewal) (ADR-006; B6). | Step 18.1 |
 
 ## Entries
@@ -598,3 +597,108 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   layers.
 - Alternatives considered: making the console's `clock advance` hold off idle slices (a test-only
   mode that would show something production never does).
+
+### 2026-12-21 · Step 5.1 · `clock real` needs a command after `clock advance`
+- Decision: the manual console's help, the README and ADR-009's manual test (section 14, steps 5 and
+  11) now say to send a command between `clock advance` and `clock real`, and step 5 advances by an
+  hour first. Step 11's text now matches the decision of step 4.3. The console's behaviour is
+  unchanged.
+- Why: `clock real` reports the executor's floor minus the wall clock, and the floor moves only when
+  the executor reads the clock. Without a command it printed 0 ms right after an advance of 10 s
+  (reproduced on the manual server). With the old step's 10 s, the number also shrank to 0 while the
+  tester typed.
+- Alternatives considered: making `clock advance` read the clock on the executor. It would hide that
+  time moves only with commands, which is what the console is there to show.
+
+### 2026-12-21 · Step 5.2 · Open questions settled: list and hash storage, and the cut order
+- Decision: lists and hashes are stored as one record per element or field under a small header per
+  key ([ADR-010](adr/010-lists-hashes.md), section 1, accepted). If sections overrun, **Section 13
+  (leveled compaction) is cut first, then only the demo half of Section 19**; the real-usage half of
+  Section 19 stays.
+- Why: storage: rewriting a list of 1,000,000 elements on every push would log 104 MB. Cut order:
+  nothing depends on Section 13, and one compaction strategy is already a complete engine. The demo
+  shows what the tests already prove, but nothing else produces real usage data, which the plan's
+  completion list requires.
+- Alternatives considered: ADR-010, sections 1 and 12.
+
+### 2026-12-21 · Step 5.2 · EXPIRE and PERSIST take write credit for a header
+- Decision: `EXPIRE`, `PEXPIRE` and `PERSIST` take at least key + 33 bytes of pending-write credit
+  (it was key + 8), and the surplus on a string is returned at execution
+  ([ADR-010](adr/010-lists-hashes.md), section 6).
+- Why: on a list they stage the list's header (33 bytes), and credit is taken before the key's type
+  is known. An inline `PERSIST l` is 10 bytes, so with the old bound it returned more than it took,
+  which stops the server. ADR-010 as accepted did not list these three commands.
+- Alternatives considered: a separate record for a list's expiry (a second write path for the header).
+
+### 2026-12-21 · Step 5.3 · The seq of each list element lives in the memtable, not in the ring
+- Decision: the committed ring keeps no seq per element. The seq that ADR-010's rules L-6 to L-8 need
+  lives in the memtable's entries, and Section 8's design note decides their exact form.
+- Why: in memory, commits apply in seq order, so the newest element at a reused index is always the
+  one in the ring. Only flush and compaction compare seqs. Keeping them in the ring would cost 8
+  bytes more per element (4.0 to 12.0 besides the elements' arrays) from now on, with no reader.
+- Alternatives considered: a `long[]` beside the ring now.
+
+### 2026-12-22 · Step 5.3 · The charge for a pending write: 832 B, 384 B per key, 48 B per element
+- Decision: the pending-write credit counts these on top of a write's bytes (ADR-002, section 4). Every figure is at
+  least 29% above the most heap measured for a small write on either layer, and a test compares the two.
+- Why: the charge must stay above the heap when an object grows by a field. A test that measures is what makes
+  a stated margin hold later.
+- Alternatives considered: 512, 256 and 32 (the prototype: 850 charged against 846 measured, no margin); 640, 384 and
+  40 (10% in the test).
+
+### 2026-12-22 · Step 5.3 · The start script ends the process when the heap runs out
+- Decision: `-XX:+ExitOnOutOfMemoryError` is in the production start script's default JVM options.
+- Why: after an `OutOfMemoryError` the server's own stop needs memory and can fail, and then a process
+  stays up that answers nobody. An exit (code 3) is something a supervisor or a client can see. Nothing is lost by
+  it that the error had not already put in doubt.
+- Alternatives considered: relying on the fatal-error handler (it failed in the measurement); `-XX:+CrashOnOutOfMemoryError`
+  (writes a core dump, which can be as large as the heap).
+
+### 2026-12-22 · Step 5.3 · The charge for a hash field: 192 B
+- Decision: each field an `HSET` sets or an `HDEL` removes adds 192 B to the pending-write credit.
+- Why: a pending field held about 148 B in an `HSET` of 5,000; 192 leaves at least 33% on every `HSET` case.
+- Alternatives considered: 288, the first guess before measuring (100% headroom on large `HSET`s, so half as many admitted).
+
+### 2026-12-22 · Step 5.4 · No limit on how much one command may read or pop
+- Decision: `LRANGE`, `HGETALL` and pops with a count have no size limit of their own
+  ([ADR-010](adr/010-lists-hashes.md), question 4, accepted).
+- Why: measured on the real server in step 5.3, no large read or pop delays a `PING` on another connection longer
+  than Redis does (medians of 3 rounds; the table in ADR-010, section 6, and the results log, a176d2b).
+- Alternatives considered: a limit per command, which would refuse requests that Redis serves.
+
+### 2026-12-22 · Step 5.4 · Benchmarks: raw output is kept, and a script's limits are not overridden
+- Decision: raw benchmark output stays in the main clone's `build/`, also when the run used a temporary worktree.
+  A script's load or swap limit is never overridden without the maintainer's agreement: if it blocks a run, what is
+  using the machine is reported and the run waits. The rule is in the [engineering rules](engineering-rules.md).
+- Why: the throughput comparison of step 5.3 ran with the swap limit overridden, and its raw files were deleted with
+  its worktrees, so only the medians are left to check. It was repeated on a quiet machine in step 5.5, for the whole of Section 5: no case slower (results log, 2026-12-23).
+- Alternatives considered: accepting the comparison as it is (its noise hides a difference of a few percent).
+
+### 2026-12-22 · Step 5.4 · The version INFO shows is `0.1.0-dev`
+- Decision: `strata_version` comes from a file in the server's resources, `strata-version.txt`, which says `0.1.0-dev`.
+  Approved by the owner on 2026-12-22.
+- Why: nothing has been released, and `-dev` says so. It is a file, not a commit hash, so the build stays reproducible
+  and needs no git.
+- Alternatives considered: the commit hash (needs git at build time); no version (a support question would start with a guess).
+
+### 2026-12-22 · Step 5.4 · DBSIZE is exact, at the cost of a lookup per written key
+- Decision: the executor counts keys as writes execute, so each written key without a pending write is looked up in
+  committed state ([ADR-010](adr/010-lists-hashes.md), section 7).
+- Why: an exact count that costs the same for any number of keys. The effect on throughput has not been measured; step 5.5's comparison covers it. (Measured on 2026-12-23: no slowdown for `SET` of one key; many keys and `MSET` are not measured.)
+- Alternatives considered: counting at commit time, plus the pending entries on each `DBSIZE` (cost grows with the pending writes).
+- When the lookup can be a disk read, keep it, make `DBSIZE` an estimate, or count differently: decided in Section 8's
+  design note (owner, 2026-12-22).
+
+### 2026-12-22 · Step 5.4 · CI needs Python
+- Decision: `scripts/ci.sh` runs `scripts/clients.sh`, which needs `python3` 3.12 or later, and PyPI on its first run. The
+  packages are pinned with hashes and cached in the main clone's `build/clients/`.
+- Why: it is the only way to test redis-py on every commit (ADR-010, question 6). From 3.12 on the pinned packages need no others.
+- Alternatives considered: a list of accepted failures, as `compat.sh` has. Not for the suite in CI: it accepts none. The
+  upstream selection has one (`compat/redis-py/upstream.tsv`).
+
+### 2026-12-22 · Step 5.5 · The parallel history run also fails inside a pop
+- Decision: `ParallelClientsTest` runs twice, once with the commit failure at an `MSET` and once at a client's own pop that
+  leaves elements in the list ([ADR-010](adr/010-lists-hashes.md), section 10). Each client sends 1,600 commands, not 400.
+- Why: the failure always fell on an `MSET`, so no history held a pop whose own commit failed. The length is explained in
+  the [journal](journal.md).
+- Alternatives considered: a random failure point (it would land on a pop in only some runs).

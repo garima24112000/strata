@@ -265,4 +265,219 @@ class HistoryCheckerTest {
                 new Op(0, 0, mset("a", "1"), Result.OK, 0, 0)), 0);
         assertEquals(1, noSeq.size(), "an MSET always gets a seq: " + noSeq);
     }
+
+    // ---- lists (ADR-010)
+
+    private static Command rpush(String key, String... elements) {
+        byte[][] e = java.util.Arrays.stream(elements).map(s -> s.getBytes(StandardCharsets.UTF_8)).toArray(byte[][]::new);
+        return new Command.Push(k(key), false, e);
+    }
+
+    private static Command lpop(String key) {
+        return new Command.Pop(k(key), true, Command.Pop.NO_COUNT);
+    }
+
+    private static Command lrange(String key) {
+        return new Command.ListRange(k(key), 0, -1);
+    }
+
+    private static Result elements(String... elements) {
+        return new Result.Array(java.util.Arrays.stream(elements).map(s -> s.getBytes(StandardCharsets.UTF_8)).toArray(byte[][]::new));
+    }
+
+    @Test
+    void aValidHistoryOfListsPasses() {
+        List<Op> ops = List.of(
+                new Op(0, 0, rpush("l", "a", "b", "c"), new Result.Int(3), 1, 1),
+                new Op(1, 0, lrange("l"), elements("a", "b", "c"), 0, 1),
+                new Op(1, 1, lpop("l"), bulk("a"), 2, 2),
+                new Op(1, 2, new Command.Pop(k("l"), false, 5), elements("c", "b"), 3, 3),
+                new Op(1, 3, lpop("l"), Result.NIL, 0, 3),
+                new Op(1, 4, new Command.Pop(k("l"), false, 5), Result.NIL_ARRAY, 0, 3),
+                new Op(1, 5, new Command.ListLength(k("l")), new Result.Int(0), 0, 3),
+                new Op(0, 1, set("l", "s"), Result.OK, 4, 4),
+                new Op(0, 2, lpop("l"), HistoryChecker.WRONG_TYPE, 0, 4));
+        assertEquals(List.of(), HistoryChecker.check(ops, 0));
+    }
+
+    /** Two clients receive the same element: caught by the states and by the count over the history. */
+    @Test
+    void anElementPoppedTwiceIsCaught() {
+        List<Op> ops = List.of(
+                new Op(0, 0, rpush("l", "a", "b", "c"), new Result.Int(3), 1, 1),
+                new Op(0, 1, lpop("l"), bulk("a"), 2, 2),
+                new Op(1, 0, lpop("l"), bulk("a"), 3, 3));
+        List<String> problems = HistoryChecker.check(ops, 0);
+        assertEquals(2, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("received Bulk[a], expected one of [Bulk[b]]"), problems.toString());
+        assertTrue(problems.get(1).contains("popped more often than it was pushed"), problems.toString());
+    }
+
+    @Test
+    void anLrangeMissingAMiddleElementIsCaught() {
+        List<Op> ops = List.of(
+                new Op(0, 0, rpush("l", "a", "b", "c"), new Result.Int(3), 1, 1),
+                new Op(1, 0, lrange("l"), elements("a", "c"), 0, 1));
+        List<String> problems = HistoryChecker.check(ops, 0);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("LRANGE"), problems.toString());
+    }
+
+    /** G-2: the error is judged like any read of the value it is about. */
+    @Test
+    void aWrongTypeThatMatchesNoStateIsCaught() {
+        List<Op> never = List.of(
+                new Op(0, 0, set("k", "v"), Result.OK, 1, 1),
+                new Op(1, 0, get("k"), HistoryChecker.WRONG_TYPE, 0, 1));
+        List<String> problems = HistoryChecker.check(never, 0);
+        assertEquals(1, problems.size(), problems.toString());
+        // The list it is about was written at the failure point: only UNCERTAIN or the string is legal.
+        List<Op> failed = List.of(
+                new Op(0, 0, new Command.Del(List.of(k("x"))), new Result.Int(0), 0, 0),
+                new Op(0, 1, set("s", "v"), Result.OK, 1, 1),
+                new Op(0, 2, rpush("l", "a"), UNCERTAIN_W, 2, 2),
+                new Op(1, 0, get("l"), HistoryChecker.WRONG_TYPE, 0, 2),
+                new Op(1, 1, get("l"), UNCERTAIN_D, 0, 2));
+        problems = HistoryChecker.check(failed, 2);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("received Err"), problems.toString());
+    }
+
+    // ---- hashes (ADR-010)
+
+    private static Command hset(String key, String... fieldsAndValues) {
+        Key[] fields = new Key[fieldsAndValues.length / 2];
+        byte[][] values = new byte[fields.length][];
+        for (int i = 0; i < fields.length; i++) {
+            fields[i] = k(fieldsAndValues[2 * i]);
+            values[i] = fieldsAndValues[2 * i + 1].getBytes(StandardCharsets.UTF_8);
+        }
+        return new Command.HashSet(k(key), fields, values);
+    }
+
+    private static Command hdel(String key, String... fields) {
+        return new Command.HashDelete(k(key), java.util.Arrays.stream(fields).map(HistoryCheckerTest::k).toList());
+    }
+
+    private static Command hgetall(String key) {
+        return new Command.HashGetAll(k(key));
+    }
+
+    /** ADR-010's timeline (c), with the pairs in any order, then the hash emptied and replaced. */
+    @Test
+    void aValidHistoryOfHashesPasses() {
+        List<Op> ops = List.of(
+                new Op(0, 0, hset("h", "f", "1", "g", "2"), new Result.Int(2), 1, 1),
+                new Op(1, 0, hgetall("h"), elements("g", "2", "f", "1"), 0, 1),
+                new Op(0, 1, hset("h", "f", "9", "i", "3"), new Result.Int(1), 2, 2),
+                new Op(0, 2, hdel("h", "g", "g", "none"), new Result.Int(1), 3, 3),
+                new Op(1, 1, hgetall("h"), elements("i", "3", "f", "9"), 0, 3),
+                new Op(1, 2, new Command.HashGet(k("h"), k("f")), bulk("9"), 0, 3),
+                new Op(1, 3, new Command.HashGet(k("h"), k("g")), Result.NIL, 0, 3),
+                new Op(1, 4, new Command.HashLength(k("h")), new Result.Int(2), 0, 3),
+                new Op(1, 5, hdel("h", "g"), new Result.Int(0), 0, 3),
+                new Op(1, 6, lpop("h"), HistoryChecker.WRONG_TYPE, 0, 3),
+                new Op(0, 3, hdel("h", "f", "i"), new Result.Int(2), 4, 4),
+                new Op(1, 7, hgetall("h"), elements(), 0, 4),
+                new Op(0, 4, rpush("h", "a"), new Result.Int(1), 5, 5),
+                new Op(1, 8, hset("h", "f", "1"), HistoryChecker.WRONG_TYPE, 0, 5));
+        assertEquals(List.of(), HistoryChecker.check(ops, 0));
+    }
+
+    /** Each reply is wrong in one way: two positions mixed, a field missing, one given twice, a wrong value. */
+    @Test
+    void anHgetallThatMatchesNoSinglePositionIsCaught() {
+        for (Result wrong : List.of(elements("f", "9", "g", "2"), elements("f", "9"), elements("f", "9", "f", "9", "i", "3"),
+                elements("f", "1", "i", "3"), elements("f", "9", "i", "3", "g", "2"), elements("f", "9", "i"))) {
+            List<Op> ops = List.of(
+                    new Op(0, 0, hset("h", "f", "1", "g", "2"), new Result.Int(2), 1, 1),
+                    new Op(0, 1, hset("h", "f", "9", "i", "3"), new Result.Int(1), 2, 2),
+                    new Op(0, 2, hdel("h", "g"), new Result.Int(1), 3, 3),
+                    new Op(1, 0, hgetall("h"), wrong, 0, 3));
+            List<String> problems = HistoryChecker.check(ops, 0);
+            assertEquals(1, problems.size(), wrong + ": " + problems);
+            assertTrue(problems.get(0).contains("HGETALL"), problems.toString());
+        }
+    }
+
+    @Test
+    void wrongFieldCountsAndSeqsAreCaught() {
+        Op first = new Op(0, 0, hset("h", "f", "1", "g", "2"), new Result.Int(2), 1, 1);
+        for (Op wrong : List.of(
+                new Op(0, 1, hset("h", "f", "9", "i", "3"), new Result.Int(2), 2, 2), // pairs, not new fields
+                new Op(0, 1, hdel("h", "f", "f"), new Result.Int(2), 2, 2),           // a repeated field counted twice
+                new Op(0, 1, hdel("h", "none"), new Result.Int(0), 2, 2),             // a seq for no change
+                new Op(0, 1, hdel("h", "f"), new Result.Int(0), 0, 1),                // a present field not removed
+                new Op(0, 1, hset("h", "f", "1"), new Result.Int(0), 0, 1))) {        // HSET always gets a seq
+            List<String> problems = HistoryChecker.check(List.of(first, wrong), 0);
+            assertEquals(1, problems.size(), wrong + ": " + problems);
+        }
+    }
+
+    /** A hash changed at or after the failure point: never its new fields. */
+    @Test
+    void aFieldFromAFailedWriteIsCaught() {
+        Op first = new Op(0, 0, hset("h", "f", "1"), new Result.Int(1), 1, 1);
+        Op failed = new Op(0, 1, hset("h", "g", "2"), UNCERTAIN_W, 2, 2);
+        assertEquals(List.of(), HistoryChecker.check(List.of(first, failed, new Op(1, 0, hgetall("h"), UNCERTAIN_D, 0, 2),
+                new Op(1, 1, hgetall("h"), elements("f", "1"), 0, 2)), 2));
+        assertEquals(1, HistoryChecker.check(List.of(first, failed, new Op(1, 0, hgetall("h"), elements("f", "1", "g", "2"), 0, 2)),
+                2).size());
+    }
+
+    /** A DBSIZE lies between the live keys and the live plus expired keys at its position. */
+    @Test
+    void aDbsizeOutsideItsRangeIsCaught() {
+        List<Op> writes = List.of(
+                new Op(0, 0, set("a", "1"), Result.OK, 1, 1, 1_000),
+                new Op(0, 1, setPx("b", "1", 10), Result.OK, 2, 2, 1_000),
+                new Op(0, 2, set("c", "1"), Result.OK, 3, 3, 1_000),
+                new Op(0, 3, new Command.Del(List.of(k("a"), k("b"))), new Result.Int(1), 4, 4, 1_020)); // b had expired
+        for (long n = 0; n <= 5; n++) {
+            List<Op> ops = new java.util.ArrayList<>(writes);
+            ops.add(new Op(1, 0, new Command.DbSize(), new Result.Int(n), 0, 3, 1_005));
+            ops.add(new Op(1, 1, new Command.DbSize(), new Result.Int(Math.min(n, 2)), 0, 4, 1_020)); // c, and b until it is removed
+            int expected = (n == 3 ? 0 : 1) + (n >= 1 ? 0 : 1);
+            List<String> problems = HistoryChecker.check(ops, 0);
+            assertEquals(expected, problems.size(), n + ": " + problems);
+        }
+    }
+
+    /** After the failure point: uncertain, or the count of the committed keys; never a key of a failed write. */
+    @Test
+    void aDbsizeThatCountsAFailedWriteIsCaught() {
+        Op first = new Op(0, 0, set("a", "1"), Result.OK, 1, 1);
+        Op failed = new Op(0, 1, set("b", "1"), UNCERTAIN_W, 2, 2);
+        assertEquals(List.of(), HistoryChecker.check(List.of(first, failed, new Op(1, 0, new Command.DbSize(), UNCERTAIN_D, 0, 2),
+                new Op(1, 1, new Command.DbSize(), new Result.Int(1), 0, 2)), 2));
+        assertEquals(1, HistoryChecker.check(List.of(first, failed, new Op(1, 0, new Command.DbSize(), new Result.Int(2), 0, 2)),
+                2).size());
+    }
+
+    private static Op info(long position, long commit, long pending, long failed, String keyspace) {
+        return new Op(1, 0, new Command.Info(java.util.Set.of()), bulk("# Persistence\r\nlast_assigned_seq:" + position
+                + "\r\ncommit_point:" + commit + "\r\npending_writes:" + pending + "\r\nread_only:" + (failed == 0 ? 0 : 1)
+                + "\r\nfailed_from_seq:" + failed + "\r\n\r\n# Keyspace\r\n" + keyspace), 0, position);
+    }
+
+    /** INFO shows the keys at its commit point, not at its position. */
+    @Test
+    void anInfoThatShowsPendingStateIsCaught() {
+        List<Op> writes = List.of(
+                new Op(0, 0, set("a", "1"), Result.OK, 1, 1),
+                new Op(0, 1, set("b", "1"), UNCERTAIN_W, 2, 2));
+        for (Op right : List.of(info(2, 1, 1, 0, "db0:keys=1,expires=0\r\n"), info(2, 0, 2, 0, ""),
+                info(2, 1, 0, 2, "db0:keys=1,expires=0\r\n"))) {
+            assertEquals(List.of(), HistoryChecker.check(List.of(writes.get(0), writes.get(1), right), 2));
+        }
+        for (Op wrong : List.of(
+                info(2, 1, 1, 0, "db0:keys=2,expires=0\r\n"), // counts the pending key
+                info(2, 1, 0, 0, "db0:keys=1,expires=0\r\n"), // hides the pending write
+                info(1, 1, 1, 0, "db0:keys=1,expires=0\r\n"), // a pending write that is not there
+                info(2, 2, 0, 0, "db0:keys=2,expires=0\r\n"), // a commit point past the failure
+                info(2, 0, 0, 2, ""))) {                      // read-only, but the commit point is not F - 1
+            List<String> problems = HistoryChecker.check(List.of(writes.get(0), writes.get(1), wrong), 2);
+            assertEquals(1, problems.size(), wrong + ": " + problems);
+        }
+    }
 }

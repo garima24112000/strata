@@ -1,9 +1,9 @@
 diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/ExecutorSettings.java b/engine/src/main/java/io/github/garima24112000/strata/engine/ExecutorSettings.java
-index 296f9d6..2205483 100644
+index 6e67ea0..2b81a8a 100644
 --- a/engine/src/main/java/io/github/garima24112000/strata/engine/ExecutorSettings.java
 +++ b/engine/src/main/java/io/github/garima24112000/strata/engine/ExecutorSettings.java
-@@ -22,7 +22,7 @@ public record ExecutorSettings(Clock clock, int sliceSize, int sliceInterval, in
-         long seed, Consumer<String> log) {
+@@ -23,7 +23,7 @@ public record ExecutorSettings(Clock clock, int sliceSize, int sliceInterval, in
+         long seed, Consumer<String> log, EngineInfo.Text info) {
  
      public static final int DEFAULT_SLICE_SIZE = 32;
 -    public static final int DEFAULT_SLICE_INTERVAL = 8;

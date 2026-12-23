@@ -9,6 +9,7 @@ import io.github.garima24112000.strata.protocol.ArrayValue;
 import io.github.garima24112000.strata.protocol.BulkString;
 import io.github.garima24112000.strata.protocol.ErrorValue;
 import io.github.garima24112000.strata.protocol.IntegerValue;
+import io.github.garima24112000.strata.protocol.NullArray;
 import io.github.garima24112000.strata.protocol.NullBulkString;
 import io.github.garima24112000.strata.protocol.RespValue;
 import io.github.garima24112000.strata.protocol.SimpleString;
@@ -30,7 +31,7 @@ import java.util.TreeMap;
  * else) and executor time; no client-side timing is used. It is the start of Section 7's history
  * checker, and is reusable: a history is just a list of {@link Op}s.
  *
- * <p>The state is per key (value, expiry). A write resolves a relative time with its own time; a
+ * <p>The state is per key (a string, a list of elements or a hash, and an expiry). A write resolves a relative time with its own time; a
  * command at (p, t) is judged on the state after writes 1..p with every value expired at t removed
  * (ADR-009, section 1).
  *
@@ -50,7 +51,17 @@ import java.util.TreeMap;
  *   <li>a read at (p, t) returns the state at (p, t); if a key it consulted was last written at or
  *       after F (whether or not that write has expired by t), it may only be {@code -UNCERTAIN} or
  *       the state at (F - 1, t) (a read served in read-only mode): never a value, or an absence,
- *       produced by a write at or after F. An {@code MGET} is one read of all its keys at one (p, t).
+ *       produced by a write at or after F. An {@code MGET} is one read of all its keys at one (p, t);
+ *   <li>a hash command is judged on the whole hash at its position, so an {@code HGETALL} that mixes two
+ *       positions matches neither; its pairs are compared as a set, a field given twice being an error;
+ *   <li>a push, a pop and {@code LRANGE} are judged on the whole list at their position (ADR-010), and
+ *       {@code -WRONGTYPE} is a fact about the value found there, so it depends on that value's write;
+ *   <li>{@code DBSIZE} depends on every write at or below its position; it lies between the live keys and the
+ *       live plus expired keys there, because the history does not say when an expired key was removed;
+ *   <li>{@code INFO} shows its own position as the last assigned seq, a commit point C at or below it (F - 1
+ *       once it reports the failure), and the keys of the state at C: committed state, never a pending write;
+ *   <li>counted over the whole history, whatever the states say: no element is returned by more pops
+ *       than the number of times it was pushed.
  * </ul>
  */
 final class HistoryChecker {
@@ -73,8 +84,23 @@ final class HistoryChecker {
         }
     }
 
-    /** A key's state: its value and expiry. */
-    private record Entry(byte[] value, long at) {
+    /** A key's state: a string, a list's elements or a hash's fields (the others are null), and the expiry. */
+    private record Entry(byte[] value, List<byte[]> list, TreeMap<Key, byte[]> hash, long at) {
+        Entry(byte[] value, long at) {
+            this(value, null, null, at);
+        }
+
+        Entry(List<byte[]> list, long at) {
+            this(null, list, null, at);
+        }
+
+        Entry(TreeMap<Key, byte[]> hash, long at) {
+            this(null, null, hash, at);
+        }
+
+        Entry withExpiry(long newAt) {
+            return new Entry(value, list, hash, newAt);
+        }
     }
 
     private final List<Op> ops;
@@ -139,6 +165,34 @@ final class HistoryChecker {
                 continue;
             }
             check(op);
+        }
+        checkPops();
+    }
+
+    /** No element comes out of more pops than pushes put it in; independent of the rebuilt states. */
+    private void checkPops() {
+        Map<Key, Integer> left = new HashMap<>(); // an element's bytes, as a map key
+        for (Op op : ops) {
+            if (op.command() instanceof Command.Push p && op.seq() != 0) {
+                for (byte[] e : p.elements()) {
+                    left.merge(Key.of(e), 1, Integer::sum);
+                }
+            }
+        }
+        for (Op op : ops) {
+            if (!(op.command() instanceof Command.Pop)) {
+                continue;
+            }
+            byte[][] popped = switch (op.received()) {
+                case Result.Bulk b -> new byte[][] {b.value()};
+                case Result.Array a -> a.values();
+                default -> new byte[0][];
+            };
+            for (byte[] e : popped) {
+                if (left.merge(Key.of(e), -1, Integer::sum) < 0) {
+                    problems.add(op + ": element " + Key.of(e) + " was popped more often than it was pushed");
+                }
+            }
         }
     }
 
@@ -219,6 +273,78 @@ final class HistoryChecker {
                     });
                 }
             }
+            case Command.Push p -> {
+                if (op.seq() != 0) {
+                    allowed.addAll(write(op, push(states.get((int) op.seq() - 1), p, op.time())));
+                } else {
+                    noSeq(op, allowed, List.of(p.key()), (state, t) -> push(state, p, t) instanceof Result.Err e ? e : null);
+                }
+            }
+            case Command.Pop p -> {
+                if (op.seq() != 0) {
+                    allowed.addAll(write(op, pop(states.get((int) op.seq() - 1), p, op.time())));
+                } else {
+                    noSeq(op, allowed, List.of(p.key()),
+                            (state, t) -> popChangesNothing(state, p, t) ? pop(state, p, t) : null);
+                }
+            }
+            case Command.ListRange r -> allowed.addAll(read(op, List.of(r.key()), (state, t) -> {
+                Entry e = live(state, r.key(), t);
+                return e != null && e.list() == null ? WRONG_TYPE
+                        : new Result.Array(range(e == null ? List.of() : e.list(), r.start(), r.stop()).toArray(byte[][]::new));
+            }));
+            case Command.ListLength n -> allowed.addAll(read(op, List.of(n.key()), (state, t) -> {
+                Entry e = live(state, n.key(), t);
+                return e == null ? new Result.Int(0) : e.list() == null ? WRONG_TYPE : new Result.Int(e.list().size());
+            }));
+            case Command.HashSet s -> {
+                if (op.seq() != 0) {
+                    allowed.addAll(write(op, hashSet(states.get((int) op.seq() - 1), s, op.time())));
+                } else {
+                    noSeq(op, allowed, List.of(s.key()), (state, t) -> hashSet(state, s, t) instanceof Result.Err e ? e : null);
+                }
+            }
+            case Command.HashDelete d -> {
+                if (op.seq() != 0) {
+                    allowed.addAll(write(op, hashDelete(states.get((int) op.seq() - 1), d, op.time())));
+                } else {
+                    noSeq(op, allowed, List.of(d.key()), (state, t) -> {
+                        Result r = hashDelete(state, d, t);
+                        return r instanceof Result.Err || r.equals(new Result.Int(0)) ? r : null;
+                    });
+                }
+            }
+            case Command.HashGet g -> allowed.addAll(read(op, List.of(g.key()), (state, t) -> {
+                Entry e = live(state, g.key(), t);
+                byte[] value = e == null || e.hash() == null ? null : e.hash().get(g.field());
+                return e != null && e.hash() == null ? WRONG_TYPE : value == null ? Result.NIL : new Result.Bulk(value);
+            }));
+            case Command.HashGetAll g -> allowed.addAll(read(op, List.of(g.key()), (state, t) -> {
+                Entry e = live(state, g.key(), t);
+                if (e != null && e.hash() == null) {
+                    return WRONG_TYPE;
+                }
+                List<byte[]> all = new ArrayList<>();
+                if (e != null) {
+                    e.hash().forEach((field, value) -> {
+                        all.add(field.toByteArray());
+                        all.add(value);
+                    });
+                }
+                return new Result.Array(all.toArray(byte[][]::new));
+            }));
+            case Command.HashLength n -> allowed.addAll(read(op, List.of(n.key()), (state, t) -> {
+                Entry e = live(state, n.key(), t);
+                return e == null ? new Result.Int(0) : e.hash() == null ? WRONG_TYPE : new Result.Int(e.hash().size());
+            }));
+            case Command.DbSize d -> {
+                dbSize(op);
+                return;
+            }
+            case Command.Info i -> {
+                info(op);
+                return;
+            }
             case Command.Mset m -> allowed.addAll(write(op, Result.OK)); // always a seq, like a plain SET
             case Command.Mget m -> allowed.addAll(read(op, m.keys(), (state, t) -> {
                 byte[][] values = new byte[m.keys().size()][];
@@ -230,7 +356,7 @@ final class HistoryChecker {
             }));
             case Command.Get g -> allowed.addAll(read(op, List.of(g.key()), (state, t) -> {
                 Entry e = live(state, g.key(), t);
-                return e == null ? Result.NIL : new Result.Bulk(e.value());
+                return e == null ? Result.NIL : e.value() == null ? WRONG_TYPE : new Result.Bulk(e.value());
             }));
             case Command.Exists x -> allowed.addAll(read(op, x.keys(),
                     (state, t) -> new Result.Int(x.keys().stream().filter(k -> live(state, k, t) != null).count())));
@@ -247,10 +373,59 @@ final class HistoryChecker {
             }));
         }
         allowed.remove(null);
-        if (!allowed.contains(op.received())) {
+        Result received = op.command() instanceof Command.HashGetAll ? inFieldOrder(op.received()) : op.received();
+        if (!allowed.contains(received)) {
             problems.add("client " + op.client() + " command " + op.index() + " " + describe(op.command()) + " at seq "
                     + op.seq() + ", position " + op.position() + ", time " + op.time() + ": received " + op.received()
                     + ", expected one of " + allowed);
+        }
+    }
+
+    /** Whether {@code n} may be the number of keys in {@code state} at {@code t}: expired ones may be counted or not. */
+    private static boolean countsKeys(Map<Key, Entry> state, long t, long n) {
+        return state.keySet().stream().filter(k -> live(state, k, t) != null).count() <= n && n <= state.size();
+    }
+
+    private void dbSize(Op op) {
+        boolean afterFailure = failure != 0 && op.position() >= failure;
+        Map<Key, Entry> state = states.get((int) (afterFailure ? failure - 1 : op.position()));
+        Result uncertain = new Result.Err("UNCERTAIN persistence failed at seq " + failure
+                + "; this reply depended on a write at or after it");
+        if (op.received() instanceof Result.Int(long n) && countsKeys(state, op.time(), n)
+                || afterFailure && op.received().equals(uncertain)) {
+            return;
+        }
+        long live = state.keySet().stream().filter(k -> live(state, k, op.time()) != null).count();
+        problems.add("client " + op.client() + " command " + op.index() + " DBSIZE at position " + op.position() + ", time "
+                + op.time() + ": received " + op.received() + ", expected " + live + " to " + state.size()
+                + (afterFailure ? ", or " + uncertain : ""));
+    }
+
+    private void info(Op op) {
+        String where = "client " + op.client() + " command " + op.index() + " INFO at position " + op.position() + ": ";
+        if (!(op.received() instanceof Result.Bulk(byte[] text))) {
+            problems.add(where + "received " + op.received());
+            return;
+        }
+        Map<String, String> fields = new HashMap<>();
+        new String(text, StandardCharsets.UTF_8).lines().filter(l -> l.contains(":"))
+                .forEach(l -> fields.put(l.substring(0, l.indexOf(':')), l.substring(l.indexOf(':') + 1)));
+        long last = Long.parseLong(fields.get("last_assigned_seq"));
+        long commit = Long.parseLong(fields.get("commit_point"));
+        long pending = Long.parseLong(fields.get("pending_writes"));
+        long failed = Long.parseLong(fields.get("failed_from_seq"));
+        boolean readOnly = fields.get("read_only").equals("1");
+        if (last != op.position() || commit > last || (failed != 0 && failed != failure) || readOnly != (failed != 0)
+                || pending != (readOnly ? 0 : last - commit) || (readOnly && commit != failure - 1)
+                || (failure != 0 && commit >= failure)) {
+            problems.add(where + "its persistence fields do not fit the history: " + fields);
+            return;
+        }
+        String db0 = fields.getOrDefault("db0", "keys=0,expires=0"); // an empty database has no line
+        long keys = Long.parseLong(db0.substring("keys=".length(), db0.indexOf(',')));
+        if (!countsKeys(states.get((int) commit), op.time(), keys)) {
+            problems.add(where + "it shows " + db0 + ", but " + states.get((int) commit).size()
+                    + " keys, live or expired, are in the state at its commit point " + commit);
         }
     }
 
@@ -355,6 +530,9 @@ final class HistoryChecker {
     private static Result incr(Map<Key, Entry> state, Command.Incr c, long t) {
         Entry e = live(state, c.key(), t);
         long current = 0;
+        if (e != null && e.value() == null) {
+            return WRONG_TYPE;
+        }
         if (e != null) {
             if (!StrictInteger.isValid(e.value())) {
                 return new Result.Err(NOT_AN_INTEGER);
@@ -366,6 +544,96 @@ final class HistoryChecker {
         } catch (ArithmeticException overflow) {
             return new Result.Err(OVERFLOW);
         }
+    }
+
+    static final Result WRONG_TYPE = new Result.Err("WRONGTYPE Operation against a key holding the wrong kind of value");
+
+    /** A push's reply on {@code state} at {@code t}: the new length, or the error (ADR-010, section 5). */
+    private static Result push(Map<Key, Entry> state, Command.Push p, long t) {
+        Entry e = live(state, p.key(), t);
+        if (e != null && e.list() == null) {
+            return WRONG_TYPE;
+        }
+        return new Result.Int((e == null ? 0 : e.list().size()) + p.elements().length);
+    }
+
+    /** What a pop removes from {@code list}, in pop order. */
+    private static List<byte[]> popped(List<byte[]> list, Command.Pop p) {
+        List<byte[]> order = p.left() ? list : list.reversed();
+        return order.subList(0, (int) Math.min(order.size(), p.count() == Command.Pop.NO_COUNT ? 1 : p.count()));
+    }
+
+    /** A pop's reply on {@code state} at {@code t}. */
+    private static Result pop(Map<Key, Entry> state, Command.Pop p, long t) {
+        Entry e = live(state, p.key(), t);
+        boolean counted = p.count() != Command.Pop.NO_COUNT;
+        if (e == null) {
+            return counted ? Result.NIL_ARRAY : Result.NIL;
+        }
+        if (e.list() == null) {
+            return WRONG_TYPE;
+        }
+        List<byte[]> out = popped(e.list(), p);
+        return counted ? new Result.Array(out.toArray(byte[][]::new)) : new Result.Bulk(out.get(0));
+    }
+
+    /** {@code HSET}'s reply on {@code state} at {@code t}: how many fields it adds, or the error. */
+    private static Result hashSet(Map<Key, Entry> state, Command.HashSet s, long t) {
+        Entry e = live(state, s.key(), t);
+        if (e != null && e.hash() == null) {
+            return WRONG_TYPE;
+        }
+        Set<Key> added = new HashSet<>(List.of(s.fields()));
+        if (e != null) {
+            added.removeAll(e.hash().keySet());
+        }
+        return new Result.Int(added.size());
+    }
+
+    /** {@code HDEL}'s reply on {@code state} at {@code t}: how many fields it removes, or the error. */
+    private static Result hashDelete(Map<Key, Entry> state, Command.HashDelete d, long t) {
+        Entry e = live(state, d.key(), t);
+        if (e != null && e.hash() == null) {
+            return WRONG_TYPE;
+        }
+        Set<Key> removed = new HashSet<>(d.fields());
+        removed.retainAll(e == null ? Set.of() : e.hash().keySet());
+        return new Result.Int(removed.size());
+    }
+
+    /** {@code HGETALL}'s reply with its pairs sorted by field; anything that is not a set of pairs stays as it is. */
+    private static Result inFieldOrder(Result received) {
+        if (!(received instanceof Result.Array a) || a.size() % 2 != 0) {
+            return received;
+        }
+        TreeMap<Key, byte[]> pairs = new TreeMap<>();
+        for (int i = 0; i < a.size(); i += 2) {
+            if (a.values()[i] == null || pairs.put(Key.of(a.values()[i]), a.values()[i + 1]) != null) {
+                return received; // a nil field, or one given twice
+            }
+        }
+        List<byte[]> all = new ArrayList<>();
+        pairs.forEach((field, value) -> {
+            all.add(field.toByteArray());
+            all.add(value);
+        });
+        return new Result.Array(all.toArray(byte[][]::new));
+    }
+
+    private static boolean popChangesNothing(Map<Key, Entry> state, Command.Pop p, long t) {
+        Entry e = live(state, p.key(), t);
+        return e == null || e.list() == null || p.count() == 0;
+    }
+
+    /** {@code LRANGE}: the elements whose place lies between the two ends, negative ones counted from the end. */
+    private static List<byte[]> range(List<byte[]> list, long start, long stop) {
+        List<byte[]> out = new ArrayList<>();
+        for (int i = 0; i < list.size(); i++) {
+            if (i >= (start < 0 ? start + list.size() : start) && i <= (stop < 0 ? stop + list.size() : stop)) {
+                out.add(list.get(i));
+            }
+        }
+        return out;
     }
 
     private static boolean inRange(long amount, Command.TimeUnit unit, long now) {
@@ -409,6 +677,10 @@ final class HistoryChecker {
             }
             case Command.Del d -> d.keys().stream().anyMatch(k -> live(state, k, t) != null) ? null : "no key is present";
             case Command.Incr c -> incr(state, c, t) instanceof Result.Err err ? "the counter fails: " + err.text() : null;
+            case Command.Push p -> push(state, p, t) instanceof Result.Err ? "the key holds another type" : null;
+            case Command.Pop p -> popChangesNothing(state, p, t) ? "there is nothing to pop" : null;
+            case Command.HashSet s -> hashSet(state, s, t) instanceof Result.Err ? "the key holds another type" : null;
+            case Command.HashDelete d -> hashDelete(state, d, t) instanceof Result.Int(long n) && n > 0 ? null : "no field to remove";
             default -> null;
         };
     }
@@ -420,6 +692,10 @@ final class HistoryChecker {
             case Command.Expire x -> List.of(x.key());
             case Command.Persist p -> List.of(p.key());
             case Command.Incr c -> List.of(c.key());
+            case Command.Push p -> List.of(p.key());
+            case Command.Pop p -> List.of(p.key());
+            case Command.HashSet s -> List.of(s.key());
+            case Command.HashDelete d -> List.of(d.key());
             case Command.Mset m -> m.pairs().stream().map(Command.Mset.Pair::key).distinct().toList();
             case Command.Del d -> d.keys().stream().distinct().filter(k -> live(state, k, w.time()) != null).toList();
             default -> throw new IllegalArgumentException("not a write: " + w.command());
@@ -431,7 +707,11 @@ final class HistoryChecker {
         switch (w.command()) {
             case Command.Set s -> state.put(s.key(), new Entry(s.value(),
                     s.ttl() == 0 ? Expiry.NONE : at(s.ttl(), s.unit(), w.time())));
-            case Command.Del d -> d.keys().forEach(state::remove);
+            case Command.Del d -> d.keys().forEach(k -> {
+                if (live(state, k, w.time()) != null) { // an expired key is absent to DEL, and may still be counted
+                    state.remove(k);
+                }
+            });
             case Command.Mset m -> m.pairs().forEach(p -> state.put(p.key(), new Entry(p.value(), Expiry.NONE))); // the last value wins
             case Command.Expire x -> {
                 long at = at(x.amount(), x.unit(), w.time());
@@ -439,13 +719,13 @@ final class HistoryChecker {
                 if (at <= w.time()) {
                     state.remove(x.key());
                 } else if (e != null) {
-                    state.put(x.key(), new Entry(e.value(), at));
+                    state.put(x.key(), e.withExpiry(at));
                 }
             }
             case Command.Persist p -> {
                 Entry e = state.get(p.key());
                 if (e != null) {
-                    state.put(p.key(), new Entry(e.value(), Expiry.NONE));
+                    state.put(p.key(), e.withExpiry(Expiry.NONE));
                 }
             }
             case Command.Incr c -> {
@@ -455,6 +735,55 @@ final class HistoryChecker {
                 }
                 state.put(c.key(), new Entry(Long.toString(value).getBytes(StandardCharsets.US_ASCII),
                         e == null ? Expiry.NONE : e.at())); // the expiry is kept
+            }
+            case Command.Push p -> {
+                Entry e = live(state, p.key(), w.time());
+                if (e != null && e.list() == null) {
+                    return; // noChange reported its seq
+                }
+                List<byte[]> list = new ArrayList<>(e == null ? List.of() : e.list());
+                for (byte[] element : p.elements()) {
+                    list.add(p.left() ? 0 : list.size(), element);
+                }
+                state.put(p.key(), new Entry(list, e == null ? Expiry.NONE : e.at()));
+            }
+            case Command.Pop p -> {
+                if (popChangesNothing(state, p, w.time())) {
+                    return; // noChange reported its seq
+                }
+                Entry e = state.get(p.key());
+                int n = popped(e.list(), p).size();
+                int size = e.list().size();
+                List<byte[]> rest = new ArrayList<>(p.left() ? e.list().subList(n, size) : e.list().subList(0, size - n));
+                if (rest.isEmpty()) {
+                    state.remove(p.key()); // the pop that empties a list deletes the key
+                } else {
+                    state.put(p.key(), new Entry(rest, e.at()));
+                }
+            }
+            case Command.HashSet s -> {
+                Entry e = live(state, s.key(), w.time());
+                if (e != null && e.hash() == null) {
+                    return; // noChange reported its seq
+                }
+                TreeMap<Key, byte[]> hash = new TreeMap<>(e == null ? Map.of() : e.hash());
+                for (int i = 0; i < s.fields().length; i++) {
+                    hash.put(s.fields()[i], s.values()[i]); // the last value wins
+                }
+                state.put(s.key(), new Entry(hash, e == null ? Expiry.NONE : e.at()));
+            }
+            case Command.HashDelete d -> {
+                Entry e = live(state, d.key(), w.time());
+                if (e == null || e.hash() == null) {
+                    return; // noChange reported its seq
+                }
+                TreeMap<Key, byte[]> hash = new TreeMap<>(e.hash());
+                d.fields().forEach(hash::remove);
+                if (hash.isEmpty()) {
+                    state.remove(d.key()); // the last field takes the key with it
+                } else {
+                    state.put(d.key(), new Entry(hash, e.at()));
+                }
             }
             default -> throw new IllegalArgumentException("not a write: " + w.command());
         }
@@ -467,6 +796,7 @@ final class HistoryChecker {
             case ErrorValue e -> new Result.Err(new String(e.toByteArray(), StandardCharsets.ISO_8859_1));
             case BulkString b -> new Result.Bulk(b.toByteArray());
             case NullBulkString n -> Result.NIL;
+            case NullArray n -> Result.NIL_ARRAY;
             case IntegerValue i -> new Result.Int(i.value());
             case ArrayValue a -> {
                 byte[][] values = new byte[a.size()][];
@@ -499,6 +829,24 @@ final class HistoryChecker {
             case Command.Mget m -> "MGET " + m.keys();
             case Command.Mset m -> "MSET " + m.pairs().stream()
                     .map(p -> p.key() + " " + new String(p.value(), StandardCharsets.UTF_8)).toList();
+            case Command.Push p -> (p.left() ? "LPUSH " : "RPUSH ") + p.key() + " "
+                    + java.util.Arrays.stream(p.elements()).map(e -> new String(e, StandardCharsets.UTF_8)).toList();
+            case Command.Pop p -> (p.left() ? "LPOP " : "RPOP ") + p.key() + (p.count() == Command.Pop.NO_COUNT ? "" : " " + p.count());
+            case Command.ListRange r -> "LRANGE " + r.key() + " " + r.start() + " " + r.stop();
+            case Command.ListLength n -> "LLEN " + n.key();
+            case Command.HashSet s -> {
+                StringBuilder b = new StringBuilder("HSET " + s.key());
+                for (int i = 0; i < s.fields().length; i++) {
+                    b.append(' ').append(s.fields()[i]).append(' ').append(new String(s.values()[i], StandardCharsets.UTF_8));
+                }
+                yield b.toString();
+            }
+            case Command.HashDelete d -> "HDEL " + d.key() + " " + d.fields();
+            case Command.HashGet g -> "HGET " + g.key() + " " + g.field();
+            case Command.HashGetAll g -> "HGETALL " + g.key();
+            case Command.HashLength n -> "HLEN " + n.key();
+            case Command.DbSize d -> "DBSIZE";
+            case Command.Info i -> "INFO " + i.sections();
             case Command.Ping p -> "PING";
             case Command.Echo e -> "ECHO";
             case Command.Quit q -> "QUIT";

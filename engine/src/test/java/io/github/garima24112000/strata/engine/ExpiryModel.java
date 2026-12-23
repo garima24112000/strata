@@ -10,7 +10,9 @@ import java.util.TreeMap;
 
 /**
  * A plain sequential model of ADR-003 with ADR-009's time and expiry, written from the ADRs' text,
- * not from the engine. Keys and values are strings; an entry is a value with an expiry ({@code at},
+ * not from the engine. Keys and elements are strings; an
+ * entry is a string, a list of strings or a hash (ADR-010), written whole by every write that changes it,
+ * with an expiry ({@code at},
  * or {@link #NONE}); results are the text a client would see. The model keeps its own floored time:
  * each command reads the clock once.
  *
@@ -25,7 +27,28 @@ final class ExpiryModel {
     record Out(String text, long seq, long position, long time) {
     }
 
-    record Entry(String value, long at) {
+    /** A string ({@code value}), a list ({@code list}) or a hash ({@code hash}); the others are null. */
+    record Entry(String value, List<String> list, Map<String, String> hash, long at) {
+        Entry(String value, List<String> list, long at) {
+            this(value, list, null, at);
+        }
+
+        Entry(Map<String, String> hash, long at) {
+            this(null, null, hash, at);
+        }
+
+        Entry(String value, long at) {
+            this(value, null, at);
+        }
+
+        Entry withExpiry(long newAt) {
+            return new Entry(value, list, hash, newAt);
+        }
+
+        String shown() {
+            return list != null ? list.toString() : hash != null ? new TreeMap<>(hash).toString() : value;
+        }
+
         boolean liveAt(long t) {
             return at == NONE || t <= at;
         }
@@ -59,6 +82,12 @@ final class ExpiryModel {
     boolean sawCounterError;
     boolean sawCounterKeepingAnExpiry;
     boolean sawMsetRepeatedKey;
+    boolean sawWrongType;
+    boolean sawListEmptied;
+    boolean sawPopOfAPendingList;
+    boolean sawHashEmptied;
+    boolean sawReadOfAPendingHash;
+    boolean sawDbsizeOfPendingKeys;
 
     ExpiryModel(int sessions, long start) {
         this.now = start;
@@ -102,6 +131,9 @@ final class ExpiryModel {
     void get(long clock, int session, String key) {
         read(clock);
         Seen seen = see(key);
+        if (wrongType(session, seen, Kind.STRING)) {
+            return;
+        }
         add(session, new Slot(seen.live() == null ? "$nil" : "$" + seen.live().value(), seen.seq(), 0, last, now));
     }
 
@@ -156,7 +188,7 @@ final class ExpiryModel {
         }
         long at = now + ms;
         Map<String, Entry> effects = new LinkedHashMap<>();
-        effects.put(key, at <= now ? null : new Entry(seen.live().value(), at));
+        effects.put(key, at <= now ? null : seen.live().withExpiry(at));
         long seq = write(session, effects);
         add(session, new Slot(":1", seq, seq, seq, now));
     }
@@ -173,7 +205,7 @@ final class ExpiryModel {
             add(session, new Slot(":0", seen.seq(), 0, last, now));
             return;
         }
-        long seq = write(session, Map.of(key, new Entry(seen.live().value(), NONE)));
+        long seq = write(session, Map.of(key, seen.live().withExpiry(NONE)));
         add(session, new Slot(":1", seq, seq, seq, now));
     }
 
@@ -205,6 +237,9 @@ final class ExpiryModel {
             return;
         }
         Seen seen = see(key);
+        if (wrongType(session, seen, Kind.STRING)) {
+            return;
+        }
         long current = 0;
         if (seen.live() != null) {
             Long parsed = strictInteger(seen.live().value());
@@ -264,10 +299,189 @@ final class ExpiryModel {
         long dependency = 0;
         for (int i = 0; i < keys.size(); i++) {
             Seen seen = see(keys.get(i));
-            text.append(i == 0 ? "" : ",").append(seen.live() == null ? "$nil" : "$" + seen.live().value());
+            text.append(i == 0 ? "" : ",").append(seen.live() == null || seen.live().value() == null ? "$nil" : "$" + seen.live().value());
             dependency = Math.max(dependency, seen.seq());
         }
         add(session, new Slot(text.append("]").toString(), dependency, 0, last, now));
+    }
+
+    private enum Kind { STRING, LIST, HASH }
+
+    /** ADR-010, G-2: the error depends on the value it found. */
+    private boolean wrongType(int session, Seen seen, Kind want) {
+        if (seen.live() == null || (want == Kind.STRING ? seen.live().value() != null
+                : want == Kind.LIST ? seen.live().list() != null : seen.live().hash() != null)) {
+            return false;
+        }
+        sawWrongType = true;
+        add(session, new Slot("-WRONGTYPE Operation against a key holding the wrong kind of value", seen.seq(), 0, last, now));
+        return true;
+    }
+
+    /** LPUSH or RPUSH: the list keeps its expiry; a new list has none. */
+    void push(long clock, int session, String key, boolean left, List<String> elements) {
+        read(clock);
+        if (failure != 0) {
+            add(session, new Slot(readOnly(failure), 0, 0, last, now));
+            return;
+        }
+        Seen seen = see(key);
+        if (wrongType(session, seen, Kind.LIST)) {
+            return;
+        }
+        List<String> list = new ArrayList<>(seen.live() == null ? List.of() : seen.live().list());
+        for (String e : elements) {
+            list.add(left ? 0 : list.size(), e);
+        }
+        long seq = write(session, Map.of(key, new Entry(null, List.copyOf(list), seen.live() == null ? NONE : seen.live().at())));
+        add(session, new Slot(":" + list.size(), seq, seq, seq, now));
+    }
+
+    /** LPOP or RPOP; {@code count} -1 for none. A pop that empties the list deletes the key. */
+    void pop(long clock, int session, String key, boolean left, long count) {
+        read(clock);
+        if (failure != 0) {
+            add(session, new Slot(readOnly(failure), 0, 0, last, now));
+            return;
+        }
+        Seen seen = see(key);
+        if (wrongType(session, seen, Kind.LIST)) {
+            return;
+        }
+        if (seen.live() == null || count == 0) {
+            sawNoOpWrite = true;
+            add(session, new Slot(seen.live() != null ? "*[]" : count == -1 ? "$nil" : "*nil", seen.seq(), 0, last, now));
+            return;
+        }
+        List<String> list = new ArrayList<>(seen.live().list());
+        List<String> popped = new ArrayList<>();
+        while (!list.isEmpty() && popped.size() < Math.max(1, count)) {
+            popped.add("$" + list.remove(left ? 0 : list.size() - 1));
+        }
+        sawListEmptied |= list.isEmpty();
+        sawPopOfAPendingList |= seen.seq() != 0;
+        Map<String, Entry> effects = new LinkedHashMap<>();
+        effects.put(key, list.isEmpty() ? null : new Entry(null, List.copyOf(list), seen.live().at()));
+        long seq = write(session, effects);
+        add(session, new Slot(count == -1 ? popped.get(0) : "*[" + String.join(",", popped) + "]", seq, seq, seq, now));
+    }
+
+    /** LRANGE: every index of the list that lies between the two ends, negative ones counted from the end. */
+    void lrange(long clock, int session, String key, long start, long stop) {
+        read(clock);
+        Seen seen = see(key);
+        if (wrongType(session, seen, Kind.LIST)) {
+            return;
+        }
+        List<String> list = seen.live() == null ? List.of() : seen.live().list();
+        List<String> shown = new ArrayList<>();
+        for (int i = 0; i < list.size(); i++) {
+            if (i >= (start < 0 ? start + list.size() : start) && i <= (stop < 0 ? stop + list.size() : stop)) {
+                shown.add("$" + list.get(i));
+            }
+        }
+        add(session, new Slot("*[" + String.join(",", shown) + "]", seen.seq(), 0, last, now));
+    }
+
+    void llen(long clock, int session, String key) {
+        read(clock);
+        Seen seen = see(key);
+        if (wrongType(session, seen, Kind.LIST)) {
+            return;
+        }
+        add(session, new Slot(":" + (seen.live() == null ? 0 : seen.live().list().size()), seen.seq(), 0, last, now));
+    }
+
+    /** HSET: counts the fields the hash did not have; always a write; the hash keeps its expiry. */
+    void hset(long clock, int session, String key, List<String> fields, List<String> values) {
+        read(clock);
+        if (failure != 0) {
+            add(session, new Slot(readOnly(failure), 0, 0, last, now));
+            return;
+        }
+        Seen seen = see(key);
+        if (wrongType(session, seen, Kind.HASH)) {
+            return;
+        }
+        Map<String, String> hash = new TreeMap<>(seen.live() == null ? Map.of() : seen.live().hash());
+        int before = hash.size();
+        for (int i = 0; i < fields.size(); i++) {
+            hash.put(fields.get(i), values.get(i));
+        }
+        long seq = write(session, Map.of(key, new Entry(hash, seen.live() == null ? NONE : seen.live().at())));
+        add(session, new Slot(":" + (hash.size() - before), seq, seq, seq, now));
+    }
+
+    /** HDEL: removing nothing is a read; removing the last field deletes the key. */
+    void hdel(long clock, int session, String key, List<String> fields) {
+        read(clock);
+        if (failure != 0) {
+            add(session, new Slot(readOnly(failure), 0, 0, last, now));
+            return;
+        }
+        Seen seen = see(key);
+        if (wrongType(session, seen, Kind.HASH)) {
+            return;
+        }
+        Map<String, String> hash = new TreeMap<>(seen.live() == null ? Map.of() : seen.live().hash());
+        int before = hash.size();
+        hash.keySet().removeAll(fields);
+        if (hash.size() == before) {
+            sawNoOpWrite = true;
+            add(session, new Slot(":0", seen.seq(), 0, last, now));
+            return;
+        }
+        sawHashEmptied |= hash.isEmpty();
+        Map<String, Entry> effects = new LinkedHashMap<>();
+        effects.put(key, hash.isEmpty() ? null : new Entry(hash, seen.live().at()));
+        long seq = write(session, effects);
+        add(session, new Slot(":" + (before - hash.size()), seq, seq, seq, now));
+    }
+
+    void hget(long clock, int session, String key, String field) {
+        read(clock);
+        Seen seen = see(key);
+        if (wrongType(session, seen, Kind.HASH)) {
+            return;
+        }
+        String value = seen.live() == null ? null : seen.live().hash().get(field);
+        add(session, new Slot(value == null ? "$nil" : "$" + value, seen.seq(), 0, last, now));
+    }
+
+    /** HGETALL: the pairs in field order, marked "*{": the engine's order is not defined. */
+    void hgetall(long clock, int session, String key) {
+        read(clock);
+        Seen seen = see(key);
+        if (wrongType(session, seen, Kind.HASH)) {
+            return;
+        }
+        sawReadOfAPendingHash |= seen.seq() != 0 && seen.live() != null;
+        add(session, new Slot("*" + (seen.live() == null ? "{}" : seen.live().shown()), seen.seq(), 0, last, now));
+    }
+
+    void hlen(long clock, int session, String key) {
+        read(clock);
+        Seen seen = see(key);
+        if (wrongType(session, seen, Kind.HASH)) {
+            return;
+        }
+        add(session, new Slot(":" + (seen.live() == null ? 0 : seen.live().hash().size()), seen.seq(), 0, last, now));
+    }
+
+    /**
+     * DBSIZE (ADR-010, section 7): the keys after every write so far, expired ones that are still there
+     * included; it depends on every pending write. Between two steps the engine may have removed entries
+     * the removal rule allows, so the reply is a range, "#least..most".
+     */
+    void dbsize(long clock, int session) {
+        read(clock);
+        Map<String, Entry> after = new TreeMap<>(committed);
+        pending.forEach(w -> w.effects().forEach(after::put));
+        long most = after.values().stream().filter(java.util.Objects::nonNull).count();
+        long removable = committed.keySet().stream().filter(k -> removable(k, pendingSnapshot())).count();
+        sawDbsizeOfPendingKeys |= pending.stream().anyMatch(w -> w.effects().entrySet().stream()
+                .anyMatch(e -> (e.getValue() == null) == committed.containsKey(e.getKey())));
+        add(session, new Slot("#" + (most - removable) + ".." + most, pending.isEmpty() ? 0 : last, 0, last, now));
     }
 
     void ping(long clock, int session) {
@@ -346,7 +560,7 @@ final class ExpiryModel {
     Map<String, String> overlay() {
         Map<String, String> latest = new TreeMap<>();
         for (Write w : pending) {
-            w.effects().forEach((k, e) -> latest.put(k, w.seq() + "=" + (e == null ? "null@-" : e.value() + "@" + at(e.at()))));
+            w.effects().forEach((k, e) -> latest.put(k, w.seq() + "=" + (e == null ? "null@-" : e.shown() + "@" + at(e.at()))));
         }
         return latest;
     }
@@ -356,7 +570,7 @@ final class ExpiryModel {
         Map<String, String> visible = new TreeMap<>();
         committed.forEach((k, e) -> {
             if (e.liveAt(now)) {
-                visible.put(k, e.value() + "@" + at(e.at()));
+                visible.put(k, e.shown() + "@" + at(e.at()));
             }
         });
         return visible;

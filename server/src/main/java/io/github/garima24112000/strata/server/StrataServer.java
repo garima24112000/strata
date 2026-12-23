@@ -1,8 +1,9 @@
 package io.github.garima24112000.strata.server;
 
 import io.github.garima24112000.strata.engine.CommandExecutor;
-import io.github.garima24112000.strata.engine.ExecutorSettings;
 import io.github.garima24112000.strata.engine.CommitStage;
+import io.github.garima24112000.strata.engine.EngineInfo;
+import io.github.garima24112000.strata.engine.ExecutorSettings;
 import io.github.garima24112000.strata.engine.StoreView;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -47,6 +48,8 @@ public final class StrataServer implements AutoCloseable {
     private final AtomicBoolean stopStarted = new AtomicBoolean();
     private final AtomicBoolean fatalSeen = new AtomicBoolean();
     private final CompletableFuture<Void> terminated = new CompletableFuture<>();
+    private final long startedNanos = System.nanoTime();
+    private final int port;
     private volatile boolean shuttingDown;
     private volatile boolean executorStopped;
 
@@ -58,7 +61,8 @@ public final class StrataServer implements AutoCloseable {
         this.observer = observer;
         this.layer = config.connectionLayer() == ServerConfig.Layer.EVENT_LOOP ? new EventLoop(this) : ThreadConnection.LAYER;
         this.credits = new Credits(config.inboxSlots(), config.pendingWriteBytes(), config.maxConnections());
-        this.executor = new CommandExecutor(stage, this::fatal, settings);
+        this.executor = new CommandExecutor(stage, this::fatal, settings.withInfo(
+                (command, engine) -> InfoReport.render(command.sections(), facts(), engine)));
         this.listener = ServerSocketChannel.open();
         try {
             listener.bind(new InetSocketAddress(config.bind(), config.port()), 511);
@@ -70,6 +74,7 @@ public final class StrataServer implements AutoCloseable {
             log.warn("listening on " + config.bind().getHostAddress() + ", beyond this machine: Strata has no "
                     + "authentication and no TLS, so anyone who can reach this address can read and change every key");
         }
+        this.port = address().getPort();
         executor.start();
         layer.start();
         this.acceptor = new Acceptor(listener::accept, this::accepted, log, new RealClock(), this::fatal);
@@ -115,6 +120,12 @@ public final class StrataServer implements AutoCloseable {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /** The server's part of {@code INFO}. Called on the executor thread; {@code snapshot} only takes a short lock. */
+    private InfoReport.ServerFacts facts() {
+        return new InfoReport.ServerFacts(config, port, (System.nanoTime() - startedNanos) / 1_000_000_000L,
+                credits.snapshot().connections(), connectionIds.get());
     }
 
     /** The connection layer (tests). */
@@ -254,7 +265,7 @@ public final class StrataServer implements AutoCloseable {
                     c.close("shutdown timeout: unsent replies are dropped");
                 }
                 if (!credits.awaitIdle(Duration.ofSeconds(2))) {
-                    log.warn("shutdown: connections still registered after the timeout: " + credits.snapshot());
+                    log.warn("shutdown: connections still registered: " + credits.snapshot());
                 }
             }
             layer.stop(Duration.ofSeconds(2));

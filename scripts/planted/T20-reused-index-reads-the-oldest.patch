@@ -1,0 +1,19 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/PendingList.java b/engine/src/main/java/io/github/garima24112000/strata/engine/PendingList.java
+index 7ab030b..648024d 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/PendingList.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/PendingList.java
+@@ -175,6 +175,14 @@ final class PendingList {
+             committed.range(key, generation, a, b, out, (int) (a - from));
+         }
+         copyRuns(right, from, to, out);
++        CommittedStore.Found found = committed.find(key); // the older element at an index wins
++        if (found != null && found.list() != null && found.list().generation() == generation) {
++            long c = Math.max(from, found.list().head());
++            long d = Math.min(to, found.list().tail());
++            if (c < d) {
++                committed.range(key, generation, c, d, out, (int) (c - from));
++            }
++        }
+         return out;
+     }
+ 

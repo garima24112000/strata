@@ -598,7 +598,7 @@ the budgets' interaction (the command budget must stay well below the reply budg
 - `LayerBugTest` (both servers): a bug in the connection layer stops the server, and `close()`
   then returns at once. `EventLoopDeathTest`: after the loop's thread died, a connection's
   `stopAdmitting`, `awaitAdmissionStopped` and `close`, the layer's `stop` and the server's
-  `close` return at once.
+  `close` return at once; so does a server `close` that had already begun when the loop died (step 5.5, journal).
 - `BackpressureTest.largeValuesReadNormallyAreNotCutOff` (both servers) samples direct memory while
   four 64 MiB replies are written: it must grow by less than 16 MiB.
 - `LoopTurnBudgetTest`: with the loop thread held while the client's bytes reach the server's

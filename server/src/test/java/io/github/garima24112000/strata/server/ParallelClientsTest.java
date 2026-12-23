@@ -4,7 +4,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.garima24112000.strata.engine.Command;
+import io.github.garima24112000.strata.engine.CommitRecord;
 import io.github.garima24112000.strata.engine.ControllableCommitStage;
+import io.github.garima24112000.strata.engine.Effect;
+import io.github.garima24112000.strata.engine.Key;
+import io.github.garima24112000.strata.engine.ListHeader;
 import io.github.garima24112000.strata.engine.Reply;
 import io.github.garima24112000.strata.engine.Result;
 import io.github.garima24112000.strata.protocol.ArrayValue;
@@ -13,6 +17,7 @@ import io.github.garima24112000.strata.protocol.RespValue;
 import io.github.garima24112000.strata.server.HistoryChecker.Op;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -33,14 +38,18 @@ import org.junit.jupiter.api.Test;
  * short times expire during the run, counted in commands rather than real time; the controller also
  * moves it back now and then, which the floor must absorb. Expiry commands are in the mix, and so
  * are counters (on integer values, values near either end of 64 bits, and values that are not
- * integers), MGET and MSET (ADR-009, section 11). The failure always falls on an {@code MSET}: at
- * the failure point the controller sends one of every key on its own connection, and fails the stage
- * at that {@code MSET}'s seq, so readers that saw any of its keys must get {@code -UNCERTAIN} and later
- * reads must see none of it.
+ * integers), MGET and MSET (ADR-009, section 11), and the list and hash commands on the same keys, so
+ * types collide, DBSIZE and INFO (ADR-010, sections 7 and 10).
+ *
+ * <p>Where the failure falls is chosen, not random. In one run it is an {@code MSET}: at the failure point the
+ * controller sends one of every key on its own connection, and fails the stage at that {@code MSET}'s seq,
+ * so readers that saw any of its keys must get {@code -UNCERTAIN} and later reads must see none of it. In the
+ * other it is a client's own pop that leaves elements behind: nobody may receive what it popped, and later
+ * reads must still find it in the list.
  */
 class ParallelClientsTest {
     private static final int CLIENTS = 8;
-    private static final int COMMANDS = 400;
+    private static final int COMMANDS = 1_600; // enough for every kind of command to take effect (journal, step 5.5)
     private static final String[] KEYS = {"a", "b", "c", "d", "e"};
 
     /** Everything one connection's writer took, in order. */
@@ -48,6 +57,16 @@ class ParallelClientsTest {
 
     @Test
     void repliesMatchTheHistoryRebuiltFromSeqAndPosition() throws Exception {
+        run(false);
+    }
+
+    /** ADR-010, section 10: the same run, with the failure inside a pop. */
+    @Test
+    void repliesMatchTheHistoryWhenTheFailureIsInsideAPop() throws Exception {
+        run(true);
+    }
+
+    private void run(boolean failInsideAPop) throws Exception {
         long seed = new Random().nextLong();
         String context = "seed " + seed;
         ReplyObserver observer = (id, command, reply) ->
@@ -93,7 +112,15 @@ class ParallelClientsTest {
                 if (random.nextInt(10) == 0) {
                     t.clock.back(random.nextInt(100)); // the floor holds the executor's time
                 }
-                if (!failed && progress.get() >= CLIENTS * COMMANDS / 2) {
+                boolean failNow = !failed && progress.get() >= CLIENTS * COMMANDS / 2;
+                // Read before the search, and the most that is released below: no pop is committed unseen.
+                long submitted = t.stage.highestSubmitted();
+                long pop = failNow && failInsideAPop ? pendingPop(t.stage, reported) : 0;
+                if (pop != 0) {
+                    t.stage.failAt(pop);
+                    t.stage.releaseThrough(pop); // commits everything before it, then fails from it
+                    failed = true;
+                } else if (failNow && !failInsideAPop) {
                     controller.send(failingMset);
                     long seq = 0;
                     while (seq == 0) {
@@ -112,7 +139,6 @@ class ParallelClientsTest {
                     controllerSent.add(new Object[] {failingMset, controller.read()});
                     failed = true;
                 } else if (!failed) {
-                    long submitted = t.stage.highestSubmitted();
                     t.stage.releaseThrough(reported + 1 + random.nextLong(submitted - reported));
                 }
             }
@@ -125,7 +151,14 @@ class ParallelClientsTest {
                 ops.addAll(collect(i, sent, context));
             }
             List<Op> controllerOps = collect(CLIENTS, controllerSent, context);
-            assertEquals(failure, controllerOps.get(0).seq(), context + ": the stage failed at the controller's MSET");
+            if (failInsideAPop) {
+                Op failedOp = ops.stream().filter(o -> o.seq() == failure).findFirst().orElseThrow();
+                assertTrue(failedOp.command() instanceof Command.Pop, context + ": the stage failed at a pop: " + failedOp);
+                assertTrue(failedOp.received() instanceof Result.Err e && e.text().startsWith("UNCERTAIN"),
+                        context + ": the failed pop's client was not given an element: " + failedOp);
+            } else {
+                assertEquals(failure, controllerOps.get(0).seq(), context + ": the stage failed at the controller's MSET");
+            }
             ops.addAll(controllerOps);
             List<String> problems = HistoryChecker.check(ops, failure);
             assertEquals(List.of(), problems, context);
@@ -141,11 +174,30 @@ class ParallelClientsTest {
             long counted = ops.stream().filter(o -> o.command() instanceof Command.Incr && o.seq() != 0).count();
             long counterErrors = ops.stream().filter(o -> o.command() instanceof Command.Incr
                     && o.received() instanceof Result.Err e && e.text().startsWith("ERR")).count();
-            long mgets = ops.stream().filter(o -> o.received() instanceof Result.Array).count();
+            long mgets = ops.stream().filter(o -> o.command() instanceof Command.Mget && o.received() instanceof Result.Array).count();
             long msets = ops.stream().filter(o -> o.command() instanceof Command.Mset && o.seq() != 0).count();
             assertTrue(msets > 1, context + ": the run saw MSETs that wrote (" + msets + ")");
             assertTrue(counted > 0 && counterErrors > 0 && mgets > 0, context + ": the run saw counters that wrote ("
                     + counted + "), counters that failed (" + counterErrors + ") and MGET replies (" + mgets + ")");
+            long pushes = ops.stream().filter(o -> o.command() instanceof Command.Push && o.received() instanceof Result.Int).count();
+            long pops = ops.stream().filter(o -> o.command() instanceof Command.Pop && o.seq() != 0 && o.seq() < failure).count();
+            long ranges = ops.stream().filter(o -> o.command() instanceof Command.ListRange
+                    && o.received() instanceof Result.Array a && a.size() > 0).count();
+            long wrongTypes = ops.stream().filter(o -> HistoryChecker.WRONG_TYPE.equals(o.received())).count();
+            assertTrue(pushes > 0 && pops > 0 && ranges > 0 && wrongTypes > 0, context + ": the run saw pushes (" + pushes
+                    + "), pops that removed elements (" + pops + "), LRANGEs with elements (" + ranges + ") and WRONGTYPE ("
+                    + wrongTypes + ")");
+            long hsets = ops.stream().filter(o -> o.command() instanceof Command.HashSet && o.seq() != 0 && o.seq() < failure).count();
+            long hdels = ops.stream().filter(o -> o.command() instanceof Command.HashDelete && o.seq() != 0 && o.seq() < failure).count();
+            long whole = ops.stream().filter(o -> o.command() instanceof Command.HashGetAll
+                    && o.received() instanceof Result.Array a && a.size() > 0).count();
+            long sizes = ops.stream().filter(o -> o.command() instanceof Command.DbSize && o.received() instanceof Result.Int).count();
+            long infosWithPending = ops.stream().filter(o -> o.command() instanceof Command.Info && o.received() instanceof Result.Bulk b
+                    && !new String(b.value(), java.nio.charset.StandardCharsets.UTF_8).contains("pending_writes:0\r\n")).count();
+            assertTrue(sizes > 0 && infosWithPending > 0, context + ": the run saw DBSIZE replies (" + sizes
+                    + ") and INFOs with writes pending (" + infosWithPending + ")");
+            assertTrue(hsets > 0 && hdels > 0 && whole > 0, context + ": the run saw HSETs (" + hsets
+                    + "), HDELs that removed fields (" + hdels + ") and HGETALLs with fields (" + whole + ")");
         } finally {
             pool.shutdownNow();
         }
@@ -179,7 +231,7 @@ class ParallelClientsTest {
     private static String[] randomCommand(Random r, int client, int i) {
         String k = KEYS[r.nextInt(KEYS.length)];
         String v = client + "." + i;
-        return switch (r.nextInt(16)) {
+        return switch (r.nextInt(39)) {
             case 0, 1 -> new String[] {"SET", k, v};
             case 2 -> setWithOptions(r, k, v);
             case 3, 4 -> new String[] {"GET", k};
@@ -217,15 +269,76 @@ class ParallelClientsTest {
                 }
                 yield mset;
             }
+            case 15, 16, 17 -> { // every element is unique in the history
+                String[] push = new String[2 + 1 + r.nextInt(3)];
+                push[0] = r.nextBoolean() ? "LPUSH" : "RPUSH";
+                push[1] = k;
+                for (int j = 2; j < push.length; j++) {
+                    push[j] = v + ".e" + j;
+                }
+                yield push;
+            }
+            case 18, 19, 20 -> {
+                String name = r.nextBoolean() ? "LPOP" : "RPOP";
+                yield r.nextBoolean() ? new String[] {name, k} : new String[] {name, k, Integer.toString(r.nextInt(4))};
+            }
+            case 21, 22, 23 -> r.nextBoolean() ? new String[] {"LRANGE", k, "0", "-1"}
+                    : new String[] {"LRANGE", k, Integer.toString(r.nextInt(9) - 4), Integer.toString(r.nextInt(9) - 4)};
+            case 24 -> new String[] {"LLEN", k};
+            case 25, 26, 27, 28 -> { // four field names, so fields are overwritten, repeated and removed
+                String[] hset = new String[2 + 2 * (1 + r.nextInt(3))];
+                hset[0] = "HSET";
+                hset[1] = k;
+                for (int j = 2; j < hset.length; j += 2) {
+                    hset[j] = "f" + r.nextInt(4);
+                    hset[j + 1] = v + ".h" + j;
+                }
+                yield hset;
+            }
+            case 29, 30 -> {
+                String[] hdel = new String[2 + 1 + r.nextInt(4)];
+                hdel[0] = "HDEL";
+                hdel[1] = k;
+                for (int j = 2; j < hdel.length; j++) {
+                    hdel[j] = "f" + r.nextInt(4);
+                }
+                yield hdel;
+            }
+            case 31, 32 -> new String[] {"HGETALL", k};
+            case 33 -> new String[] {"HGET", k, "f" + r.nextInt(4)};
+            case 34 -> new String[] {"HLEN", k};
+            case 35, 36 -> new String[] {"DBSIZE"};
+            case 37 -> new String[] {"INFO"};
             default -> new String[] {"PING"};
         };
     }
 
+    /**
+     * The seq of the first submitted record after {@code reported} that is a pop which leaves elements, or 0.
+     * Such a pop writes only the header, as {@code EXPIRE} and {@code PERSIST} do, but it alone moves an end of the
+     * same list (ADR-010, section 1).
+     */
+    private static long pendingPop(ControllableCommitStage stage, long reported) {
+        Map<Key, ListHeader> last = new HashMap<>();
+        for (CommitRecord r : stage.submittedRecords()) {
+            for (Effect e : r.effects()) {
+                if (e instanceof Effect.ListWrite w) {
+                    ListHeader before = last.put(w.key(), w.header());
+                    if (r.seq() > reported && w.elements().length == 0 && before != null
+                            && before.generation() == w.header().generation() && before.length() > w.header().length()) {
+                        return r.seq();
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+
     /** The seq of the submitted record that puts {@code value}, or 0. */
     private static long seqOf(ControllableCommitStage stage, String value) {
-        for (io.github.garima24112000.strata.engine.CommitRecord r : stage.submittedRecords()) {
-            for (io.github.garima24112000.strata.engine.Effect e : r.effects()) {
-                if (e instanceof io.github.garima24112000.strata.engine.Effect.Put p
+        for (CommitRecord r : stage.submittedRecords()) {
+            for (Effect e : r.effects()) {
+                if (e instanceof Effect.Put p
                         && java.util.Arrays.equals(p.value(), value.getBytes(java.nio.charset.StandardCharsets.US_ASCII))) {
                     return r.seq();
                 }
