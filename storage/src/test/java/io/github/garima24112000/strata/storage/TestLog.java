@@ -1,0 +1,160 @@
+package io.github.garima24112000.strata.storage;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
+import java.util.zip.CRC32C;
+
+/** Records, and logs made of them, for the tests of this module. */
+final class TestLog {
+    /** Small files and buffers, so that a few records reach every edge. */
+    static final LogSettings SMALL = new LogSettings(1000, 1024);
+
+    private TestLog() {
+    }
+
+    /** A record whose effects are any bytes. */
+    static final class Rec implements LogRecord {
+        private final long seq;
+        private final long time;
+        private final int count;
+        private final byte[] effects;
+
+        Rec(long seq, long time, int count, byte[] effects) {
+            this.seq = seq;
+            this.time = time;
+            this.count = count;
+            this.effects = effects;
+        }
+
+        /** The record of this seq with {@code size} effect bytes, always the same ones. */
+        static Rec of(long seq, int size) {
+            byte[] effects = new byte[size];
+            for (int i = 0; i < size; i++) {
+                effects[i] = (byte) (seq * 31 + i * 7 + (i >> 8));
+            }
+            return new Rec(seq, 1000 + seq, 1, effects);
+        }
+
+        @Override
+        public long seq() {
+            return seq;
+        }
+
+        @Override
+        public long time() {
+            return time;
+        }
+
+        @Override
+        public int count() {
+            return count;
+        }
+
+        @Override
+        public int effectBytes() {
+            return effects.length;
+        }
+
+        @Override
+        public void writeEffects(RecordOutput out) throws IOException {
+            out.putBytes(effects);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof Rec that && seq == that.seq && time == that.time && count == that.count
+                    && Arrays.equals(effects, that.effects);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(seq, time, count, Arrays.hashCode(effects));
+        }
+
+        @Override
+        public String toString() {
+            return "seq " + seq + " time " + time + " count " + count + " (" + effects.length + " bytes)";
+        }
+    }
+
+    /** What one start found, and the log it can go on with. */
+    record Started(OpenedLog log, List<Rec> records) {
+        LogWriter writer() {
+            return log.writer();
+        }
+
+        void append(int size, int count) throws IOException {
+            long seq = log.writer().writtenSeq();
+            for (int i = 1; i <= count; i++) {
+                log.writer().append(Rec.of(seq + i, size));
+            }
+            log.writer().flush();
+        }
+    }
+
+    static Started start(Directory disk, LogSettings settings) throws IOException {
+        List<Rec> records = new ArrayList<>();
+        OpenedLog log = WriteAheadLog.open(disk, settings, (seq, time, count, effects) -> {
+            byte[] bytes = new byte[effects.remaining()];
+            effects.get(bytes);
+            records.add(new Rec(seq, time, count, bytes));
+        });
+        return new Started(log, records);
+    }
+
+    static Started start(Directory disk) throws IOException {
+        return start(disk, SMALL);
+    }
+
+    /** The records 1 to {@code count}, as {@link Started#append} writes them. */
+    static List<Rec> records(int size, int count) {
+        List<Rec> all = new ArrayList<>();
+        for (int seq = 1; seq <= count; seq++) {
+            all.add(Rec.of(seq, size));
+        }
+        return all;
+    }
+
+    static List<String> logFiles(Directory disk) throws IOException {
+        return disk.list().stream().filter(LogFormat::isLogName).toList();
+    }
+
+    static String lastFile(Directory disk) throws IOException {
+        return logFiles(disk).getLast();
+    }
+
+    static long logIdOf(byte[] file) {
+        return ByteBuffer.wrap(file).getLong(32);
+    }
+
+    /**
+     * A record put together by hand from the tables of ADR-004, not by the code under test.
+     *
+     * @param summedFirst what the checksum takes in before the length; with nothing, what anybody can compute
+     */
+    static byte[] raw(byte[] summedFirst, int type, long seq, long time, long synced, int count, byte[] effects) {
+        ByteBuffer out = ByteBuffer.allocate(4 + 29 + effects.length + 4);
+        out.putInt(29 + effects.length).put((byte) type).putLong(seq).putLong(time).putLong(synced).putInt(count);
+        out.put(effects);
+        CRC32C checksum = new CRC32C();
+        checksum.update(summedFirst);
+        checksum.update(out.array(), 0, out.position());
+        return out.putInt((int) checksum.getValue()).array();
+    }
+
+    static byte[] idBytes(long logId) {
+        return ByteBuffer.allocate(8).putLong(logId).array();
+    }
+
+    static byte[] join(byte[]... parts) {
+        ByteBuffer out = ByteBuffer.allocate(Arrays.stream(parts).mapToInt(part -> part.length).sum());
+        for (byte[] part : parts) {
+            out.put(part);
+        }
+        return out.array();
+    }
+}

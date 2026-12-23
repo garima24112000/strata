@@ -6,6 +6,25 @@ import java.util.regex.Pattern;
 /** Names and sizes of the write-ahead log, format version 1 (ADR-004, sections 1 and 2). */
 final class LogFormat {
     static final int VERSION = 1;
+    static final int HEADER_BYTES = 48;
+
+    /** The only record type so far. */
+    static final byte WRITE = 1;
+
+    static final int LENGTH_BYTES = 4;
+    static final int CHECKSUM_BYTES = 4;
+    /** Type, seq, time, synced and count: the body up to the effects. */
+    static final int BODY_FIXED_BYTES = 1 + 8 + 8 + 8 + 4;
+    /** A {@code Delete} of an empty key: kind and length. */
+    static final int MIN_EFFECT_BYTES = 5;
+    static final int MIN_BODY_BYTES = BODY_FIXED_BYTES + MIN_EFFECT_BYTES;
+    static final int MAX_BODY_BYTES = 136 << 20;
+    static final int MIN_RECORD_BYTES = LENGTH_BYTES + MIN_BODY_BYTES + CHECKSUM_BYTES;
+    /** What a record takes besides its effects. */
+    static final int RECORD_OVERHEAD_BYTES = LENGTH_BYTES + BODY_FIXED_BYTES + CHECKSUM_BYTES;
+
+    static final long DEFAULT_SEGMENT_BYTES = 64L << 20;
+    static final int BUFFER_BYTES = 4 << 20;
 
     private static final Pattern LOG_NAME = Pattern.compile("wal-\\d{19}\\.log");
     private static final String TEMPORARY = ".tmp";
@@ -16,6 +35,10 @@ final class LogFormat {
     /** Sorting these names is sorting by seq. */
     static String logName(long firstSeq) {
         return String.format(Locale.ROOT, "wal-%019d.log", firstSeq);
+    }
+
+    static long firstSeqOf(String logName) {
+        return Long.parseLong(logName.substring(4, 23));
     }
 
     static boolean isLogName(String name) {
