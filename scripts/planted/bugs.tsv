@@ -107,4 +107,4 @@ W11	W11-new-file-before-the-old-one-is-synced.patch	:storage:test	SegmentTest.on
 W16	W16-last-file-continued-in-place.patch	:storage:test	RecoveryTest.recordsThatNeverReachedTheDiskAreWrittenAgain	fail	The last file is continued in place, not rewritten
 W17	W17-checksum-without-the-length.patch	:storage:test	RecordFormatTest.everyChangedByteIsDetected	fail	The checksum leaves out the length
 W20	W20-lock-not-checked.patch	:storage:test	LogDirectoryTest.aSecondServerIsRefused	fail	A second server may open the same directory
-W21	W21-checksum-without-the-log-id.patch	:storage:test	RecoveryTest.aForgedRecordInsideAValueIsCutNotDamage	fail	The record checksum leaves out the log id, so a client can store a valid record
+W21	W21-tag-not-checked.patch	:storage:test	RecoveryTest.aForgedRecordInsideAValueIsCutNotDamage	fail	The tag of a record is not checked, so a client can store a valid record

@@ -724,3 +724,13 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   refuse to start.
 - Alternatives considered: also requiring the next record (real damage just before the last record would be cut silently, and a forger is not
   stopped); a keyed 64-bit checksum (a cost for every record, against a chance that is already small).
+
+### 2026-12-23 · Step 6.3 · Every record has a keyed 64-bit tag
+- Decision (owner, 2026-12-23): each log record ends with a SipHash-2-4 tag of its fixed fields and its CRC32C. The 128-bit key is chosen with the directory and
+  stands in every file's header. The search after a bad record accepts a later record only if its tag is right ([ADR-004](adr/004-write-ahead-log.md), sections 1 and 8). The format is still version 1, because
+  nothing was released.
+- Why: with the log id in a CRC, a value full of guesses had a 1 in 1,260 chance of blocking a start after a crash. With the tag it is 1 in 6 × 10^12.
+- Alternatives considered: leaving it as it was; HMAC-SHA-256 (much dearer for each record); a key in a file of its own (one more file whose loss loses the log).
+- Consequence: the search no longer adds up the checksum of a candidate. A right tag proves its synced field even if its effects are damaged. The CRC
+  arithmetic that this needed (`Crc32cMath`) and its property test are gone.
+- Also decided: "a right checksum on an impossible record stops the start" holds only for records read in sequence. The search has always passed over a candidate that breaks a rule.

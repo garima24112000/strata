@@ -19,7 +19,7 @@ import java.nio.ByteBuffer;
  */
 public final class LogWriter implements Closeable {
     private final Directory directory;
-    private final LogId logId;
+    private final LogIdentity log;
     private final LogSettings settings;
     private final RecordOutput output;
 
@@ -33,12 +33,12 @@ public final class LogWriter implements Closeable {
     private boolean failed;
 
     /** @param file the last file of the log: synced, and in a synced directory */
-    LogWriter(Directory directory, LogId logId, LogSettings settings, StorageFile file, long filePosition, long lastSeq,
+    LogWriter(Directory directory, LogIdentity log, LogSettings settings, StorageFile file, long filePosition, long lastSeq,
             long lastTime) {
         this.directory = directory;
-        this.logId = logId;
+        this.log = log;
         this.settings = settings;
-        this.output = new RecordOutput(settings.bufferBytes(), logId, this::writeFully);
+        this.output = new RecordOutput(settings.bufferBytes(), log, this::writeFully);
         this.file = file;
         this.filePosition = filePosition;
         this.lastSeq = lastSeq;
@@ -91,7 +91,7 @@ public final class LogWriter implements Closeable {
                     + record.effectBytes() + " bytes");
         }
         failed = true; // until everything below has worked
-        long size = LogFormat.LENGTH_BYTES + body + LogFormat.CHECKSUM_BYTES;
+        long size = LogFormat.LENGTH_BYTES + body + LogFormat.END_BYTES;
         long used = filePosition + output.buffered();
         if (used > LogFormat.HEADER_BYTES && used + size > settings.segmentBytes()) {
             startNextFile();
@@ -99,12 +99,7 @@ public final class LogWriter implements Closeable {
         if (!output.hasRoomFor(size)) {
             drain();
         }
-        output.startRecord((int) body);
-        output.putByte(LogFormat.WRITE);
-        output.putLong(record.seq());
-        output.putLong(record.time());
-        output.putLong(syncedSeq);
-        output.putInt(record.count());
+        output.startRecord((int) body, record.seq(), record.time(), syncedSeq, record.count());
         record.writeEffects(output);
         long encoded = output.endRecord();
         if (encoded != body) {
@@ -149,7 +144,7 @@ public final class LogWriter implements Closeable {
     private void startNextFile() throws IOException {
         drain();
         syncWritten();
-        StorageFile next = createSegment(directory, new SegmentHeader(lastSeq + 1, lastTime, logId));
+        StorageFile next = createSegment(directory, new SegmentHeader(lastSeq + 1, lastTime, log));
         StorageFile previous = file;
         file = next;
         filePosition = LogFormat.HEADER_BYTES;

@@ -16,17 +16,18 @@ public final class RecordOutput {
 
     private final ByteBuffer buffer;
     private final Drain drain;
-    private final LogId logId;
-    private final CRC32C checksum;
+    private final LogIdentity log;
+    private final CRC32C checksum = new CRC32C();
+    /** The bytes that the tag covers: the record's start and its checksum. */
+    private final ByteBuffer start = ByteBuffer.allocate(LogFormat.START_BYTES + LogFormat.CHECKSUM_BYTES);
     /** The part of the buffer before this position is already in the checksum, or belongs to an earlier record. */
     private int summedTo;
     private long bytes;
 
-    RecordOutput(int bufferBytes, LogId logId, Drain drain) {
+    RecordOutput(int bufferBytes, LogIdentity log, Drain drain) {
         this.buffer = ByteBuffer.allocateDirect(bufferBytes);
-        this.logId = logId;
+        this.log = log;
         this.drain = drain;
-        this.checksum = logId.startRecordChecksum();
     }
 
     /** Bytes that are encoded but not yet written to the file. */
@@ -46,19 +47,24 @@ public final class RecordOutput {
         summedTo = 0;
     }
 
-    void startRecord(int bodyBytes) throws IOException {
-        logId.restart(checksum);
+    void startRecord(int bodyBytes, long seq, long time, long synced, int count) throws IOException {
+        log.restart(checksum);
         summedTo = buffer.position();
-        putInt(bodyBytes);
-        bytes = 0;
+        start.clear();
+        start.putInt(bodyBytes).put(LogFormat.WRITE).putLong(seq).putLong(time).putLong(synced).putInt(count);
+        makeRoom(LogFormat.START_BYTES);
+        buffer.put(start.flip());
+        bytes = LogFormat.BODY_FIXED_BYTES;
     }
 
-    /** Adds the checksum, and returns how many bytes the body had. */
+    /** Adds the checksum and the tag, and returns how many bytes the body had. */
     long endRecord() throws IOException {
         long body = bytes;
         sumUpToHere();
         int sum = (int) checksum.getValue();
+        start.clear().putInt(LogFormat.START_BYTES, sum);
         putInt(sum);
+        putLong(Long.reverseBytes(log.tag(start.array())));
         summedTo = buffer.position();
         return body;
     }

@@ -127,27 +127,23 @@ final class TestLog {
         return logFiles(disk).getLast();
     }
 
-    static long logIdOf(byte[] file) {
-        return ByteBuffer.wrap(file).getLong(32);
+    /** The log id and the secret in a file's header. */
+    static LogIdentity identityOf(byte[] file) {
+        ByteBuffer header = ByteBuffer.wrap(file);
+        return new LogIdentity(header.getLong(32), Long.reverseBytes(header.getLong(40)), Long.reverseBytes(header.getLong(48)));
     }
 
-    /**
-     * A record put together by hand from the tables of ADR-004, not by the code under test.
-     *
-     * @param summedFirst what the checksum takes in before the length; with nothing, what anybody can compute
-     */
-    static byte[] raw(byte[] summedFirst, int type, long seq, long time, long synced, int count, byte[] effects) {
-        ByteBuffer out = ByteBuffer.allocate(4 + 29 + effects.length + 4);
+    /** A record of the log {@code log}, put together by hand from the tables of ADR-004. */
+    static byte[] raw(LogIdentity log, int type, long seq, long time, long synced, int count, byte[] effects) {
+        ByteBuffer out = ByteBuffer.allocate(4 + 29 + effects.length + 4 + 8);
         out.putInt(29 + effects.length).put((byte) type).putLong(seq).putLong(time).putLong(synced).putInt(count);
         out.put(effects);
         CRC32C checksum = new CRC32C();
-        checksum.update(summedFirst);
+        checksum.update(ByteBuffer.allocate(8).putLong(0, log.logId()));
         checksum.update(out.array(), 0, out.position());
-        return out.putInt((int) checksum.getValue()).array();
-    }
-
-    static byte[] idBytes(long logId) {
-        return ByteBuffer.allocate(8).putLong(logId).array();
+        out.putInt((int) checksum.getValue());
+        byte[] tagged = ByteBuffer.allocate(37).put(out.array(), 0, 33).putInt((int) checksum.getValue()).array();
+        return out.putLong(Long.reverseBytes(SipHash.hash(log.secret0(), log.secret1(), tagged))).array();
     }
 
     static byte[] join(byte[]... parts) {

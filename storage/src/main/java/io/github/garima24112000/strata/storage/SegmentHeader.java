@@ -1,24 +1,26 @@
 package io.github.garima24112000.strata.storage;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.zip.CRC32C;
 
 /**
- * The first 48 bytes of a log file.
+ * The first 64 bytes of a log file.
  *
  * @param firstSeq the seq of the first record this file will hold
  * @param timeFloor the highest record time before this file, 0 if none
  */
-record SegmentHeader(long firstSeq, long timeFloor, LogId logId) {
+record SegmentHeader(long firstSeq, long timeFloor, LogIdentity log) {
     private static final byte[] MAGIC = "STRATAWL".getBytes(StandardCharsets.US_ASCII);
     private static final int CHECKSUM_AT = LogFormat.HEADER_BYTES - LogFormat.CHECKSUM_BYTES;
 
     ByteBuffer encode() {
         ByteBuffer out = ByteBuffer.allocate(LogFormat.HEADER_BYTES);
         out.put(MAGIC).putInt(LogFormat.VERSION).putInt(LogFormat.HEADER_BYTES);
-        out.putLong(firstSeq).putLong(timeFloor).putLong(logId.value());
+        out.putLong(firstSeq).putLong(timeFloor).putLong(log.logId());
+        out.order(ByteOrder.LITTLE_ENDIAN).putLong(log.secret0()).putLong(log.secret1()).order(ByteOrder.BIG_ENDIAN);
         out.putInt(0);
         out.putInt(checksum(out.array()));
         return out.flip();
@@ -43,7 +45,11 @@ record SegmentHeader(long firstSeq, long timeFloor, LogId logId) {
         if (in.getInt(CHECKSUM_AT) != checksum(bytes)) {
             return null;
         }
-        return new SegmentHeader(in.getLong(16), in.getLong(24), new LogId(in.getLong(32)));
+        long firstSeq = in.getLong(16);
+        long timeFloor = in.getLong(24);
+        long logId = in.getLong(32);
+        in.order(ByteOrder.LITTLE_ENDIAN);
+        return new SegmentHeader(firstSeq, timeFloor, new LogIdentity(logId, in.getLong(40), in.getLong(48)));
     }
 
     private static int checksum(byte[] header) {

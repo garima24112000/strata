@@ -3,9 +3,10 @@
 Purpose: how a write reaches the disk, when its reply may leave, how much can be lost and when, and how a
 restart rebuilds the state.
 
-- Status: Accepted (2026-12-23, approved by the owner with one change: the log id in every record's checksum, sections 1 and 8)
+- Status: Accepted (2026-12-23, approved by the owner with one change: the log id in every record's checksum, sections 1 and 8; the
+  keyed tag was added the same day by the owner's decision)
 - Date: 2026-12-23
-- Step: 6.1 (design); 6.2 (log id in the checksum, accepted); built in steps 6.2 to 6.5. The flush checkpoint (B4) is added here in Section 8
+- Step: 6.1 (design); 6.2 (log id in the checksum, accepted); 6.3 (keyed tag in every record); built in steps 6.2 to 6.5. The flush checkpoint (B4) is added here in Section 8
 - Issues: B3 (byte limit and time target). Builds on B2 (ADR-003). B4 stays open for Section 8
 
 ## Context
@@ -41,7 +42,7 @@ are not Strata code. They are in the [results log](../../results/results-log.md)
 
 - **What a record is.** (a) One record per command (chosen): one checksum covers a whole `MSET`, so it is there or it is not.
   (b) One record per key with begin and end markers: recovery must then find and undo half a batch.
-- **Integers.** (a) Fixed width (chosen): simple, and easy to check by hand. (b) Variable width: saves about 25 of the 54 bytes a
+- **Integers.** (a) Fixed width (chosen): simple, and easy to check by hand. (b) Variable width: saves about 25 of the 62 bytes a
   `SET` adds. Worth another look only if log volume becomes a problem.
 - **Where the checksum goes.** (a) After the body (chosen): a 128 MiB record is encoded, summed and written in one pass.
   (b) In front: a large record needs a pass for the sum and another to write.
@@ -50,18 +51,19 @@ are not Strata code. They are in the [results log](../../results/results-log.md)
 
 All integers are big-endian. A segment file is one header, then records with nothing between them.
 
-**Segment header, 48 bytes**
+**Segment header, 64 bytes**
 
 | Field | Bytes | Meaning |
 |---|---|---|
 | magic | 8 | `STRATAWL` |
 | format version | 4 | 1 |
-| header size | 4 | 48 |
+| header size | 4 | 64 |
 | first seq | 8 | seq of the first record this file will hold |
 | time floor | 8 | highest record time before this file, 0 if none |
-| log id | 8 | random (`SecureRandom`), chosen when the directory is created; the same in every file. **Secret**, see below |
+| log id | 8 | random (`SecureRandom`), chosen when the directory is created; the same in every file. Never shown, see below |
+| secret | 16 | random, chosen with the log id: the key of every record's tag. **Never shown**, see below |
 | reserved | 4 | 0 |
-| CRC32C | 4 | of the 44 bytes before it |
+| CRC32C | 4 | of the 60 bytes before it |
 
 **Record**
 
@@ -75,6 +77,7 @@ All integers are big-endian. A segment file is one header, then records with not
 | body: count | 4 | number of effects, at least 1 |
 | body: effects | | see below |
 | CRC32C | 4 | of the log id, the length and the body, in that order. The log id is not stored in the record |
+| tag | 8 | SipHash-2-4 with the secret as its key, over the length, type, seq, time, synced, count and CRC32C, as they stand in the file (37 bytes). Its 8 bytes are in the order the paper gives, lowest first |
 
 **Effects.** `bytes` is a 4-byte length and the bytes. `at` is 8 bytes; "no expiry" is −2^63, as in memory.
 
@@ -87,11 +90,18 @@ All integers are big-endian. A segment file is one header, then records with not
 | 5 | `HashWrite` | key bytes; generation, field count, `at`; count of puts, each field bytes and value bytes; count of removed, each field bytes |
 
 - **The checksum covers the length**, so a damaged length cannot pass. A block of zeros is not a valid record either.
-- **The checksum covers the log id**, so nobody can build a valid record without knowing it. Section 8 depends on this: a client chooses the bytes of its
-  values, and could otherwise store a value that contains a valid record.
-- **The log id is therefore a secret of the directory.** It never appears in `INFO`, in a reply, or in any log line or error message, not even when two files
-  disagree about it. It is not a name for the server: replication (Section 16) needs an identifier of its own. Whoever can read the log files knows it, and has all the data anyway.
-- A `SET` costs 54 bytes besides its key and value. An `LPUSH` of 100 bytes to a 10-byte key takes 200 bytes, whatever the
+- **The checksum finds damage; the tag proves who wrote the record.** Section 8 depends on the tag: a client chooses the bytes of its values, and could otherwise
+  store a value that contains a valid record. Through the CRC32C the tag stands for the effects too.
+- **Why SipHash-2-4.** It is a keyed hash made for short inputs, with a published analysis ([paper](https://www.aumasson.jp/siphash/siphash.pdf)). A CRC cannot do this work even with a secret in it: it is linear, and keeps only 32 bits. HMAC-SHA-256 would
+  do, but costs far more per record. The JDK offers no SipHash to applications and the build has no library for it, so Strata has its own, about 50 lines
+  written from the paper. It is tested against the paper's example and all 64 vectors of the authors' reference code.
+- **Where the secret is.** Only in the header of each log file, in plain form, and in the server's memory. A file of its own would add a way to lose the log: without the
+  secret no record can be checked. Every file having it, a copied directory is complete.
+- **A client can never read it.** No command reads a file, the header is never decoded into anything that reaches a reply, and the class that holds the log id and the
+  secret prints neither. They appear in no `INFO` field, reply, log line or error message, not even when two files disagree about them. Tests look for both, as
+  bytes, hexadecimal and decimal, in all of these. Whoever can read the log files knows them, and has all the data anyway.
+- **The log id** is also in every checksum, so a record of another log is bad for two reasons. It is not a name for the server: replication (Section 16) needs an identifier of its own.
+- A `SET` costs 62 bytes besides its key and value. An `LPUSH` of 100 bytes to a 10-byte key takes 208 bytes, whatever the
   length of the list (ADR-010's prototype estimated 180).
 
 ### Versions
@@ -100,7 +110,7 @@ All integers are big-endian. A segment file is one header, then records with not
 |---|---|
 | A file has a newer version than the server knows | Refuses to start, names the file and both versions, changes nothing. |
 | A file has an older version | Reads it with that version's rules. New files are written in the current version. |
-| An unknown record type or effect kind in a record whose checksum is right | Refuses to start. It is never skipped: skipping would lose a write. |
+| An unknown record type or effect kind in a record whose checksum and tag are right | Refuses to start. It is never skipped: skipping would lose a write. |
 
 Any change to a byte of the format gives it a new version number.
 
@@ -370,8 +380,8 @@ next power failure would make the log unreadable from the hole on.
 The server recovers before it opens its port.
 
 1. **Lock** the directory.
-2. **Check the files.** Names and headers agree; one log id; versions known; the first file starts at seq 1 (from Section 8: at most K + 1); each file starts where the one before it ends. A last file with only a partial header is not read.
-3. **Read** the files in order. For each record check the length, the checksum, the seq (previous + 1) and the time (not less than the previous).
+2. **Check the files.** Names and headers agree; one log id and secret; versions known; the first file starts at seq 1 (from Section 8: at most K + 1); each file starts where the one before it ends. A last file with only a partial header is not read.
+3. **Read** the files in order. For each record check the length, the checksum, the tag, the seq (previous + 1) and the time (not less than the previous).
 4. **Apply** each record with the store's `apply`, as a commit does. A record at or below the last seq already in the store is skipped, so nothing is applied twice.
 5. **Rewrite the last file.** Until here nothing has been changed on the disk. Now remove what interrupted starts left (`wal-*.log.tmp`, a last file with only a partial header), then copy its valid bytes to `<name>.tmp`, sync, rename over the original, sync the directory. New records go into this copy.
 6. **Return `StartState`**: the store, the last seq, and the highest record time, which becomes the clock floor. With no record in the last file, its header's time floor is used.
@@ -401,44 +411,52 @@ interrupted write. So what is found at an offset counts as a later record only i
 |---|---|
 | The length is from 34 bytes (one `Delete` of an empty key) to the limit, and the record ends inside the file | Every whole record meets it |
 | type = 1, count ≥ 1 | The same |
-| seq > X, and seq − X ≤ (distance from the bad record) / 42 | Seqs have no gaps, and the smallest record takes 42 bytes |
+| seq > X, and seq − X ≤ (distance from the bad record) / 50 | Seqs have no gaps, and the smallest record takes 50 bytes |
 | X ≤ synced < seq | Below X it proves nothing. D is always below the seq of the record being encoded |
 | time ≥ the last good record's time (the file's time floor if there is none) | Times never decrease |
-| The CRC32C is right **for this directory's log id** | It is computed in the same way when writing |
+| The tag is right | It is computed in the same way when writing |
+
+A candidate that fails any rule is passed over, and the search goes on. It never stops the start: only a record read in sequence can do that (below).
+
+**Not required: that the later record's effects are undamaged.** Its tag covers the synced field, so a right tag proves what that field says, whatever happened to the
+bytes behind it. The checksum of the effects is therefore not computed. This finds more real damage than asking for a whole record would.
 
 **Not required: that the next record follows it in sequence.** It would make some real damage look like an interrupted write: when the later record is the last one, or the
 one after it is torn, nothing follows, and synced records would be cut without a word. With one client under `always` that is the usual case. It would also not
 stop a forger, whose second record is right whenever the first one is.
 
-**The chance of a false match**, computed, not measured, for the largest possible search: one request of 136 MiB, cut just before its end. "Without" means a plausible length, a right
-checksum without the log id, and synced ≥ X.
+**The chance of a false match**, computed, not measured, for the largest possible search: one request of 136 MiB, cut just before its end. "Plain checksum" means a plausible
+length, a right checksum without anything secret, and synced ≥ X. "Log id" is the format as first built in step 6.2. "Tag" is the format above.
 
-| What the bytes are | Without these rules | With them |
-|---|---|---|
-| Random data | 1 in 3,600 for each such crash (1 in 16,000 for 64 MiB) | below 1 in 10^30: a random seq and synced would have to fall in windows of 3.4 million out of 2^64 |
-| One forged record | certain | 1 in 4.3 billion (2^32) |
-| 136 MiB full of forged records (3.4 million), each a guess | certain | 1 in 1,260 |
-| Upper bound for any trick with overlapping records: one guess for every byte | certain | 1 in 30 |
+| What the bytes are | Plain checksum | Log id in the checksum | Tag |
+|---|---|---|---|
+| Random data | 1 in 3,600 for each such crash (1 in 16,000 for 64 MiB) | below 1 in 10^30 | below 1 in 10^40 |
+| One forged record | certain | 1 in 4.3 billion (2^32) | 1 in 1.8 × 10^19 (2^64) |
+| 136 MiB full of forged records (2.9 million; 3.4 million before the tag), each a guess | certain | 1 in 1,260 | 1 in 6 × 10^12 |
+| Upper bound for any trick with overlapping records: one guess for every byte | certain | 1 in 30 | 1 in 1.3 × 10^11 |
 
-- **Why not better for a forger.** The log id has 64 bits, but a CRC keeps only 32 bits of what came before, so a forger has to guess 32 bits, not 64. Each forged record is one guess.
-- **What a hit costs.** It needs a crash that interrupts the write of that very value. The server then refuses to start; no data is lost. A
-  forger never learns whether a guess was close. A keyed 64-bit checksum would close the rest, at a cost for every record; it is not planned.
+- **What this rests on.** Nobody who does not know the secret can compute a tag better than by guessing its 64 bits. That is what SipHash is designed for and what its analysis supports;
+  it is not proven. A guess can only be tried by a crash that interrupts the write of that very value, and a forger never learns whether it was close.
+- **What a hit costs.** The server refuses to start; no data is lost.
 
 **Stop** means: exit with the file, the offset, the expected seq and the reason, and change nothing. There is no option to skip a record. A repair tool is not planned (question 5).
 
 **Known limit.** If the very last synced batch is damaged and nothing was written after it, this cannot be told apart from an interrupted write. The records are cut, and the log line says how many bytes and from which seq.
 
-**The cost of the search.** Adding up the checksum of every possible record on its own would let one value decide how long a start takes: 136 MiB of forged records, each
-claiming to reach to the end of the file, would mean reading 242 TB. So the checksum of the bytes after the bad record is noted every 256 bytes, and the checksum of a possible
-record is computed from two notes (CRC32C is linear). Each possible record then costs one read of at most 260 bytes, however long it says it is.
-Measured: 7.5 s for that value ([results log](../../results/results-log.md), 2026-12-23).
+**The cost of the search.** One value must not decide how long a start takes. Reading every possible record whole would let it: 136 MiB of forged records, each
+claiming to reach to the end of the file, would mean reading about 200 TB. The tag needs only the record's first 33 and last 12 bytes, so each possible record costs one read
+of 12 bytes, however long it says it is. Measured: 2.3 s for that value ([results log](../../results/results-log.md), 2026-12-23).
+
+**The cost of the tag.** 8 bytes and about 45 ns for each record, when it is written and again when it is read (results log, 2026-12-23).
 
 **Settled while building (step 6.2)**
 
 - **"Change nothing" is literal.** Leftover files are removed in step 5, not in step 1, so a refused start leaves the directory as it was, apart from `LOCK`.
 - **A file followed only by a file with a partial header is not the last file.** It was synced before that one was created, so a bad record in it is damage.
-- **A record with a right checksum but an impossible seq, time, synced or count stops the start**, also in the last file. No interrupted write looks like that.
-- **A partial header** means: the last file, at most 48 bytes, no valid header. A larger file with a bad header is damaged.
+- **A record read in sequence with a right checksum and tag but an impossible seq, time, synced or count stops the start**, also in the last file. No interrupted write looks like that.
+  It holds only there: what the search finds behind a bad record is either a later record by every rule, or nothing.
+- **A wrong tag with a right checksum is a bad record like any other** (step 6.3). An interrupted write can lose the last bytes alone.
+- **A partial header** means: the last file, at most 64 bytes, no valid header. A larger file with a bad header is damaged.
 - **The copy is checked.** Step 5 reads the file a second time; if the bytes differ from those that were checked, the start fails and the original stays.
 - **Room:** the start needs as much free space as the good bytes of the last file, leftover copies counted as free.
 
@@ -527,7 +545,7 @@ There is no hosted CI, so "nightly" means that script, started by hand or by a l
 | W18 | A short `write` is taken as complete | `LogStageTest.aShortWriteIsCompleted` |
 | W19 | `everysec` reports before the write, with a delay between them | `CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill` |
 | W20 | A second server may open the same directory | `LogDirectoryTest.aSecondServerIsRefused` |
-| W21 | The record checksum leaves out the log id | `RecoveryTest.aForgedRecordInsideAValueIsCutNotDamage` |
+| W21 | The tag is not checked | `RecoveryTest.aForgedRecordInsideAValueIsCutNotDamage` |
 
 W19 checks the harness itself. More tests, by layer:
 
@@ -617,21 +635,21 @@ Step 6.5 runs these steps and corrects the texts. A failing or stalled disk cann
 
 | # | Decision |
 |---|---|
-| 1 | One checksummed record per command, fixed-width, format version in each file, at most 136 MiB |
+| 1 | One checksummed and tagged record per command, fixed-width, format version in each file, at most 136 MiB |
 | 2 | 64 MiB files named by first seq; the old file is synced before a new one starts; the directory is synced before a record goes in; no preallocation |
 | 3 | `force` is `F_FULLFSYNC` on macOS; network volumes refused; power failure not claimed before Section 7 |
 | 4 | Batches form during the previous sync; a log thread, plus a sync and a watching thread for `everysec` |
 | 5 | `always` replies after the sync, `everysec` after the write |
 | 6 | B = 32 MiB enforced before the write; T_warn 2 s; T_stop 10 s; writes wait |
 | 7 | The first failure is final until a restart |
-| 8 | Torn ends are cut, damage stops the start, told apart by a synced field; the log id in every checksum keeps clients from forging a record; the last file is rewritten at every start |
+| 8 | Torn ends are cut, damage stops the start, told apart by a synced field; a keyed tag in every record keeps clients from forging one; the last file is rewritten at every start |
 | 9 | A log limit of 8 GiB until Section 8 |
 | 10 | Crash cycles in `ci.sh`, 1,000 by script |
 
 ## Consequences
 
 - **Easier:** Sections 7, 8 and 10 get a seam for power loss and disk errors, a log that is always an unbroken run of seqs, and one recovery path that every start uses.
-- **Harder:** three threads instead of one; 8 more bytes per record; every start copies up to 64 MiB; scripts need a directory.
+- **Harder:** three threads instead of one; 16 more bytes per record (synced, tag); every start copies up to 64 MiB; scripts need a directory.
 - **Given up:** availability after any disk error; a start in spite of damage; a time limit under `everysec`; a bounded log before Section 8.
 
 ## Failure modes

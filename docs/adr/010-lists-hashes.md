@@ -514,7 +514,7 @@ commands, arity errors or writes refused after a failure, and an `INFO` does not
 in [compatibility.md](../compatibility.md#info-and-dbsize-step-54-adr-010-section-7).
 
 **Amended by ADR-004 (section 6), built in steps 6.3 and 6.4:** the Persistence section gains `durability`, `durable_seq`, `unsynced_bytes`, `max_unsynced_bytes`,
-`oldest_unsynced_ms`, `max_oldest_unsynced_ms`, `log_stalled`, `log_bytes` and `log_segments`, and `persistence` no longer always says `none`. The log id is never shown
+`oldest_unsynced_ms`, `max_oldest_unsynced_ms`, `log_stalled`, `log_bytes` and `log_segments`, and `persistence` no longer always says `none`. The log id and the secret are never shown
 (ADR-004, section 1).
 
 **`DBSIZE`** counts keys in the state at its position, including the client's own pending writes, so

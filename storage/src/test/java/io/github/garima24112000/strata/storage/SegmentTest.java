@@ -22,7 +22,7 @@ import org.junit.jupiter.api.Test;
 
 /** Log files: when a new one starts, and in which order it reaches the disk (ADR-004, section 2). */
 class SegmentTest {
-    /** Ten records of 437 bytes in files of at most 1,000: two in each. */
+    /** Ten records of 445 bytes in files of at most 1,000: two in each. */
     private static RecordingDisk fiveFiles() throws IOException {
         RecordingDisk disk = new RecordingDisk(new ForgetfulDisk());
         TestLog.start(disk).append(400, 10);
@@ -126,7 +126,7 @@ class SegmentTest {
         ByteBuffer bytes = ByteBuffer.wrap(disk.bytes(LogFormat.logName(1)));
         long[] synced = new long[4];
         for (int i = 0; i < 4; i++) {
-            synced[i] = bytes.getLong(48 + i * 47 + 4 + 17);
+            synced[i] = bytes.getLong(64 + i * 55 + 4 + 17);
         }
         assertEquals(List.of(0L, 0L, 1L, 3L), Arrays.stream(synced).boxed().toList());
     }

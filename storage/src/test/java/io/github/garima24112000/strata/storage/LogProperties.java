@@ -9,7 +9,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
-import java.util.zip.CRC32C;
 import net.jqwik.api.ForAll;
 import net.jqwik.api.Property;
 import net.jqwik.api.constraints.IntRange;
@@ -98,21 +97,34 @@ class LogProperties {
         });
     }
 
+    /**
+     * Random bytes in a value whose checksum and tag happen to be right, but which break a rule: they prove nothing, so the
+     * search goes on and the interrupted write is cut. Only a record read in sequence may stop the start.
+     */
     @Property
-    void checksumArithmeticAgreesWithTheJdk(@ForAll @Size(max = 200) byte[] first, @ForAll @Size(max = 600) byte[] second) {
-        int one = crc(first);
-        int two = crc(second);
-        assertEquals(crc(TestLog.join(first, second)), Crc32cMath.shift(one, second.length) ^ two);
-        int appended = one;
-        for (byte next : second) {
-            appended = Crc32cMath.append(appended, next);
-        }
-        assertEquals(crc(TestLog.join(first, second)), appended);
-    }
-
-    private static int crc(byte[] bytes) {
-        CRC32C checksum = new CRC32C();
-        checksum.update(bytes);
-        return (int) checksum.getValue();
+    void randomBytesThatMatchByChanceAreNoLaterRecord(@ForAll @IntRange(min = 1, max = 20) int matches, @ForAll long seed) {
+        TryTimeLimit.run(() -> {
+            Random random = new Random(seed);
+            LogSettings oneFile = new LogSettings(1L << 30, 1024);
+            ForgetfulDisk disk = new ForgetfulDisk();
+            TestLog.start(disk, oneFile).append(20, 2);
+            String file = TestLog.lastFile(disk);
+            LogIdentity log = TestLog.identityOf(disk.bytes(file));
+            List<byte[]> value = new ArrayList<>(List.of(new byte[60]));
+            for (int i = 0; i < matches; i++) {
+                byte[] effects = new byte[5 + random.nextInt(100)];
+                random.nextBytes(effects);
+                // Now and then a field that is right, so that the later rules are reached as well.
+                value.add(TestLog.raw(log, random.nextBoolean() ? 1 : random.nextInt(), random.nextBoolean() ? 4 : random.nextLong(),
+                        random.nextLong(), random.nextBoolean() ? 2 : -Math.abs(random.nextLong()), random.nextInt(), effects));
+            }
+            byte[] torn = TestLog.raw(log, 1, 3, 1003, 2, 1, TestLog.join(value.toArray(byte[][]::new)));
+            ForgetfulDisk crashed = new ForgetfulDisk();
+            crashed.put(file, TestLog.join(disk.bytes(file), Arrays.copyOf(torn, torn.length - 1)));
+            TestLog.Started started = TestLog.start(crashed, oneFile);
+            assertEquals(TestLog.records(20, 2), started.records());
+            assertEquals(torn.length - 1, started.log().cut().bytes());
+            return null;
+        });
     }
 }

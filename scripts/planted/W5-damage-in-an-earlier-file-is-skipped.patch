@@ -1,13 +1,12 @@
 diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java b/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
-index 90e4fe7..c2f2646 100644
 --- a/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
 +++ b/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
-@@ -73,14 +73,18 @@ final class SegmentReader {
+@@ -74,14 +74,18 @@ final class SegmentReader {
          fileChecksum.reset();
          fileChecksum.update(header.encode());
  
--        Bad bad = readRecords(name, file, size, header.logId());
-+        Bad bad = readRecords(name, file, size, header.logId(), LogFormat.HEADER_BYTES);
+-        Bad bad = readRecords(name, file, size, header.log());
++        Bad bad = readRecords(name, file, size, header.log(), LogFormat.HEADER_BYTES);
          if (bad == null) {
              return null;
          }
@@ -17,20 +16,20 @@ index 90e4fe7..c2f2646 100644
 -                    bad.reason() + "; the file was synced before the next one was started");
 +            ByteBuffer length = ByteBuffer.allocate(LogFormat.LENGTH_BYTES);
 +            readFully(file, length, bad.offset());
-+            long next = bad.offset() + LogFormat.LENGTH_BYTES + length.getInt(0) + LogFormat.CHECKSUM_BYTES;
++            long next = bad.offset() + LogFormat.LENGTH_BYTES + length.getInt(0) + LogFormat.END_BYTES;
 +            lastSeq++;
-+            readRecords(name, file, size, header.logId(), next);
++            readRecords(name, file, size, header.log(), next);
 +            return null;
          }
          LaterRecordSearch.Found later =
-                 new LaterRecordSearch(file, size, bad.offset(), seq, lastTime, header.logId(), buffer).find();
-@@ -101,10 +105,10 @@ final class SegmentReader {
+                 new LaterRecordSearch(file, size, bad.offset(), seq, lastTime, header.log(), buffer).find();
+@@ -102,10 +106,10 @@ final class SegmentReader {
      }
  
      /** Returns null at a clean end of the file. */
--    private Bad readRecords(String name, StorageFile file, long size, LogId logId) throws IOException {
+-    private Bad readRecords(String name, StorageFile file, long size, LogIdentity log) throws IOException {
 -        long bufferAt = LogFormat.HEADER_BYTES; // the file offset of the buffer's first byte
-+    private Bad readRecords(String name, StorageFile file, long size, LogId logId, long from) throws IOException {
++    private Bad readRecords(String name, StorageFile file, long size, LogIdentity log, long from) throws IOException {
 +        long bufferAt = from; // the file offset of the buffer's first byte
          int filled = 0;
 -        long offset = LogFormat.HEADER_BYTES;

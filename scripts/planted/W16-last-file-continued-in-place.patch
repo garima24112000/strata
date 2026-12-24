@@ -1,13 +1,12 @@
 diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
-index 0274579..b8bc069 100644
 --- a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
 +++ b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
 @@ -75,7 +75,7 @@ public final class WriteAheadLog {
              goodBytes = LogFormat.HEADER_BYTES;
          } else {
-             logId = last.header().logId();
+             log = last.header().log();
 -            file = rewrite(last.name(), goodBytes, reader.fileChecksum());
 +            file = directory.open(last.name());
          }
          LogWriter writer =
-                 new LogWriter(directory, logId, settings, file, goodBytes, reader.lastSeq(), reader.lastTime());
+                 new LogWriter(directory, log, settings, file, goodBytes, reader.lastSeq(), reader.lastTime());

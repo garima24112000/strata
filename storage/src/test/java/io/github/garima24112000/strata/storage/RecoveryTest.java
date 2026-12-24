@@ -49,7 +49,7 @@ class RecoveryTest {
         // An empty log is a log: the next start keeps it.
         ForgetfulDisk next = disk.afterPowerLoss();
         TestLog.start(next).append(10, 1);
-        assertEquals(TestLog.logIdOf(disk.bytes(FIRST)), TestLog.logIdOf(next.bytes(FIRST)));
+        assertEquals(TestLog.identityOf(disk.bytes(FIRST)), TestLog.identityOf(next.bytes(FIRST)));
     }
 
     @Test
@@ -57,8 +57,8 @@ class RecoveryTest {
         ForgetfulDisk whole = new ForgetfulDisk();
         TestLog.start(whole).append(20, 3);
         byte[] bytes = whole.bytes(FIRST);
-        int third = 48 + 2 * 57;
-        assertEquals(third + 57, bytes.length);
+        int third = 64 + 2 * 65;
+        assertEquals(third + 65, bytes.length);
         for (int length = third + 1; length < bytes.length; length++) {
             ForgetfulDisk disk = disk(Arrays.copyOf(bytes, length));
             Started started = TestLog.start(disk);
@@ -94,7 +94,7 @@ class RecoveryTest {
         String second = LogFormat.logName(3);
         // The last record of the file, with nothing behind it in the file, and the one before it.
         for (int record = 0; record < 2; record++) {
-            int offset = 48 + record * 437;
+            int offset = 64 + record * 445;
             ForgetfulDisk disk = whole.afterProcessCrash();
             byte[] bytes = whole.bytes(second);
             bytes[offset + 200]++;
@@ -103,10 +103,10 @@ class RecoveryTest {
         }
         // Cut inside a record, and exactly between two: then the next file starts too late.
         ForgetfulDisk torn = whole.afterProcessCrash();
-        torn.put(second, Arrays.copyOf(whole.bytes(second), 48 + 437 + 100));
-        assertStops(torn, second, 48 + 437, 4);
+        torn.put(second, Arrays.copyOf(whole.bytes(second), 64 + 445 + 100));
+        assertStops(torn, second, 64 + 445, 4);
         ForgetfulDisk shorter = whole.afterProcessCrash();
-        shorter.put(second, Arrays.copyOf(whole.bytes(second), 48 + 437));
+        shorter.put(second, Arrays.copyOf(whole.bytes(second), 64 + 445));
         assertStops(shorter, LogFormat.logName(5), 0, 4);
         // Its header.
         ForgetfulDisk header = whole.afterProcessCrash();
@@ -127,9 +127,9 @@ class RecoveryTest {
         byte[] bad = good.clone();
         bad[bad.length - 1]++;
         disk.put(FIRST, bad);
-        assertStops(disk.afterProcessCrash(), FIRST, 48 + 57, 2);
+        assertStops(disk.afterProcessCrash(), FIRST, 64 + 65, 2);
 
-        disk.put(FIRST, Arrays.copyOf(good, 48 + 57));
+        disk.put(FIRST, Arrays.copyOf(good, 64 + 65));
         assertStops(disk.afterProcessCrash(), LogFormat.logName(3), 0, 2);
     }
 
@@ -161,12 +161,12 @@ class RecoveryTest {
     @Test
     void damageBelowTheSyncedPointStopsTheStart() throws IOException {
         byte[] good = twoSyncedAndAThird();
-        for (int at = 48; at < 48 + 2 * 57; at++) {
+        for (int at = 64; at < 64 + 2 * 65; at++) {
             byte[] bytes = good.clone();
             bytes[at] ^= 0x40;
-            int record = (at - 48) / 57;
-            DamagedLogException stop = assertStops(disk(bytes), FIRST, 48 + record * 57, 1 + record);
-            assertTrue(stop.getMessage().contains("the record of seq 3 at offset " + (48 + 2 * 57)
+            int record = (at - 64) / 65;
+            DamagedLogException stop = assertStops(disk(bytes), FIRST, 64 + record * 65, 1 + record);
+            assertTrue(stop.getMessage().contains("the record of seq 3 at offset " + (64 + 2 * 65)
                     + " says that everything up to seq 2 had been synced"), stop.getMessage());
         }
     }
@@ -180,16 +180,16 @@ class RecoveryTest {
         started.writer().sync();
         started.append(20, 3); // 3, 4 and 5 all say: synced through 2
         byte[] bytes = disk.bytes(FIRST);
-        Arrays.fill(bytes, 48 + 2 * 57, 48 + 3 * 57, (byte) 0);
+        Arrays.fill(bytes, 64 + 2 * 65, 64 + 3 * 65, (byte) 0);
         Started next = TestLog.start(disk(bytes));
         assertEquals(TestLog.records(20, 2), next.records());
-        assertEquals(3 * 57, next.log().cut().bytes());
+        assertEquals(3 * 65, next.log().cut().bytes());
     }
 
     @Test
     void aRightChecksumOnAnImpossibleRecordStopsTheStart() throws IOException {
         byte[] good = twoSyncedAndAThird();
-        byte[] id = TestLog.idBytes(TestLog.logIdOf(good));
+        LogIdentity id = TestLog.identityOf(good);
         byte[] effects = new byte[10];
         for (byte[] impossible : List.of(
                 TestLog.raw(id, 1, 5, 2000, 0, 1, effects), // seq 5 after 3
@@ -214,16 +214,19 @@ class RecoveryTest {
     }
 
     private static byte[] twoRecords() throws IOException {
-        return Arrays.copyOf(twoSyncedAndAThird(), 48 + 2 * 57);
+        return Arrays.copyOf(twoSyncedAndAThird(), 64 + 2 * 65);
     }
 
     @Test
     void aForgedRecordInsideAValueIsCutNotDamage() throws IOException {
         byte[] log = twoRecords();
-        long id = TestLog.logIdOf(log);
+        LogIdentity id = TestLog.identityOf(log);
         byte[] padding = new byte[60]; // room for one record, so seq 4 is plausible here
-        // Everything a client can know or choose is right: seq 3 is being written, and this "seq 4" says 3 was synced.
-        for (byte[] guess : List.of(new byte[0], TestLog.idBytes(0), TestLog.idBytes(id + 1), TestLog.idBytes(id ^ (1L << 63)))) {
+        // Everything a client can know or choose is right: seq 3 is being written, and this "seq 4" says 3 was synced. Even the
+        // checksum is right. Only the secret is missing, or one bit of it is wrong.
+        for (LogIdentity guess : List.of(new LogIdentity(id.logId(), 0, 0),
+                new LogIdentity(id.logId(), id.secret0() ^ 1, id.secret1()),
+                new LogIdentity(id.logId(), id.secret0(), id.secret1() ^ (1L << 63)))) {
             byte[] forged = TestLog.raw(guess, 1, 4, 5000, 3, 1, new byte[20]);
             byte[] bytes = interruptedWriteOf(log, TestLog.join(padding, forged, padding), 30);
             Started started = TestLog.start(disk(bytes), ONE_FILE);
@@ -232,17 +235,36 @@ class RecoveryTest {
             assertEquals(bytes.length - log.length, started.log().cut().bytes());
         }
 
-        // The same bytes with the log id in the checksum do stop the start: nothing else gave the forgery away.
-        byte[] real = TestLog.raw(TestLog.idBytes(id), 1, 4, 5000, 3, 1, new byte[20]);
+        // The same bytes with the right secret do stop the start: nothing else gave the forgery away.
+        byte[] real = TestLog.raw(id, 1, 4, 5000, 3, 1, new byte[20]);
         byte[] bytes = interruptedWriteOf(log, TestLog.join(padding, real, padding), 30);
         assertStops(disk(bytes), FIRST, log.length, 3);
+    }
+
+    /** The tag covers what a later record says about the disk, so it proves that also when its own effects are damaged. */
+    @Test
+    void aLaterRecordWithDamagedEffectsStillProvesDamage() throws IOException {
+        byte[] bytes = twoSyncedAndAThird();
+        bytes[64 + 65 + 40]++; // in the effects of seq 2
+        bytes[64 + 2 * 65 + 40]++; // in the effects of seq 3
+        assertStops(disk(bytes), FIRST, 64 + 65, 2);
+    }
+
+    /** A power failure can keep a record's checksum and lose its tag, so a wrong tag alone is an interrupted write. */
+    @Test
+    void aRecordWithoutItsTagIsCut() throws IOException {
+        byte[] bytes = Arrays.copyOf(twoSyncedAndAThird(), 64 + 3 * 65);
+        Arrays.fill(bytes, bytes.length - 8, bytes.length, (byte) 0);
+        Started started = TestLog.start(disk(bytes), ONE_FILE);
+        assertEquals(TestLog.records(20, 2), started.records());
+        assertEquals("the record's tag is wrong", started.log().cut().reason());
     }
 
     /** Records of this very log inside a value: a client may store a copy of a log file. */
     @Test
     void aRecordThatCannotBeALaterOneProvesNothing() throws IOException {
         byte[] log = twoRecords();
-        byte[] id = TestLog.idBytes(TestLog.logIdOf(log));
+        LogIdentity id = TestLog.identityOf(log);
         byte[] padding = new byte[60];
         byte[] effects = new byte[20];
         for (byte[] record : List.of(
@@ -260,23 +282,23 @@ class RecoveryTest {
         }
     }
 
-    /** Each forged record says it is as long as the rest of the file; adding up each one alone would read terabytes. */
+    /** Each forged record says it is as long as the rest of the file; reading each one whole would read terabytes. */
     @Test
     void aValueFullOfForgedRecordsIsSearchedInBoundedWork() throws IOException {
         byte[] log = twoRecords();
         int forgeries = 200_000;
-        ByteBuffer value = ByteBuffer.allocate(60 + forgeries * 42);
+        ByteBuffer value = ByteBuffer.allocate(60 + forgeries * 50);
         value.position(60);
         for (int i = 0; i < forgeries; i++) {
             int start = value.position();
             value.putInt(value.capacity() - start - 100).put((byte) 1).putLong(4).putLong(5000).putLong(3).putInt(1);
-            value.position(start + 42);
+            value.position(start + 50);
         }
         RecordingDisk disk = new RecordingDisk(disk(interruptedWriteOf(log, value.array(), 30)));
         assertEquals(TestLog.records(20, 2), TestLog.start(disk, new LogSettings(1L << 30, 1 << 20)).records());
-        long limit = 3L * value.capacity() + 260L * forgeries;
+        long limit = 2L * value.capacity() + 12L * forgeries + (2 << 20); // the search, the last file's copy, two buffers
         assertTrue(disk.bytesRead() <= limit, disk.bytesRead() + " bytes read, at most " + limit + " expected");
-        assertTrue(disk.bytesRead() > 2L * value.capacity() + forgeries, "the forgeries were looked at");
+        assertTrue(disk.bytesRead() >= value.capacity() + 12L * (forgeries - 10), "the forgeries were looked at");
     }
 
     // ---- rewriting the last file
@@ -309,7 +331,7 @@ class RecoveryTest {
         disk.put(LogFormat.temporaryName(FIRST), new byte[70]);
         disk.put("notes.tmp", new byte[7]); // not ours
         ForgetfulDisk next = disk.afterProcessCrash();
-        next.usableBytes(48 + 2 * 57 - 70); // enough once the old copy is gone
+        next.usableBytes(64 + 2 * 65 - 70); // enough once the old copy is gone
         assertEquals(TestLog.records(20, 2), TestLog.start(next).records());
         assertEquals(List.of("notes.tmp", FIRST), next.list());
     }
@@ -322,7 +344,7 @@ class RecoveryTest {
         full.usableBytes(100);
         RecordingDisk recording = new RecordingDisk(full);
         StartRefusedException refused = assertThrows(StartRefusedException.class, () -> TestLog.start(recording));
-        assertTrue(refused.getMessage().contains("62 bytes are missing"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("94 bytes are missing"), refused.getMessage());
         assertEquals(List.of(), recording.calls());
     }
 

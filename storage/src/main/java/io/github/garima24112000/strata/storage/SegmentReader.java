@@ -20,6 +20,7 @@ final class SegmentReader {
     private final RecordHandler handler;
     private final byte[] buffer;
     private final CRC32C recordChecksum = new CRC32C();
+    private final byte[] tagged = new byte[LogFormat.START_BYTES + LogFormat.CHECKSUM_BYTES];
     private final CRC32C fileChecksum = new CRC32C();
     private long lastSeq;
     private long lastTime;
@@ -73,7 +74,7 @@ final class SegmentReader {
         fileChecksum.reset();
         fileChecksum.update(header.encode());
 
-        Bad bad = readRecords(name, file, size, header.logId());
+        Bad bad = readRecords(name, file, size, header.log());
         if (bad == null) {
             return null;
         }
@@ -83,7 +84,7 @@ final class SegmentReader {
                     bad.reason() + "; the file was synced before the next one was started");
         }
         LaterRecordSearch.Found later =
-                new LaterRecordSearch(file, size, bad.offset(), seq, lastTime, header.logId(), buffer).find();
+                new LaterRecordSearch(file, size, bad.offset(), seq, lastTime, header.log(), buffer).find();
         if (later != null) {
             throw new DamagedLogException(name, bad.offset(), seq, bad.reason() + "; the record of seq " + later.seq()
                     + " at offset " + later.offset() + " says that everything up to seq " + later.synced()
@@ -101,7 +102,7 @@ final class SegmentReader {
     }
 
     /** Returns null at a clean end of the file. */
-    private Bad readRecords(String name, StorageFile file, long size, LogId logId) throws IOException {
+    private Bad readRecords(String name, StorageFile file, long size, LogIdentity log) throws IOException {
         long bufferAt = LogFormat.HEADER_BYTES; // the file offset of the buffer's first byte
         int filled = 0;
         long offset = LogFormat.HEADER_BYTES;
@@ -121,7 +122,7 @@ final class SegmentReader {
             if (body < LogFormat.MIN_BODY_BYTES || body > LogFormat.MAX_BODY_BYTES) {
                 return new Bad(offset, "no record has a length of " + body);
             }
-            int total = LogFormat.LENGTH_BYTES + body + LogFormat.CHECKSUM_BYTES;
+            int total = LogFormat.LENGTH_BYTES + body + LogFormat.END_BYTES;
             if (total > rest) {
                 return new Bad(offset, "the file ends inside the record");
             }
@@ -136,8 +137,11 @@ final class SegmentReader {
                 filled = fill(file, offset, size);
                 at = 0;
             }
-            if (!checksumIsRight(logId, bytes, at, body)) {
+            if (!checksumIsRight(log, bytes, at, body)) {
                 return new Bad(offset, "the record's checksum is wrong");
+            }
+            if (!tagIsRight(log, bytes, at, body)) {
+                return new Bad(offset, "the record's tag is wrong");
             }
             take(name, offset, bytes, at, body);
             fileChecksum.update(bytes, at, total);
@@ -152,14 +156,23 @@ final class SegmentReader {
         return length;
     }
 
-    private boolean checksumIsRight(LogId logId, byte[] bytes, int at, int body) {
-        logId.restart(recordChecksum);
+    private boolean checksumIsRight(LogIdentity log, byte[] bytes, int at, int body) {
+        log.restart(recordChecksum);
         recordChecksum.update(bytes, at, LogFormat.LENGTH_BYTES + body);
         return (int) recordChecksum.getValue() == ByteBuffer.wrap(bytes).getInt(at + LogFormat.LENGTH_BYTES + body);
     }
 
+    /** An interrupted write can end anywhere, also inside the tag, so a wrong one is treated like a wrong checksum. */
+    private boolean tagIsRight(LogIdentity log, byte[] bytes, int at, int body) {
+        int end = at + LogFormat.LENGTH_BYTES + body;
+        System.arraycopy(bytes, at, tagged, 0, LogFormat.START_BYTES);
+        System.arraycopy(bytes, end, tagged, LogFormat.START_BYTES, LogFormat.CHECKSUM_BYTES);
+        long tag = Long.reverseBytes(ByteBuffer.wrap(bytes).getLong(end + LogFormat.CHECKSUM_BYTES));
+        return tag == log.tag(tagged);
+    }
+
     /**
-     * Takes a record whose checksum is right. If its fields cannot be right, it is neither an interrupted write nor a
+     * Takes a record whose checksum and tag are right. If its fields cannot be right, it is neither an interrupted write nor a
      * changed byte, so it is never cut.
      */
     private void take(String name, long offset, byte[] bytes, int at, int body) throws IOException {

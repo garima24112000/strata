@@ -67,24 +67,24 @@ public final class WriteAheadLog {
         if (unfinished != null) {
             directory.delete(unfinished.name());
         }
-        LogId logId;
+        LogIdentity log;
         StorageFile file;
         if (last == null) {
-            logId = LogId.random();
-            file = LogWriter.createSegment(directory, new SegmentHeader(1, 0, logId));
+            log = LogIdentity.random();
+            file = LogWriter.createSegment(directory, new SegmentHeader(1, 0, log));
             goodBytes = LogFormat.HEADER_BYTES;
         } else {
-            logId = last.header().logId();
+            log = last.header().log();
             file = rewrite(last.name(), goodBytes, reader.fileChecksum());
         }
         LogWriter writer =
-                new LogWriter(directory, logId, settings, file, goodBytes, reader.lastSeq(), reader.lastTime());
+                new LogWriter(directory, log, settings, file, goodBytes, reader.lastSeq(), reader.lastTime());
         return new OpenedLog(writer, reader.lastSeq(), reader.lastTime(), reader.records(), cut);
     }
 
     private List<Segment> readHeaders(List<String> names) throws IOException {
         List<Segment> segments = new ArrayList<>();
-        LogId logId = null;
+        LogIdentity log = null;
         for (int i = 0; i < names.size(); i++) {
             Segment segment = readHeader(names.get(i), i == names.size() - 1);
             SegmentHeader header = segment.header();
@@ -93,11 +93,11 @@ public final class WriteAheadLog {
                     throw new DamagedLogException(segment.name(), 0, segment.firstSeq(),
                             "its header says that it starts at seq " + header.firstSeq());
                 }
-                if (logId != null && !logId.sameAs(header.logId())) {
+                if (log != null && !log.equals(header.log())) {
                     throw new DamagedLogException(segment.name(), 0, segment.firstSeq(),
                             "the file belongs to another log than the files before it");
                 }
-                logId = header.logId();
+                log = header.log();
             }
             segments.add(segment);
         }
