@@ -53,7 +53,7 @@ class RecordFormatTest {
 
         ForgetfulDisk written = new ForgetfulDisk();
         try (LogWriter writer = new LogWriter(written, GOLDEN, TestLog.SMALL,
-                LogWriter.createSegment(written, new SegmentHeader(1, 0, GOLDEN)), 64, 0, 0)) {
+                LogWriter.createSegment(written, new SegmentHeader(1, 0, GOLDEN)), 0, 64, 0, 0)) {
             writer.append(expected.get(0));
             writer.flush();
             writer.sync();

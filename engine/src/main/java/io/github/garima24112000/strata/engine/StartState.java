@@ -3,8 +3,8 @@ package io.github.garima24112000.strata.engine;
 import java.util.Objects;
 
 /**
- * What an executor starts from (ADR-010, section 9). Empty until Section 6, whose recovery builds
- * one by applying every logged record to a store.
+ * What an executor starts from (ADR-010, section 9). Recovery builds one by applying
+ * every logged record to a store ({@link DurableLog}).
  *
  * @param store committed state after every write with seq at most {@code lastSeq}
  * @param lastSeq the last seq in the store: L and C start here, and the first new write gets the

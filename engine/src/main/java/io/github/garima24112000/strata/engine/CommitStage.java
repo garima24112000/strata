@@ -1,8 +1,8 @@
 package io.github.garima24112000.strata.engine;
 
 /**
- * Where writes go to be committed (ADR-003, section 8). Section 2's production stage commits at
- * once and persists nothing ({@link ImmediateCommitStage}); Section 6's is the WAL.
+ * Where writes go to be committed (ADR-003, section 8). The production stage writes the
+ * log ({@link DurableLog}); {@code --durability none} commits at once and persists nothing ({@link ImmediateCommitStage}).
  *
  * <p>Contract, checked for every implementation by one shared test:
  * <ol>
@@ -28,4 +28,9 @@ public interface CommitStage extends AutoCloseable {
      */
     @Override
     void close();
+
+    /** Whether a committed write is still there after a restart. For {@code INFO}. */
+    default boolean persists() {
+        return false;
+    }
 }

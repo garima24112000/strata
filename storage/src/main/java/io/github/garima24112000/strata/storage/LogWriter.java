@@ -24,6 +24,8 @@ public final class LogWriter implements Closeable {
     private final RecordOutput output;
 
     private StorageFile file;
+    /** The size of all files before the last one. */
+    private long earlierBytes;
     /** The size of the file without what is still in the buffer. */
     private long filePosition;
     private long lastSeq;
@@ -32,14 +34,18 @@ public final class LogWriter implements Closeable {
     private long syncedSeq;
     private boolean failed;
 
-    /** @param file the last file of the log: synced, and in a synced directory */
-    LogWriter(Directory directory, LogIdentity log, LogSettings settings, StorageFile file, long filePosition, long lastSeq,
-            long lastTime) {
+    /**
+     * @param file the last file of the log: synced, and in a synced directory
+     * @param earlierBytes the size of all files before it
+     */
+    LogWriter(Directory directory, LogIdentity log, LogSettings settings, StorageFile file, long earlierBytes,
+            long filePosition, long lastSeq, long lastTime) {
         this.directory = directory;
         this.log = log;
         this.settings = settings;
         this.output = new RecordOutput(settings.bufferBytes(), log, this::writeFully);
         this.file = file;
+        this.earlierBytes = earlierBytes;
         this.filePosition = filePosition;
         this.lastSeq = lastSeq;
         this.lastTime = lastTime;
@@ -84,6 +90,7 @@ public final class LogWriter implements Closeable {
     public void append(LogRecord record) throws IOException {
         checkUsable();
         long body = (long) LogFormat.BODY_FIXED_BYTES + record.effectBytes();
+        long size = bytesOf(record);
         if (record.seq() != lastSeq + 1 || record.time() < lastTime || record.count() < 1
                 || record.effectBytes() < LogFormat.MIN_EFFECT_BYTES || body > LogFormat.MAX_BODY_BYTES) {
             throw new IllegalArgumentException("not a record that can follow seq " + lastSeq + " at time " + lastTime
@@ -91,7 +98,6 @@ public final class LogWriter implements Closeable {
                     + record.effectBytes() + " bytes");
         }
         failed = true; // until everything below has worked
-        long size = LogFormat.LENGTH_BYTES + body + LogFormat.END_BYTES;
         long used = filePosition + output.buffered();
         if (used > LogFormat.HEADER_BYTES && used + size > settings.segmentBytes()) {
             startNextFile();
@@ -147,6 +153,7 @@ public final class LogWriter implements Closeable {
         StorageFile next = createSegment(directory, new SegmentHeader(lastSeq + 1, lastTime, log));
         StorageFile previous = file;
         file = next;
+        earlierBytes += filePosition;
         filePosition = LogFormat.HEADER_BYTES;
         previous.close();
     }
@@ -155,6 +162,16 @@ public final class LogWriter implements Closeable {
         if (failed) {
             throw new IllegalStateException("the log has failed; nothing more is written until a restart");
         }
+    }
+
+    /** What {@code record} takes in the log. */
+    public static long bytesOf(LogRecord record) {
+        return (long) LogFormat.RECORD_OVERHEAD_BYTES + record.effectBytes();
+    }
+
+    /** The size of the whole log, with what is appended and not yet written. */
+    public long logBytes() {
+        return earlierBytes + filePosition + output.buffered();
     }
 
     /** The last record that is written completely. */

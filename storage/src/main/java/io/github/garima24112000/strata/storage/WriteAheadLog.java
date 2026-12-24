@@ -41,6 +41,7 @@ public final class WriteAheadLog {
 
         SegmentReader reader = new SegmentReader(handler, settings.bufferBytes());
         LogCut cut = null;
+        long earlierBytes = 0;
         Segment last = null;
         Segment unfinished = null;
         for (int i = 0; i < segments.size(); i++) {
@@ -52,6 +53,7 @@ public final class WriteAheadLog {
                 try (StorageFile file = directory.open(segment.name())) {
                     cut = reader.read(segment.name(), file, segment.size(), segment.header(), i < segments.size() - 1);
                 }
+                earlierBytes += last == null ? 0 : last.size();
                 last = segment;
             }
         }
@@ -78,7 +80,7 @@ public final class WriteAheadLog {
             file = rewrite(last.name(), goodBytes, reader.fileChecksum());
         }
         LogWriter writer =
-                new LogWriter(directory, log, settings, file, goodBytes, reader.lastSeq(), reader.lastTime());
+                new LogWriter(directory, log, settings, file, earlierBytes, goodBytes, reader.lastSeq(), reader.lastTime());
         return new OpenedLog(writer, reader.lastSeq(), reader.lastTime(), reader.records(), cut);
     }
 
