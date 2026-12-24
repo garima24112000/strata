@@ -44,6 +44,8 @@ A power failure can happen between any two calls, and during any call. For the c
 | Data written while a sync runs | As unsynced data: the sync does not cover it |
 | Unsynced data | Each **512-byte sector** on its own: as it was at the last sync, or as it was after any later write to it. So writes are dropped, kept or reordered, and one write is torn at any sector |
 | One write, in an extra kind of state | Cut at any byte |
+| **Torn sector**, at a low rate | One sector of an unsynced write is partly new data and partly **garbage** (random bytes). In most of these states the garbage is only where unsynced data was being written. In a separate kind it also covers synced bytes in the same sector |
+| **Old blocks**, at a low rate, and in all the small scenarios | A sector whose data is missing, in a file that has no synced byte in it, shows instead of zeros what stood in a **deleted or replaced file**. Only files whose removal was synced before the sector was first written, and files left over by an earlier power failure |
 | File size | Anything from the synced size to the largest size written, independent of the data. A part whose data is missing reads as **zeros** |
 | New file | Its **name** is there only after a directory sync that began after it was created, or by luck. Its synced content does not help |
 | Rename | Old or new, never neither and never half. By luck until the directory is synced |
@@ -58,20 +60,43 @@ contain every outcome of larger ones. *Not chosen:* pages only (fewer states, bu
 
 | | |
 |---|---|
-| **Stricter** | Directory changes are lost independently; journaling file systems keep their order (S4, S7). Size and data are independent; ext4 in its default mode writes data first (S5). A file's own sync never saves its name. A sync covers one file only, although `F_FULLFSYNC` flushes the whole drive |
-| **Looser: a sector is written whole or not at all** | Strata appends behind synced records **in the same sector**. If a drive could destroy a sector it was writing, synced records could be lost. We rely on S7 and S8. The alternative is to fill up to the next sector after each sync: up to 511 bytes for each batch. Not done |
-| **Looser: old blocks never show up** | See below |
+| **Stricter** | Directory changes are lost independently; journaling file systems keep their order (S4, S7). Size and data are independent; ext4 in its default mode writes data first (S5). A file's own sync never saves its name. A sync covers one file only, although `F_FULLFSYNC` flushes the whole drive. Old blocks show up on every simulated disk, although ext4's default mode rules them out (S5) |
+| **Not promised: synced bytes beside a torn write** | Strata appends behind synced records **in the same sector**. A drive that destroys a sector it was writing can lose synced records. The disk simulates it, but no guarantee covers it: see "Torn sectors" |
 | **Looser: the drive is honest** | A drive that ignores a flush is not modelled, and never claimed |
 | **Not reached** | The creation of the log directory and the sync of its parent, and the file `LOCK`: `RealDirectory` does them outside the seam |
 
-**Old blocks: a limit found while writing this.** On a file system that can show old data in new parts of a file (ext4 with `data=writeback`), a lost record can be replaced by an **old record of the same log** at the
-same place: every start rewrites the last file and frees its old blocks, and seqs are used again after a cut. Tried with a log made for it:
+### Torn sectors
 
-- The old record is normally earlier in time than the one before it. Recovery then **refuses to start** and calls it damage.
-- If both have the same millisecond, recovery **accepts the old record**: a write that was cut comes back.
+S7 says that overwriting one sector was atomic on the systems tested, and S8 that a cut write leaves the bytes beside it alone. Not every drive promises either. What the two kinds of state cover:
 
-This is not possible in ext4's default mode by its documentation (S5). For XFS we found no statement either way. The log's secret does not help, because the record is genuine. A random number for each start, in the file header and in every tag, would close it, and would change the
-format. Recommendation: say it plainly, claim nothing on Linux, and decide in Section 8, which starts to delete log files (question 2).
+| Garbage | Stands for | What recovery must do |
+|---|---|---|
+| Only among unsynced bytes of the sector | A drive that does not write a sector in one piece, but keeps S8 | **Always start.** The torn record and what follows it are cut, as an interrupted write (ADR-004, section 8). Every synced record is there |
+| Also over synced bytes of the same sector | A drive that breaks S8 too | What ADR-004, section 8, says for a changed synced record. If a later record says that it was synced: **stop**, as damage. If none says so: **cut** and report, its "known limit", so acknowledged writes can be missing. In both cases never a wrong record, and never one after a gap |
+
+- The second kind is **not part of any guarantee**: rules R4 and R5 of section 4 are not applied to it, only R3 (or a refusal). It is there to show that the server does not make it worse. The disk marks such states.
+- It could be avoided by filling up to the next sector after each sync, up to 511 bytes for each batch. Not done.
+- **Not covered:** garbage in sectors that were not being written, and a whole sector of garbage without a write to it. That is damage by the drive itself.
+- **Rate:** about 1 in 10 random states has a torn sector. More would hide the plain losses, because everything behind a torn record is cut.
+
+### Old blocks
+
+**The problem.** On a file system that can show old data in new parts of a file (ext4 with `data=writeback`), a lost record could be replaced by an **old record of the same log** at the
+same place: every start rewrites the last file and frees its old blocks, and seqs are used again after a cut. Tried in step 7.1 with a log made for it:
+
+- The old record is normally earlier in time than the one before it. Recovery then **refused to start** and called it damage.
+- If both had the same millisecond, recovery **accepted the old record**: a write that was cut came back.
+
+This is not possible in ext4's default mode by its documentation (S5). For XFS we found no statement either way. The log's secret does not help, because the record is genuine.
+
+**The fix (step 7.2, owner's decision).** Each log file has a random value of its own in its header, and every tag covers it (ADR-004, section 1). A record of another file fails the tag, so it is junk: it is neither accepted nor taken as
+proof of damage. The format stays version 1, because nothing has been released.
+
+**A second case, found while designing the fix.** A new file's header is not synced at once either. If the first block of a deleted log file shows up there, it begins with a **whole, valid header** with another first seq or
+time, and recovery would call the file damaged. A last file that holds no record is now compared with what its header must say, and is removed if it differs (ADR-004, section 8, "a partial header").
+
+**What the disk simulates:** sectors of 512 bytes, mostly from the same place in the old file, because only there do records line up. Real file systems use blocks of 4 KiB; smaller pieces contain their outcomes.
+**Not covered:** old data of other programs is random bytes to Strata, and a file system that gives the block of a file still in use to another one is broken.
 
 ## 2. The simulated disk
 
@@ -104,8 +129,8 @@ The number of states is 2 to the power of the number of loose pieces (more if a 
 | Where | How |
 |---|---|
 | Every cut with at most 8 loose pieces | **All** states |
-| Any other cut | Nothing kept; everything kept; only the first piece lost; only the last piece kept; the last one lost; sizes kept but data zero; one tear at a byte; and 5 random ones |
-| Small fixed scenarios: first start, a new log file, the rewriting at a start, one `MSET` | **All** states at every cut, 12 pieces at most |
+| Any other cut | Nothing kept; everything kept; only the first piece lost; only the last piece kept; the last one lost; sizes kept but data zero; one tear at a byte; and 5 random ones, some of them with a torn sector or old blocks |
+| Small fixed scenarios: first start, a new log file, the rewriting at a start, one `MSET` | **All** states at every cut, 12 pieces at most, each missing sector once as zeros and once as an old block |
 
 Measured with runs of about 1,000 commands from 8 clients:
 
@@ -368,9 +393,9 @@ By hand only: `scripts/lazyfs.sh`. It needs Docker, because macOS has no FUSE of
 Added in step 7.4, each with its test. Nothing more than this:
 
 1. **Power failure or crash of the operating system, `always`.** Every write a client got a success for is there after the restart, and so is every value a client was shown. The state is the one after all writes up to some point in their order. An `MSET` is there completely or not at all. *Conditions:* macOS, a local
-   APFS volume; **the drive does what it says when asked to flush its cache**; a sector is written whole or not at all. *Tested with:* a simulated disk, never by cutting the power.
+   APFS volume; **the drive does what it says when asked to flush its cache**; a write that is cut off does not change synced bytes next to it. *Tested with:* a simulated disk, never by cutting the power.
 2. **The same, `everysec`.** The state is again the one after all writes up to some point, but acknowledged writes at the end can be missing: **at most 32 MiB** of log records. There is no limit in time. Clients may have read values that are missing afterwards.
-3. **Start after a power failure.** The server starts by itself. An interrupted last write is cut and reported. *Condition:* a file system that does not show old blocks in new files.
+3. **Start after a power failure.** The server starts by itself. An interrupted last write is cut and reported, also if the disk left garbage or blocks of deleted log files in its place.
 4. **Process crash:** the entry stays. Its tests now include a process crash followed by a power failure.
 
 **Still not claimed:** Linux, also if LazyFS passes; drives that ignore a flush; damage by the drive itself; network volumes; a time limit under `everysec`; memory.
@@ -379,7 +404,7 @@ Added in step 7.4, each with its test. Nothing more than this:
 
 | Step | What | Tests |
 |---|---|---|
-| **7.2** The simulated disk | `faults` depends on `storage`; `PowerLossDisk`; the other test disks move there, `ForgetfulDisk` goes | The disk's own tests: one for each row of the model in section 1, and a property against a slow, simple version of the model. All Section 6 tests on the new disk. All states of the small scenarios. Planted H7, H8 |
+| **7.2** The simulated disk | The file value in the tag (ADR-004, section 1). `faults` depends on `storage`; `PowerLossDisk`; the other test disks move there, `ForgetfulDisk` goes | The disk's own tests: one for each row of the model in section 1, and a property against a slow, simple version of the model. All Section 6 tests on the new disk. All states of the small scenarios. Planted H7, H8 (caught here by the scenarios; again by `PowerLossRestartTest` in step 7.3), W24 to W26, and bugs in the disk itself |
 | **7.3** The checker and the power-loss runs | History format; `HistoryChecker` with versions, starts and R3 to R7; the crash harness on the new format; `PowerLossTest`, `PowerLossRestartTest`; `scripts/power-loss.sh` | Wrong histories for each rule; format written and read back (property); old and new checker agree on random histories before the old way is removed; both levels, both connection layers; one run with the real B of 32 MiB. Planted H1 to H6, H9 to H16 |
 | **7.4** LazyFS and closing | `scripts/lazyfs.sh`; guarantees.md; README; section summary; manual test tried out | 1,000 cycles of `crash.sh` for each level, a long `power-loss.sh`, all planted bugs, `compat.sh`, `clients.sh --upstream`, LazyFS |
 
@@ -514,7 +539,7 @@ You plant a bug yourself and see it caught. **One** terminal window, **A**, star
 
 | # | Decision |
 |---|---|
-| 1 | Unsynced data survives or not in 512-byte sectors, each on its own; sizes and names too; a sync covers only what was written before it began |
+| 1 | Unsynced data survives or not in 512-byte sectors, each on its own; sizes and names too; a sync covers only what was written before it began. At a low rate a sector is torn, or shows a block of a deleted file |
 | 2 | One recorded run gives the states for a power failure at every call; all of them up to 8 loose pieces, a fixed set plus random ones above |
 | 3 | One simulated disk, in `faults`; `ForgetfulDisk` is replaced |
 | 4 | A text history with the start each command belongs to; outcomes OK, REJECTED, UNCERTAIN |
@@ -544,7 +569,7 @@ Sections 6 and 9.
 
 ## Where this differs from the plan and earlier ADRs
 
-- **ADR-004, section 8,** says of a record with a right checksum and an impossible time: "No interrupted write looks like that." On a file system that shows old blocks one can (section 1). To be amended when this ADR is accepted.
+- **ADR-004, section 8,** says of a record with a right checksum and an impossible time: "No interrupted write looks like that." On a file system that shows old blocks one could (section 1). Resolved in step 7.2: such a record now has a wrong tag, and ADR-004, sections 1 and 8, say so.
 - **ADR-004, section 11:** the test disks move from `storage`'s fixtures to `faults`, and `ForgetfulDisk` is replaced.
 - **Decision log, step 1.1:** `faults` may now depend on `storage`.
 - **Plan, Day 7, "a FileChannel wrapper that drops or tears":** a wrapper of the storage seam that records, and builds the states afterwards.
