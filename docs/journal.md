@@ -1275,3 +1275,11 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix commit: the lock's first version. A directory already locked by this process is refused before `LOCK` is opened.
 - Regression test: `LogDirectoryTest.aRefusedAttemptInTheSameProcessDoesNotLoseTheLock`, with a second process.
 - Planted or real: real (a surprise; no bug in Strata).
+
+### 2026-12-23 · Step 6.2 · PLANTED: W4, W5, W6, W10, W11, W16, W17, W20, W21
+- The bugs of [ADR-004](adr/004-write-ahead-log.md), section 11, that need no engine, and W21 (the checksum without the log id), each applied alone by
+  `scripts/planted.sh --module storage` on fd2d593: all 9 caught by their named tests on their own checks. Results log, 2026-12-23.
+- W17 passes a loop over every changed byte: a changed length moves the place of the checksum, so chance finds it. It is caught by a value that holds the right checksum
+  where a shorter record would end.
+- W21 fails as the change to the ADR feared: after an ordinary interrupted write the start is refused, because of bytes a client stored.
+- Planted or real: planted.

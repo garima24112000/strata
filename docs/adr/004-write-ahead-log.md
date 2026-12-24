@@ -431,6 +431,7 @@ checksum without the log id, and synced ≥ X.
 **The cost of the search.** Adding up the checksum of every possible record on its own would let one value decide how long a start takes: 136 MiB of forged records, each
 claiming to reach to the end of the file, would mean reading 242 TB. So the checksum of the bytes after the bad record is noted every 256 bytes, and the checksum of a possible
 record is computed from two notes (CRC32C is linear). Each possible record then costs one read of at most 260 bytes, however long it says it is.
+Measured: 7.5 s for that value ([results log](../../results/results-log.md), 2026-12-23).
 
 **Settled while building (step 6.2)**
 
