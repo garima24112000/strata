@@ -747,3 +747,13 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Alternatives considered: a hash written out without loops, same format. It was faster than the present one in 8 of 8 rounds, but still cost 3.1%, and the rule set before the run asked
   for less than 3%, so it was not adopted. Computing the tag on another thread would change ADR-004's threads.
 - Causes found and ruled out: [ADR-004](adr/004-write-ahead-log.md), section 8, "The cost of the tag".
+
+### 2026-12-23 · Step 6.4 · The hash without loops waits for Section 15
+- Decision (owner, 2026-12-23): the present SipHash code stays. The version written out without loops, with the same format, is a candidate for Section 15's profiled optimizations.
+- Why: it was faster in 8 of 8 rounds, but the pipelined `SET`s still cost 3.1% against no hash (5.8% as built), and it is more code to read. Measurements: [results log](../results/results-log.md), 2026-12-23,
+  "Hash without loops".
+
+### 2026-12-23 · Step 6.4 · The crash harness uses small log files
+- Decision (owner, 2026-12-23): the size at which a new log file starts can be set in code. The crash harness sets 2,000 bytes, so that kills also land while a file is being created. The production command line has no such option.
+- Why: with 64 MiB the harness never reached a second file, so only simulated stops covered that moment.
+- Alternatives considered: writing 64 MiB in each cycle (slow, and the kill would still rarely hit the change).

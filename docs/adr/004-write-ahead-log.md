@@ -6,7 +6,7 @@ restart rebuilds the state.
 - Status: Accepted (2026-12-23, approved by the owner with one change: the log id in every record's checksum, sections 1 and 8; the
   keyed tag was added the same day by the owner's decision)
 - Date: 2026-12-23
-- Step: 6.1 (design); 6.2 (log id in the checksum, accepted); 6.3 (keyed tag in every record); built in steps 6.2 to 6.5. The flush checkpoint (B4) is added here in Section 8
+- Step: 6.1 (design); 6.2 (log id in the checksum, accepted); 6.3 (keyed tag in every record); 6.4 (threads of `everysec`, section 6); built in steps 6.2 to 6.5. The flush checkpoint (B4) is added here in Section 8
 - Issues: B3 (byte limit and time target). Builds on B2 (ADR-003). B4 stays open for Section 8
 
 ## Context
@@ -350,6 +350,47 @@ A disk that never answers is not reported as failed, because nobody can know tha
 
 On a real stalled disk `write` can block too: in the prototype a 4 KiB write during a sync took 3 ms at p99 instead of 0.016. Replies then stop earlier than T_stop, which is safe.
 
+### The threads under `everysec`: who may do what (step 6.4)
+
+| Thread | Does | Never does |
+|---|---|---|
+| log | takes records, waits at the gate, writes, starts new files, reports commits | |
+| sync | syncs what is written, moves D | writes, reports a commit |
+| watching | reads ages, warns | any I/O |
+
+**The writer, shared by the log and the sync thread**
+
+- **One sync at a time.** A lock is held during every `force` and during the whole change to a new file. A `write` does not take it, so a slow sync never stops a write to the same file.
+- **D is what was written before the sync began.** Inside the lock, the sync first notes the last completely written record, then calls `force`, then publishes the note as D.
+  The note is one object with the seq and the byte count, so the two always belong together.
+- **A new file waits for a running sync.** Otherwise the log thread would close a file under the other thread's `force`. After waiting it syncs the old file itself, as before, so section 2's rule holds:
+  only the last file can have unsynced records.
+- **A failed sync ends all syncs.** Whoever waited for the lock looks for a failure after getting it, and then does not sync. So no `force` ever follows a failed one, on either thread.
+- **A failed write ends all writes**, but one ordinary sync of what was written before may follow (section 7).
+
+**The stage.** One short lock guards C, D, the age of each reported batch, and the `failed` flag. It is never held during I/O.
+
+| Event | Under the lock |
+|---|---|
+| The log thread finished a write | If `failed`: report nothing, those records are at or after F. Otherwise report, and note the batch's seq and time unless D already covers it. |
+| A sync finished | Drop the batches D covers, note the longest age, open the gate if it may open. |
+| A sync failed | If `failed` already: only a warning. Otherwise set it and report "failed from C + 1". |
+| A write failed | If `failed` already: nothing. Otherwise set it and report "failed from" the batch's first seq, which is C + 1. Then the sync thread syncs what is left, once. |
+
+**The gate** is asked before each record is written, and again before a batch is reported:
+
+1. Before the write: written and unsynced bytes plus the record are at most B. If a batch already has records, it ends there and is reported first.
+2. Before the write, and again before the report: the oldest unsynced batch is younger than T_stop. The second question is for a `write` that itself hangs on the stalled disk: it may return after T_stop, and
+   its records must then not be acknowledged until the disk has caught up. If the sync fails meanwhile, they fail with it.
+
+A thread waiting at the gate asks for a sync at once; it does not wait for the 1 s to pass. A gate closed by age opens when **no** unsynced batch is T_stop old. After a long stall that can
+take a second sync, because the first one covers only what was written before it began.
+
+**Closing.** The sync thread syncs without waiting for the 1 s until the log thread is done and nothing is unsynced. The limit of 10 s covers all of it.
+
+**The alert** also covers the log thread: if its disk calls for one batch have taken T_warn, at either level, the disk is stalled although nothing acknowledged may be waiting. `log_stalled` is 1 while the alert is on.
+After a failure there are no more alerts: `read_only` says it.
+
 ## 7. Failure
 
 **Rule: the first failed `write`, `force`, file creation or directory sync is final.** A call that failed is never repeated, and no write is accepted until a restart.
@@ -464,6 +505,8 @@ of 12 bytes, however long it says it is. Measured: 2.3 s for that value ([result
   3.53 ms without. About half of the difference is encoding. The other half is a longer sync, which is not explained.
 - **Ruled out:** a second checksum pass (there is one; the tag takes its result), objects made for each record (none come from the tag; removing all others did not help), the
   bytes written (random tag bytes without the hash cost nothing), and the directory of the log.
+- **A candidate for Section 15:** the same hash written out without loops was faster in 8 of 8 rounds, but still cost 3.1%. The present code stays (owner, step 6.4); Section 15's profiled
+  optimizations start from these measurements.
 - **Not tried:** computing the tag on another thread. It covers the checksum and the synced field, so the record would have to be encoded there too, which changes section 4's threads.
 
 **Settled while building (step 6.2)**
@@ -529,6 +572,7 @@ The manifest will store the highest record time (ADR-009, section 1), because af
   4. Record times do not go back over the restart.
 - **How it knows the seqs.** The server under test is the production wiring started from test code, with the existing `ReplyObserver` writing each reply's seq, position and time to a file before the reply leaves. What was written to a file survives `kill -9`. The model applies the clients' *commands*, not the log's effects, so a mistake in encoding cannot hide itself.
 - One extra cycle per level uses the real start script and checks point 1 only, by value.
+- **Small files (step 6.4).** The harness runs the server with files of 2,000 bytes, so that kills also land while a new file is being created. The setting exists in the code only: no option of the production command line sets it, and a test checks that.
 
 **Settled while building (step 6.3)**
 
