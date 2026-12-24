@@ -30,10 +30,11 @@ import java.util.function.Consumer;
  * <p>An interrupt would close the log's file, so the threads are never interrupted: they stop by a flag.
  */
 final class LogCommitStage implements CommitStage {
-    private static final Duration CLOSE_LIMIT = Duration.ofSeconds(10);
     /** A larger record is a batch of its own. */
     private static final long BATCH_BYTES = 4L << 20;
     private static final long UNTIL_SIGNALLED = Long.MAX_VALUE;
+    /** It never waits for the disk. */
+    private static final Duration WATCH_ENDS_WITHIN = Duration.ofSeconds(1);
 
     private final LogWriter writer;
     private final Directory directory;
@@ -414,23 +415,32 @@ final class LogCommitStage implements CommitStage {
         }
     }
 
-    /** Everything submitted is written and synced when this returns, unless the log has failed. */
+    /**
+     * Everything submitted is written and synced when this returns, unless the log has failed. A disk that does not answer in
+     * time is such a failure.
+     */
     @Override
     public void close() {
-        long deadline = System.nanoTime() + CLOSE_LIMIT.toNanos();
+        long deadline = System.nanoTime() + limits.closeWithin().toNanos();
         closing = true;
         LockSupport.unpark(logThread);
         locked(syncDue::signal);
+        boolean finished;
         try {
-            join(logThread, deadline);
-            join(syncThread, deadline);
+            finished = join(logThread, deadline) && join(syncThread, deadline);
+            if (!finished) {
+                giveUp();
+            }
         } finally {
             locked(() -> {
                 watchEnded = true;
                 watchEnds.signal();
             });
         }
-        join(watchThread, deadline);
+        join(watchThread, System.nanoTime() + WATCH_ENDS_WITHIN.toNanos());
+        if (!finished) {
+            return; // a thread is still in a call to the disk: the end of the process closes the files and frees the directory
+        }
         try (directory; writer) {
             // Only closes them: what was committed is synced.
         } catch (IOException e) {
@@ -438,14 +448,33 @@ final class LogCommitStage implements CommitStage {
         }
     }
 
-    private static void join(Thread thread, long deadline) {
+    /** The writes that are left fail, so that whoever waits for them is told. */
+    private void giveUp() {
+        locked(() -> {
+            String line = "the log's disk did not answer within " + limits.closeWithin().toMillis() + " ms while the server was stopping";
+            unsynced.synced(writer.synced(), clock.nanoTime());
+            if (!failed && !writingEnded) {
+                failed = true;
+                long seq = unsynced.acknowledgedSeq() + 1;
+                line += "; the outcome of the writes from seq " + seq + " on is unknown";
+                listener.failedFrom(seq, new IOException("the disk did not answer while the server was stopping"));
+            }
+            if (!unsynced.isEmpty()) {
+                line += "; the acknowledged writes from seq " + (unsynced.durableSeq() + 1) + " to " + unsynced.acknowledgedSeq()
+                        + " are written but not known to be on the disk: a power failure can lose them";
+            }
+            warnings.accept(line);
+            gate.signalAll();
+        });
+    }
+
+    /** Returns false if the thread is still running at the deadline. */
+    private static boolean join(Thread thread, long deadline) {
         if (!thread.isAlive()) {
-            return;
+            return true;
         }
         try {
-            if (!thread.join(Duration.ofNanos(Math.max(1, deadline - System.nanoTime())))) {
-                throw new IllegalStateException(thread.getName() + " did not stop within " + CLOSE_LIMIT);
-            }
+            return thread.join(Duration.ofNanos(Math.max(1, deadline - System.nanoTime())));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("interrupted while closing the log", e);

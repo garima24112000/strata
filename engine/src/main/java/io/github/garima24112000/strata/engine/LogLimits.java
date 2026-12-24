@@ -12,17 +12,23 @@ import java.time.Duration;
  * @param warnAgainAfter the time between two warnings while it lasts
  * @param stopAfter T_stop: no write is acknowledged while the oldest one is this old
  * @param watchEvery how often the watching thread looks
+ * @param closeWithin how long closing waits for the disk; less than a whole shutdown may take, so that clients can still be told
  */
 record LogLimits(LogLevel level, long maxLogBytes, long maxUnsyncedBytes, Duration syncAfter, Duration warnAfter,
-        Duration warnAgainAfter, Duration stopAfter, Duration watchEvery) {
+        Duration warnAgainAfter, Duration stopAfter, Duration watchEvery, Duration closeWithin) {
 
     /** The production values. */
     static LogLimits of(LogLevel level, long maxLogBytes) {
         return new LogLimits(level, maxLogBytes, 32L << 20, Duration.ofSeconds(1), Duration.ofSeconds(2), Duration.ofSeconds(10),
-                Duration.ofSeconds(10), Duration.ofMillis(100));
+                Duration.ofSeconds(10), Duration.ofMillis(100), Duration.ofSeconds(8));
     }
 
     LogLimits withMaxUnsyncedBytes(long v) {
-        return new LogLimits(level, maxLogBytes, v, syncAfter, warnAfter, warnAgainAfter, stopAfter, watchEvery);
+        return new LogLimits(level, maxLogBytes, v, syncAfter, warnAfter, warnAgainAfter, stopAfter, watchEvery,
+                closeWithin);
+    }
+
+    LogLimits withCloseWithin(Duration v) {
+        return new LogLimits(level, maxLogBytes, maxUnsyncedBytes, syncAfter, warnAfter, warnAgainAfter, stopAfter, watchEvery, v);
     }
 }

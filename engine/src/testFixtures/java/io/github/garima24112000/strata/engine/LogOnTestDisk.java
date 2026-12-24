@@ -57,6 +57,17 @@ public final class LogOnTestDisk {
                 UnaryOperator.identity());
     }
 
+    /** As {@link #createWithOneFile(LogLevel)}, and closing gives up on the disk after {@code closeWithin}. */
+    public static LogOnTestDisk createWithOneFile(LogLevel level, Duration closeWithin) throws IOException {
+        return new LogOnTestDisk(new ForgetfulDisk(), new LogSettings(1L << 40, 1 << 16),
+                LogLimits.of(level, NO_LIMIT).withCloseWithin(closeWithin), UnaryOperator.identity());
+    }
+
+    /** How long the production server's log waits for the disk when it closes. */
+    public static Duration productionCloseLimit() {
+        return LogLimits.of(LogLevel.ALWAYS, NO_LIMIT).closeWithin();
+    }
+
     static LogOnTestDisk create(LogLimits limits) throws IOException {
         return new LogOnTestDisk(new ForgetfulDisk(), SMALL, limits, UnaryOperator.identity());
     }
