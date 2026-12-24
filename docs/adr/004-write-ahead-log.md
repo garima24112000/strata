@@ -291,7 +291,7 @@ A `kill -9` after step 3 may leave 11 in the log although A got no answer. A pow
 - **Batch size.** A batch ends at 4 MiB. A larger record is a batch of its own.
 - **Any error ends the log**, also one that is a bug and not the disk's: the batch in hand fails, and the thread reports it before it ends.
 - **After a failure** the stage drops what is submitted until the executor has heard of it. Those writes are behind F, so they fail with it.
-- **Closing** writes and syncs everything submitted, with a limit of 10 s. Then the directory is given up.
+- **Closing** writes and syncs everything submitted, with a time limit (section 6). Then the directory is given up.
 - **`INFO`** shows `persistence:wal`, or `none` with `--durability none`. The other new fields came in step 6.4; without a log only `durability:none` is shown.
 
 **In one line each**
@@ -386,7 +386,21 @@ On a real stalled disk `write` can block too: in the prototype a 4 KiB write dur
 A thread waiting at the gate asks for a sync at once; it does not wait for the 1 s to pass. A gate closed by age opens when **no** unsynced batch is T_stop old. After a long stall that can
 take a second sync, because the first one covers only what was written before it began.
 
-**Closing.** The sync thread syncs without waiting for the 1 s until the log thread is done and nothing is unsynced. The limit of 10 s covers all of it.
+**Closing.** The sync thread syncs without waiting for the 1 s until the log thread is done and nothing is unsynced. One time limit covers all of it.
+
+**Closing on a stalled disk (step 6.5).** The limit is **8 s**, not the 10 s of step 6.3: the whole shutdown has 10 s (ADR-002, section 6), and what the log reports at its limit must still reach the clients.
+
+| | At the limit |
+|---|---|
+| Writes not acknowledged | Under the lock: if the log thread is not done, `failed` is set and "failed from C + 1" is reported. Their clients get `-UNCERTAIN`, then the connection closes. |
+| Acknowledged writes (`everysec`) | They were written, so the end of the process does not lose them. A power failure can lose those in (D, C], at most B bytes. The server's log names their seqs. |
+| A disk call that returns later | It finds `failed` and reports nothing. The record it wrote may be there after the restart, as after any failure. |
+| Files and lock | Left open: another thread is using them. The end of the process frees them. |
+
+- **Invariant:** `close` returns only when every submitted write is reported as committed or failed.
+- **Order:** the failure is reported before `close` returns, and the executor applies all reports before it checks that nothing is left.
+- **If the disk recovers before the limit,** everything is written, synced and answered, as in any other stop.
+- **Not in our hands:** a process whose thread is stuck in the kernel may stay until the disk answers. The next server is then refused by the lock, which is right: the old one could still write.
 
 **The alert** also covers the log thread: if its disk calls for one batch have taken T_warn, at either level, the disk is stalled although nothing acknowledged may be waiting. `log_stalled` is 1 while the alert is on.
 After a failure there are no more alerts: `read_only` says it.
@@ -633,6 +647,7 @@ There is no hosted CI, so "nightly" means that script, started by hand or by a l
 | W20 | A second server may open the same directory | `LogDirectoryTest.aSecondServerIsRefused` |
 | W21 | The tag is not checked | `RecoveryTest.aForgedRecordInsideAValueIsCutNotDamage` |
 | W22 | A new file does not wait for the other thread's sync of the old one (added in step 6.4) | `LogWriterThreadsTest.aNewFileWaitsForARunningSync` |
+| W23 | Closing on a stalled disk gives up without failing the writes that are left (added in step 6.5) | `StalledShutdownTest.waitingClientsAreToldAndTheNextStartIsRight` |
 
 W19 checks the harness itself. More tests, by layer:
 

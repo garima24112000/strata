@@ -1349,3 +1349,14 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: the patch waits in a loop until the 5 ms have passed. The harness is unchanged.
 - Regression test: W19 itself.
 - Planted or real: a mistake in a planted bug.
+
+### 2026-12-23 · Step 6.5 · Stopping on a stalled disk was reported as a bug, and waiting clients heard nothing
+- Symptom: the server is stopped while the disk does not answer. At `always` its log says "fatal error; the server stops: commit stage contract broken: the stage closed with writes 2 to 2 neither committed nor failed". At both levels it
+  says "the executor did not stop cleanly". A client that waits for a write gets no reply, only a closed connection. No write was acknowledged wrongly, and nothing acknowledged was missing after the next start.
+- How found: the first run of a test for this case, which step 6.4 had left open.
+- Minimal reproduction: at cd46501, `LogOnTestDisk.create()` under a server; hold the disk's syncs, send `SET k 2`, wait until the sync is held, call `StrataServer.close()`.
+- Root cause: two. The commit stage has to commit or fail everything before its `close` returns; after its time limit the log threw an exception instead and left the writes open. And its limit was 10 s, the same as for the whole shutdown,
+  so even a report at that point would have come too late to be sent.
+- Fix: the commit after this entry. The log gives up after 8 s of the 10 s and reports the writes that are left as failed, so their clients get `-UNCERTAIN`. Its log line names the disk and what is at risk.
+- Regression test: `StalledShutdownTest` (server), `LogStalledCloseTest` (engine); planted W23.
+- Planted or real: real.
