@@ -11,3 +11,5 @@ build/
 bin/
 # Python
 __pycache__/
+# The server's default log directory, when it is run from here
+strata-data/

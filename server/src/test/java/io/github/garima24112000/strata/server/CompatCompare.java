@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 /**
  * scripts/compat.sh's comparison: starts a real redis-server and the production Strata server on
@@ -778,6 +779,7 @@ public final class CompatCompare {
         int strataPort = freePort();
         Process redis = null;
         Process strata = null;
+        Path data = Files.createTempDirectory("strata-compat"); // the log, at the default level
         int status;
         try {
             redis = new ProcessBuilder(redisServer, "--port", String.valueOf(redisPort), "--bind", "127.0.0.1", "--save", "",
@@ -785,7 +787,7 @@ public final class CompatCompare {
                     .redirectErrorStream(true).redirectOutput(outDir.resolve("redis-server.log").toFile()).start();
             String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
             strata = new ProcessBuilder(java, "-cp", classpath, "io.github.garima24112000.strata.server.Main", "--port",
-                    String.valueOf(strataPort), "--server", server)
+                    String.valueOf(strataPort), "--server", server, "--dir", data.toString())
                     .redirectErrorStream(true).redirectOutput(outDir.resolve("strata.log").toFile()).start();
             InetSocketAddress redisAddress = new InetSocketAddress("127.0.0.1", redisPort);
             InetSocketAddress strataAddress = new InetSocketAddress("127.0.0.1", strataPort);
@@ -799,6 +801,12 @@ public final class CompatCompare {
         } finally {
             stop(strata);
             stop(redis);
+            try (Stream<Path> files = Files.list(data)) {
+                for (Path file : files.toList()) {
+                    Files.delete(file);
+                }
+            }
+            Files.delete(data);
         }
         System.exit(status);
     }

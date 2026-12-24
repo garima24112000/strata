@@ -498,7 +498,7 @@ stalled, and it never shows a pending write. An unknown section gives an empty s
 | Server | `server_name:strata`, `strata_version`, `java_version`, `os`, `arch_bits`, `process_id`, `tcp_port`, `uptime_in_seconds`, `connection_layer` |
 | Clients | `connected_clients`, `maxclients` |
 | Memory | `jvm_heap_used_bytes`, `jvm_heap_max_bytes` |
-| Persistence | `persistence:none`, `last_assigned_seq`, `commit_point`, `pending_writes`, `read_only`, `failed_from_seq` |
+| Persistence | `persistence` (`wal`, or `none` with `--durability none`; amended in step 6.3), `last_assigned_seq`, `commit_point`, `pending_writes`, `read_only`, `failed_from_seq` |
 | Stats | `total_connections_received`, `total_commands_processed`, `expired_keys` |
 | Keyspace | `db0:keys=N,expires=M` |
 

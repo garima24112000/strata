@@ -35,7 +35,8 @@ class OutOfMemoryExitTest {
     void theServerProcessExitsWhenItsHeapRunsOut(ServerConfig.Layer layer, @TempDir Path dir) throws Exception {
         Path script = Path.of(System.getProperty("strata.production.install"), "bin", "server");
         Path output = dir.resolve("server.log");
-        ProcessBuilder start = new ProcessBuilder(script.toString(), "--port", "0", "--server", Main.layerName(layer));
+        ProcessBuilder start = new ProcessBuilder(script.toString(), "--port", "0", "--server", Main.layerName(layer),
+                "--dir", dir.resolve("data").toString());
         start.environment().put("JAVA_HOME", System.getProperty("java.home"));
         start.environment().put("JAVA_OPTS", "-Xmx64m");
         Process server = start.redirectErrorStream(true).redirectOutput(output.toFile()).start();
@@ -64,7 +65,8 @@ class OutOfMemoryExitTest {
         }
     }
 
-    private static int awaitPort(Process server, Path output) {
+    /** The port in the server's own log, once it listens. */
+    static int awaitPort(Process server, Path output) {
         int[] port = {0};
         TestServer.await("the server listens", () -> {
             try {
@@ -77,7 +79,7 @@ class OutOfMemoryExitTest {
             }
             return port[0] != 0 || !server.isAlive();
         });
-        assertTrue(port[0] != 0, "the server ended before it listened");
+        assertTrue(port[0] != 0, "the server ended before it listened; see " + output);
         return port[0];
     }
 

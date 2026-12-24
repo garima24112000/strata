@@ -21,7 +21,8 @@ final class InfoReport {
     static final String VERSION = version();
 
     /** What the server knows; read again for each {@code INFO}. */
-    record ServerFacts(ServerConfig config, int port, long uptimeSeconds, int connectedClients, long connectionsReceived) {
+    record ServerFacts(ServerConfig config, int port, boolean persists, long uptimeSeconds, int connectedClients,
+            long connectionsReceived) {
     }
 
     private InfoReport() {
@@ -57,7 +58,7 @@ final class InfoReport {
         }
         if (all || sections.contains("persistence")) {
             section(out, "Persistence");
-            field(out, "persistence", "none");
+            field(out, "persistence", server.persists() ? "wal" : "none");
             field(out, "last_assigned_seq", engine.lastAssigned());
             field(out, "commit_point", engine.commitPoint());
             field(out, "pending_writes", engine.pendingWrites());

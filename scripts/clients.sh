@@ -10,7 +10,8 @@
 #                                         redis-server and recording what each sends (after a new redis-py)
 #   --no-build                            use the server already in server/build/install (scripts/ci.sh)
 #
-# Starts the production server (its start script) on a free port of 127.0.0.1, one per layer; --upstream
+# Starts the production server (its start script) on a free port of 127.0.0.1, with its log (at the default
+# level) in a temporary directory, one per layer; --upstream
 # starts one per test, because Strata has no FLUSHDB. Any failed, skipped or expected-to-fail test fails the run, and
 # so does running none. scripts/ci.sh runs the suite on every commit; --upstream must pass before a section closes.
 #
@@ -92,7 +93,7 @@ server="$root/server/build/install/server/bin/server"
 
 run_suite() { # layer
   local log="$work/server-$1.log" port="" waited=0 pid rc=0
-  "$server" --port 0 --server "$1" >"$log" 2>&1 </dev/null &
+  "$server" --port 0 --server "$1" --dir "$work/data-$1" >"$log" 2>&1 </dev/null &
   pid=$!
   pids="$pids $pid"
   while :; do
