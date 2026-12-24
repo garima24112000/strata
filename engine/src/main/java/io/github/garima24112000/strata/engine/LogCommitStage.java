@@ -373,7 +373,7 @@ final class LogCommitStage implements CommitStage {
         lastWarning = now;
         return "the log's disk is not keeping up: it has kept the log waiting for " + millis(waited) + " ms; the oldest acknowledged"
                 + " write that is not synced is " + millis(unsynced.age(now)) + " ms old, " + unsynced.bytes()
-                + " acknowledged bytes are not synced, and everything up to seq " + unsynced.durableSeq() + " is"
+                + " acknowledged bytes are not synced, and everything up to seq " + unsynced.durableSeq() + " is synced"
                 + (everysec ? ". From " + limits.stopAfter().toMillis() + " ms on, writes wait" : ". Writes wait");
     }
 

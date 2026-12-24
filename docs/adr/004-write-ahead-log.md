@@ -391,6 +391,15 @@ take a second sync, because the first one covers only what was written before it
 **The alert** also covers the log thread: if its disk calls for one batch have taken T_warn, at either level, the disk is stalled although nothing acknowledged may be waiting. `log_stalled` is 1 while the alert is on.
 After a failure there are no more alerts: `read_only` says it.
 
+**Settled while building (step 6.4)**
+
+- **After a failure under `everysec`** a second line in the server log says whether everything acknowledged is synced, or from which seq to which it may be lost in a power failure.
+- **Under `always`** the byte counts and ages in `INFO` are 0, because they are about acknowledged writes. `log_stalled` works at both levels.
+- **`max_unsynced_bytes`** is the highest value seen since the start, not the limit.
+- **On a real stalled disk** (a private disk image whose file system was frozen for 14 s) `write` stopped at once, so nothing was acknowledged and U did not grow. The oldest unsynced write reached an age of 14.07 s, the alert came after
+  2.0 s, and reads were answered all the time ([results log](../../results/results-log.md), 2026-12-23). That U stops at B is shown by the test disk only, which stops syncs and lets writes go on.
+- **The threads wait by a clock that tests move by hand**, so no test waits for real seconds. The disk is held by a test disk that can stop writes, syncs or both.
+
 ## 7. Failure
 
 **Rule: the first failed `write`, `force`, file creation or directory sync is final.** A call that failed is never repeated, and no write is accepted until a restart.
