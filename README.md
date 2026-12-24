@@ -9,7 +9,7 @@ client histories.
 
 Section 6 added the write-ahead log ([ADR-004](docs/adr/004-write-ahead-log.md)): every change is in a log on disk before it is answered, and the server recovers from the log when it starts.
 [Guarantees](docs/guarantees.md) says what holds after a crash of the process, a failed write or sync, a stalled disk and a damaged log, each with its test. A power failure is not claimed yet: Section 7
-tests it. [Section 6](docs/section-6.md) sums up what was built, checked and measured. Sections 1 to 5 are merged, and [Week 1](docs/week-1.md) sums them up.
+tests it (design proposed: [ADR-005](docs/adr/005-power-loss-history-checker.md)). [Section 6](docs/section-6.md) sums up what was built, checked and measured. Sections 1 to 5 are merged, and [Week 1](docs/week-1.md) sums them up.
 Section 5 added lists, hashes, `INFO`, `DBSIZE` and the client suites ([ADR-010](docs/adr/010-lists-hashes.md)). No measured case became slower, and no large
 read or pop holds up another client longer than Redis does.
 Section 4 added time and expiry, counters, `MGET`, and `MSET` as one write

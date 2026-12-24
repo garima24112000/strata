@@ -1,0 +1,566 @@
+# ADR-005: Power loss and the history checker
+
+Purpose: how a power failure is simulated, what a recorded history holds, and the rules that decide whether what a restarted server shows is right.
+
+- Status: Proposed
+- Date: 2026-12-24
+- Step: 7.1 (design); to be built in steps 7.2 to 7.4. Sections 8, 10, 11, 17 and 18 extend the checker
+- Issues: B5 (history checker). Builds on ADR-003, ADR-004, ADR-009 and ADR-010
+
+## Context
+
+`kill -9` leaves everything that was written in the operating system's memory, so the crash harness (ADR-004, section 10) cannot find a missing sync, a missing directory
+sync, or a reply that left too early. Those show only when the machine loses power. And whether a restarted server is right depends on what clients were told, not on which keys exist.
+
+Two things are designed here: a **simulated disk** that gives every state a power failure may leave, and the **history checker** that judges such a state.
+
+All measurements are from a throwaway prototype on the development Mac (2026-12-24), which ran the real server, log and recovery on a simulated disk.
+They are in the [results log](../../results/results-log.md).
+
+## 1. What a power failure does to files
+
+### What is documented
+
+| # | Fact | Source |
+|---|---|---|
+| S1 | After a power failure "only some or none" of the data given to plain `fsync` may be there, and later writes may be present while earlier ones are not. `F_FULLFSYNC` asks the drive to flush its cache, and is implemented for APFS. Some drives have ignored the request | macOS manual pages `fsync(2)`, `fcntl(2)` |
+| S2 | `fsync` makes a file's data and metadata safe, also through the disk's cache. It does not necessarily make the file's **directory entry** safe; the directory needs its own `fsync`. `fdatasync` leaves out metadata that is not needed to read the data back, but a changed size is needed | [fsync(2), Linux](https://man7.org/linux/man-pages/man2/fsync.2.html) |
+| S3 | `rename` guarantees that the new name always exists, even if the system crashes in the middle | macOS manual page `rename(2)` |
+| S4 | APFS writes its own structures by copy-on-write and in checkpoints. A checkpoint that was interrupted is ignored, and an older one is used | [Apple File System Reference](https://developer.apple.com/support/downloads/Apple-File-System-Reference.pdf), "Container" |
+| S5 | ext4's default `data=ordered` writes data blocks before the metadata that refers to them. `data=writeback` keeps no such order and can show old data in recently written files | [ext4, kernel documentation](https://docs.kernel.org/admin-guide/ext4.html) |
+| S6 | The same page calls ext4's `data=writeback` similar to the journaling of XFS, which is of metadata only | the same |
+| S7 | Tests of six Linux file systems: overwriting one sector was atomic on all; an append of several blocks was not; with delayed allocation (ext4's default) an append may become durable after later operations; `rename` was atomic on all that journal or copy on write; ext2 and btrfs reorder directory operations | [Pillai et al., OSDI 2014](https://www.usenix.org/system/files/conference/osdi14/osdi14-paper-pillai.pdf), section 2.2 and table 1 |
+| S8 | "Powersafe overwrite": a write that is cut off does not change bytes outside its range. SQLite assumes this today; it did not before version 3.7.10 | [SQLite](https://www.sqlite.org/psow.html) |
+
+Apple documents no order for unsynced file data on APFS beyond S1. The model therefore promises nothing there.
+
+### The model
+
+A power failure can happen between any two calls, and during any call. For the calls made before it:
+
+| What | What the simulated disk may leave |
+|---|---|
+| Data written before a sync **began**, once that sync has returned without an error | Always there |
+| Data written while a sync runs | As unsynced data: the sync does not cover it |
+| Unsynced data | Each **512-byte sector** on its own: as it was at the last sync, or as it was after any later write to it. So writes are dropped, kept or reordered, and one write is torn at any sector |
+| One write, in an extra kind of state | Cut at any byte |
+| File size | Anything from the synced size to the largest size written, independent of the data. A part whose data is missing reads as **zeros** |
+| New file | Its **name** is there only after a directory sync that began after it was created, or by luck. Its synced content does not help |
+| Rename | Old or new, never neither and never half. By luck until the directory is synced |
+| Delete | The file may come back until the directory is synced |
+| Several changes of names since the last directory sync | Each on its own, in any combination |
+| A sync that **failed** | Its data stays unsynced for good, also if a later sync succeeds (ADR-004, section 7) |
+
+**Why 512 bytes.** It is the smallest unit in use. The development Mac's drive has 4,096-byte blocks (`diskutil info /`), and operating systems write whole pages of 4 KiB or 16 KiB. Smaller pieces
+contain every outcome of larger ones. *Not chosen:* pages only (fewer states, but it hides tears a 512-byte drive can make); single bytes everywhere (no drive does it, and there are far more states; one extra state per cut covers it).
+
+### Where the model is stricter or looser than real disks
+
+| | |
+|---|---|
+| **Stricter** | Directory changes are lost independently; journaling file systems keep their order (S4, S7). Size and data are independent; ext4 in its default mode writes data first (S5). A file's own sync never saves its name. A sync covers one file only, although `F_FULLFSYNC` flushes the whole drive |
+| **Looser: a sector is written whole or not at all** | Strata appends behind synced records **in the same sector**. If a drive could destroy a sector it was writing, synced records could be lost. We rely on S7 and S8. The alternative is to fill up to the next sector after each sync: up to 511 bytes for each batch. Not done |
+| **Looser: old blocks never show up** | See below |
+| **Looser: the drive is honest** | A drive that ignores a flush is not modelled, and never claimed |
+| **Not reached** | The creation of the log directory and the sync of its parent, and the file `LOCK`: `RealDirectory` does them outside the seam |
+
+**Old blocks: a limit found while writing this.** On a file system that can show old data in new parts of a file (ext4 with `data=writeback`), a lost record can be replaced by an **old record of the same log** at the
+same place: every start rewrites the last file and frees its old blocks, and seqs are used again after a cut. Tried with a log made for it:
+
+- The old record is normally earlier in time than the one before it. Recovery then **refuses to start** and calls it damage.
+- If both have the same millisecond, recovery **accepts the old record**: a write that was cut comes back.
+
+This is not possible in ext4's default mode by its documentation (S5). For XFS we found no statement either way. The log's secret does not help, because the record is genuine. A random number for each start, in the file header and in every tag, would close it, and would change the
+format. Recommendation: say it plainly, claim nothing on Linux, and decide in Section 8, which starts to delete log files (question 2).
+
+## 2. The simulated disk
+
+### Options
+
+1. **Keep two versions of each file** ("shown" and "on disk"), as `ForgetfulDisk` does. It gives one state per run: everything unsynced is gone.
+2. **Record every call, and build the states afterwards** (chosen). One run gives the states for a power failure at every point.
+3. **Cut a real run short** at a random call. Each state costs a whole run.
+
+### How it works
+
+`PowerLossDisk` implements the seam of ADR-004 (`Directory`, `StorageFile`), in memory. It keeps a **journal**: one list, in one order, of
+
+- every create, write (with its bytes), rename and delete;
+- the **beginning and the end** of every sync, of a file or the directory, and whether it failed;
+- every **reply released to a client**, noted before it leaves.
+
+A **cut** is a place in the journal. Everything before it has happened. At each cut the disk knows what is surely there and what is only possible, and can build any allowed state.
+Because replies are in the same list, each cut also says exactly **who had been told what**.
+
+- Reply before cut, and the write missing afterwards: a lost acknowledged write.
+- Simulated syncs take a little time, chosen at random, so that several clients' writes form a batch.
+- A process crash can also be simulated: the journal goes on, and unsynced data stays readable but not safe. So "process restart, then power failure" is covered.
+- A run goes on from one of the states: start, load, power failure, start, load, and so on.
+
+### Exhaustive or sampled
+
+The number of states is 2 to the power of the number of loose pieces (more if a sector was written several times).
+
+| Where | How |
+|---|---|
+| Every cut with at most 8 loose pieces | **All** states |
+| Any other cut | Nothing kept; everything kept; only the first piece lost; only the last piece kept; the last one lost; sizes kept but data zero; one tear at a byte; and 5 random ones |
+| Small fixed scenarios: first start, a new log file, the rewriting at a start, one `MSET` | **All** states at every cut, 12 pieces at most |
+
+Measured with runs of about 1,000 commands from 8 clients:
+
+| Values, file size | Level | Most pieces at a cut | States | States per second |
+|---|---|---|---|---|
+| short, 500 bytes | `always` | 2 | 1,186 to 1,388 | 7,192 to 10,196 |
+| up to 2,000 bytes, 20,000 bytes | `always` | 17 | 1,908 to 2,201 | 9,066 to 11,084 |
+| the same | `everysec`, B = 20,000 bytes | 56 | 2,077 to 2,098 | 7,940 to 8,921 |
+| the same, all states up to 8 pieces | `always` | 18 | 6,505 | 8,847 |
+
+- **Short values test little:** at most 2 pieces are loose. So the load must have larger values. Both kinds are run.
+- **CI:** 16 runs (2 levels, 2 connection layers, 4 settings), about 60,000 states. Budget: **30 s**. By the measured rates the states alone take under 10 s.
+- **`scripts/power-loss.sh`:** the same with as many runs as asked for, by hand and before a section closes. It prints its seed. A failure keeps the disk's files and the history, and prints the cut and the choice.
+
+### The test disks of Section 6
+
+| Disk | What happens | Why |
+|---|---|---|
+| `ForgetfulDisk` | **Replaced** by `PowerLossDisk`; its tests stay and run on the new one | "Everything unsynced is gone" is one of the new states. Two models of a power failure could disagree |
+| `RecordingDisk`, `FailingDisk`, `GatedDisk` | **Kept**: order of calls, a chosen failure, a held call | They wrap any disk, also the new one. Section 10 needs a failure *and* a power loss |
+
+**Where they live.** All in the module `faults`, which depends on `storage` and is used by tests only; the build already refuses it in production. *Not chosen:* staying in `storage`'s test fixtures, as ADR-004, section 11, says.
+The plan names `faults`, and the decision log (step 1.1) expected this change. The server's tests still see no `storage`: they get the disk through `engine`'s fixtures, as today.
+
+## 3. The history
+
+### What is recorded
+
+One entry for each command a test client sent:
+
+| Field | Meaning |
+|---|---|
+| start | Which start of the server it belongs to, from 1. **Needed because seqs are used again after a cut** (ADR-004, section 8). It is not the leader's epoch of Section 18, which gets its own field |
+| client, op id | The connection's number in the test, and the command's place on it |
+| outcome | `OK`, `REJECTED` or `UNCERTAIN`, see below |
+| seq | The server's seq; `-` if it got none; `?` if nobody knows |
+| position, time | Where it ran in the order, and the executor's time (ADR-003, ADR-009); `?` if unknown |
+| sent, received | The client's clock, in nanoseconds. **For people reading it. No rule uses them.** Section 18 will need them |
+| command | With its keys and values. Every value written is a unique id, `client.op id`, so a value names the write it came from. Padding for size is added behind it |
+| reply | Exactly what the client received; `~` if nothing |
+
+### The three outcomes
+
+| Outcome | When | May it be there after a restart? |
+|---|---|---|
+| `OK` | A success reply was released | It must, within the level's promise |
+| `REJECTED` | The server answered that it did not do it: `-READONLY`, `-WRONGTYPE`, another error, `NX` not met. No seq | **Never** |
+| `UNCERTAIN` | It has a seq and got `-UNCERTAIN`; or no reply came (kill, power failure, timeout, lost connection) | Yes or no, but only in its place in the order |
+
+- An `OK` command without a seq is a read at its position, also a `DEL` that found nothing (ADR-003, section 2).
+- **More exact than the plan:** it says UNCERTAIN means "seq assigned". After a kill nobody can know that. Such a command has the seq `?` and may also never have run.
+- "Released" counts, not "received": a reply may be lost on its way, and the promise was already made.
+
+### The file
+
+Text, one line for each command, fields separated by tabs, bytes outside plain text escaped as `%xx`. The first line gives the format's version and the names of the fields; a line for each start gives the level, B
+and the seq it started from; a line for each end says how it ended.
+
+```
+strata-history 1   start client op outcome seq position time sent received command reply
+start 1  always  from-seq 0
+1  3  17  OK         41  41  1766600000123  8123456  231004  SET k1 3.17  +OK
+1  5  9   OK         -   41  1766600000123  8130021  198220  GET k1       $3.17
+1  3  18  UNCERTAIN  ?   ?   ?              8391177  -       DEL k1       ~
+end 1    kill
+start 2  always  from-seq 41
+```
+
+| Option | |
+|---|---|
+| Text lines (chosen) | Can be read, searched and cut down by hand when a run fails |
+| Binary | Smaller, but unreadable without a tool. Size is no problem here |
+| Only in memory, printed on a failure (today) | Cannot be checked again later, or by another process |
+
+- **Size, measured:** 97 to 110 bytes for each command: 0.1 MB for 1,000, 10 MB for 100,000, 110 MB for 1,000,000. Padding is not written out, only its length.
+- **Who writes it.** The client side knows command, reply and clocks. The server side knows seq, position and time, through the existing `ReplyObserver`, before a reply leaves. A run merges them by connection and place.
+  With `kill -9` the server's part is a file, as in `CrashServer` today.
+- Kept only after a failure, and by the scripts.
+
+## 4. The rules
+
+Words: a history has starts 1, 2, … Start *e* begins in state S(e) at seq P(e); start 1 with nothing at 0. **P** is the last seq found when the next start has recovered. **C(cut)** is the highest seq reported committed before the crash.
+
+### R1. One order
+
+The order is the order of seqs, never of clocks. Within one start the seqs are P(e)+1, P(e)+2, … without a gap, each used once. A client's positions never go back. Times never go back in this order, also from one start to the next.
+
+### R2. Every reply is right at its position
+
+A write's reply is computed from the state just before its seq, at its time. A read returns the state at its position and time. A command without a seq must have changed nothing. This holds for every type:
+
+- **`MSET`:** one seq, so all its keys change in one step.
+- **Expiry:** a value is live at time t if t ≤ its expiry. Relative times count from the write's own recorded time, never from the checker's clock. Tests move the clock by hand.
+- **Lists:** pushes, pops and `LRANGE` are judged on the whole list. No element is popped more often than it was pushed.
+- **Hashes:** judged on the whole hash; field order does not matter; a repeated field in a reply is an error.
+- **`DBSIZE`:** between the live keys and the live plus expired ones.
+
+### R3. The recovered state is a prefix
+
+After a crash the store equals **the state after exactly the writes S(e), P(e)+1, …, P**. Compared completely: every key, value, element, field and expiry. The state is computed from the clients' *commands*, not from the log's records, so a
+mistake in the log's encoding cannot hide itself.
+
+It follows that an `MSET` is there completely or not at all, that no write is missing in the middle, and that an UNCERTAIN write is there exactly if its seq is at most P.
+
+### R4. P is high enough
+
+For each released reply, its **dependency** is the seq it relied on: a write's own seq; for a read, the last write to any key it looked at, at or before its position (ADR-003, section 2). **Need** is the highest dependency of all replies released before the crash.
+
+| Crash | `always` | `everysec` |
+|---|---|---|
+| Process | P ≥ need | P ≥ need. After a **reported sync failure**: as for power |
+| Power | P ≥ need | the log bytes of the records in (P, C(cut)] are at most **B = 32 MiB** |
+
+- Reads count: if client B saw a value, it must not vanish under `always`, even if the writer never got its reply.
+- Bytes are log bytes with each record's overhead, as the gate counts them (ADR-004, section 6).
+
+### R5. A start never refuses after a crash
+
+After a power failure or a kill alone, recovery must succeed. "The log is damaged" is then a wrong answer.
+
+### R6. After a failure at seq F (ADR-003, sections 6 and 7)
+
+Writes from F on got `-UNCERTAIN`, later ones `-READONLY`. Reads after the failure match the state at F − 1, whatever their position says. If recovery brings writes from F on back, they take their place **at the restart**, after all those reads. This settles
+the point ADR-003, section 7, left to this ADR.
+A read whose key was last written at or after F may still have either answer, `-UNCERTAIN` or the state at F − 1: the history does not say whether it ran before or after the failure (decision log, step 2.3). Both are safe.
+
+### R7. The next start
+
+It begins with S(e+1) = the state at P and seq P+1. Seqs above P of the old start are finished: those writes never appear again.
+Leaving them out, all starts together are one history, and it must satisfy R1 and R2 as a whole.
+
+### Commands with unknown seqs
+
+- **Simulated power failure:** there are none. The server itself goes on after the cut, so every seq is known.
+- **A real `kill -9`, or LazyFS:** a few are unknown. They are tried in every way that keeps each client's order, and one way must fit (as `CrashHistory` does today).
+
+### Eviction
+
+There is none yet. When Section 12 adds it, durability tests run without it, or it becomes a recorded event with a place in the order.
+
+### Why "every acknowledged key exists" is wrong
+
+`always`; the machine loses power after the last line:
+
+| Seq | Command | Client was told |
+|---|---|---|
+| 1 | `SET a 1` | `OK` |
+| 2 | `SET a 2` | `OK` |
+| 3 | `SET b 1` | `OK` |
+| 4 | `DEL b` | `1` |
+| 5 | `MSET x 5 y 5` | nothing |
+
+**Recovered: `a = 1`, `b = 1`, `x = 5`.** Every key with an acknowledged `SET` exists, so that rule is content. Yet:
+
+- `a` has an old value: the acknowledged seq 2 is lost;
+- `b` is back from the dead: the acknowledged seq 4 is lost;
+- `x` without `y` is half an `MSET`.
+
+No P gives this state (R3). The rule also complains when all is well: recovered with P = 4, `b` is missing, and that is right. It looks at keys; what must survive is the *order of writes* up to a point.
+
+## 5. Cost
+
+Checking any history of overlapping operations for a legal order takes exponential time in general. Here the server **says** the order. What seqs make cheap:
+
+1. **One pass for all replies.** Each is compared with one state.
+2. **The replies are checked once for a run, not for every power failure.** For a cut only two things are left: P against *need*, a running maximum over the journal; and one comparison of states.
+3. **The state at any seq is a lookup.** Each key keeps its versions by seq. Today's checker copies the map of all keys for every write.
+
+| Commands | Keys | Versions for each key | Today: whole map for each write |
+|---|---|---|---|
+| 1,024 | 8 | 1 ms | 1 ms |
+| 10,240 | 8 | 10 ms | 7 ms |
+| 100,096 | 8 | 78 ms | 56 ms |
+| 10,240 | 1,000 | 6 ms | 45 ms |
+| 100,096 | 1,000 | 88 ms | not run |
+| 1,000,192 | 1,000 | 1,178 ms | not run |
+
+- With 8 keys today's way is a little faster. The change is for later sections, which need many keys for flushes and compaction.
+- About 1.2 µs for each command: a CI run's histories of about 1,000 commands cost 1 to 2 ms each.
+- **The only search left** is for unknown seqs after a real kill. Two clients have up to 4 commands open and six have 1, so at most 5² × 2⁶ = 1,600 combinations at a seq, and replies rule out most. The limit of 200,000 states stays, and reaching it fails the run.
+
+### What is reused
+
+| Today | From now on |
+|---|---|
+| `HistoryChecker` | **Kept and extended**: R1 and R2 are what it does. New: versions for each key, starts, each reply's dependency, R4 |
+| `CrashHistory` | **Kept** for real kills: the search |
+| `CrashHarnessTest`, `scripts/crash.sh` | **Kept**. Writes the new format instead of its own text |
+| `HistoryCheckerTest`, `CrashHistoryTest` | **Kept**, all wrong histories in them; new ones for R3 to R7 |
+| `ForgetfulDisk` | **Replaced**, section 2 |
+
+## 6. Planted bugs
+
+`PowerLossTest` runs the server on the simulated disk; `PowerLossRestartTest` does several starts, with process crashes and failed syncs in between. Bugs marked * use a change that an existing planted bug makes too, now caught through the clients' eyes.
+
+| Bug | What the patch does | Must be caught by |
+|---|---|---|
+| **H1** skipped fsync (plan) | The log counts a batch as synced without calling `force` | `PowerLossTest.nothingAcknowledgedIsLostUnderAlways` |
+| **H2** double replay (plan) | After recovery the first record of the last file is applied once more | `PowerLossTest.theRecoveredStateIsAPrefix` |
+| **H3** half batch (plan) * | An `MSET` is written as one record for each key | `PowerLossTest.anMsetIsThereCompletelyOrNotAtAll` |
+| **H4** early reply (plan) * | `always` reports a batch before its sync | `PowerLossTest.nothingAcknowledgedIsLostUnderAlways` |
+| **H5** | The sync runs on another thread and returns before the data is safe | the same |
+| **H6** * | No directory sync for a new log file | the same |
+| **H7** | No directory sync after the last file is rewritten at a start | `PowerLossRestartTest.whatFollowsARestartIsSafe` |
+| **H8** | The copy made at a start is renamed before it is synced | the same |
+| **H9** * | `everysec` acknowledges past B | `PowerLossTest.everysecLosesAtMostB` |
+| **H10** | Recovery keeps a torn last record: its checksum and tag are not checked | `PowerLossTest.theRecoveredStateIsAPrefix` |
+| **H11** | Replay swaps two neighbouring records | the same |
+| **H12** * | A new log file starts before the old one is synced | `PowerLossTest.aStartNeverRefusesAfterAPowerFailure` |
+| **H13** * | What was written during a sync counts as synced | the same |
+| **H14** * | The last file is continued in place after a failed sync | `PowerLossRestartTest.aFailedSyncThenARestartThenAPowerFailure` |
+| **H15** * | A read shows a pending write without waiting for it | `PowerLossTest.nothingAnyoneSawIsLostUnderAlways` |
+| **H16** | Recovery counts expiry times from the restart | `PowerLossTest.theRecoveredStateIsAPrefix` |
+
+- **H2, a finding:** applying *every* record twice in order changes nothing visible, because records hold results, not changes (ADR-010). The harmful form is an old record applied after newer ones.
+- **The prototype** already caught H1 or H5 (a sync that does nothing: 1,686 of 2,116 states wrong) and H6 together with H7 (3,331 of 4,523), and found no wrong state in 17 correct runs. The other bugs have not been tried.
+- **The checker is checked too:** one hand-made wrong history for each rule R1 to R7, and the table of section 4.
+
+## 7. LazyFS
+
+**What it is.** A file system for Linux (FUSE) that keeps unsynced data in its own cache and drops it on command ([source](https://github.com/dsrhaslab/lazyfs), [paper](https://www.vldb.org/pvldb/vol17/p3017-ramos.pdf); MIT licence; "research prototype"). Version read: 0.3.1.
+
+| | Simulated disk | LazyFS |
+|---|---|---|
+| Real `RealDirectory`, Java `FileChannel`, system calls, real process | no | **yes** |
+| Written by someone else, so without our misunderstandings | no | **yes** |
+| Which unsynced data is lost | any part | all of it, or one write torn as configured |
+| Missing **directory** sync | **yes** | **no**: in its source, create, rename and delete go straight to the disk below, and there is no handler for a directory sync |
+| States for each run | thousands | one |
+
+So it is a second opinion about file syncs in the real program, not a replacement. It says nothing about APFS.
+
+### Plan
+
+By hand only: `scripts/lazyfs.sh`. It needs Docker, because macOS has no FUSE of this kind. Docker Desktop was not running during this step, so **nothing here has been tried**: not the build on ARM, nor whether its Linux kernel offers `/dev/fuse`. LazyFS names only Debian 11 and Ubuntu 20.04 as tested.
+
+1. **Check.** If Docker does not answer, stop and say so. The script never starts, stops or configures Docker. It notes the list of all containers and their state.
+2. **Image** `strata-lazyfs:0.3.1`: Debian 11, its build tools and FUSE 3, a Java 21 runtime, and LazyFS at the fixed commit of version 0.3.1. Built once; only this step uses the network.
+3. **Container**, one for each run:
+
+   ```
+   docker run --rm --name strata-lazyfs-<random> --label strata=lazyfs --network none \
+     --cap-add SYS_ADMIN --device /dev/fuse --memory 3g --cpus 2 \
+     -v <classes>:/strata:ro -v <main clone>/build/lazyfs/<run>:/out strata-lazyfs:0.3.1
+   ```
+
+   Not `--privileged`, no port, no shared volume, no Docker socket. If `/dev/fuse` needs more than this, stop and ask.
+4. **Inside, one cycle:** mount LazyFS over an empty directory; start the crash harness's server on it, with its reply file *outside* LazyFS; load from 8 clients; `kill -9`; `lazyfs::clear-cache`, and wait for its confirmation; start again; read
+   everything back; check by section 4. The kill comes first, so nothing is written between the "power failure" and the end.
+5. **Runs:** 100 cycles for each level, and 20 with a torn write (`torn-op`).
+6. **Proof that it bites:** the same with H1 planted must fail.
+7. **End.** The script removes only the container whose id it was given, never by name pattern and never with `prune`. It compares the list of other containers with the one from step 1 and reports any difference. The image stays until it is removed by hand; the command is printed.
+
+**Expected difference:** the server warns that it does not know the volume's kind. That is right.
+
+**If it cannot run here:** first a small Linux virtual machine of its own (for example Lima), only with the owner's agreement. Otherwise it is left out, and [guarantees.md](../guarantees.md) says so. The claims of section 8 rest on the simulated disk.
+
+## 8. What guarantees.md may claim after this section
+
+Added in step 7.4, each with its test. Nothing more than this:
+
+1. **Power failure or crash of the operating system, `always`.** Every write a client got a success for is there after the restart, and so is every value a client was shown. The state is the one after all writes up to some point in their order. An `MSET` is there completely or not at all. *Conditions:* macOS, a local
+   APFS volume; **the drive does what it says when asked to flush its cache**; a sector is written whole or not at all. *Tested with:* a simulated disk, never by cutting the power.
+2. **The same, `everysec`.** The state is again the one after all writes up to some point, but acknowledged writes at the end can be missing: **at most 32 MiB** of log records. There is no limit in time. Clients may have read values that are missing afterwards.
+3. **Start after a power failure.** The server starts by itself. An interrupted last write is cut and reported. *Condition:* a file system that does not show old blocks in new files.
+4. **Process crash:** the entry stays. Its tests now include a process crash followed by a power failure.
+
+**Still not claimed:** Linux, also if LazyFS passes; drives that ignore a flush; damage by the drive itself; network volumes; a time limit under `everysec`; memory.
+
+## 9. Build split
+
+| Step | What | Tests |
+|---|---|---|
+| **7.2** The simulated disk | `faults` depends on `storage`; `PowerLossDisk`; the other test disks move there, `ForgetfulDisk` goes | The disk's own tests: one for each row of the model in section 1, and a property against a slow, simple version of the model. All Section 6 tests on the new disk. All states of the small scenarios. Planted H7, H8 |
+| **7.3** The checker and the power-loss runs | History format; `HistoryChecker` with versions, starts and R3 to R7; the crash harness on the new format; `PowerLossTest`, `PowerLossRestartTest`; `scripts/power-loss.sh` | Wrong histories for each rule; format written and read back (property); old and new checker agree on random histories before the old way is removed; both levels, both connection layers; one run with the real B of 32 MiB. Planted H1 to H6, H9 to H16 |
+| **7.4** LazyFS and closing | `scripts/lazyfs.sh`; guarantees.md; README; section summary; manual test tried out | 1,000 cycles of `crash.sh` for each level, a long `power-loss.sh`, all planted bugs, `compat.sh`, `clients.sh --upstream`, LazyFS |
+
+**For later sections:** the disk needs no change for Section 8 (tables and manifest use the same seam). The checker gets "flush" and "compaction" as cuts, not as rules: they must change nothing visible. Section 17 compares two states at one seq.
+Section 18 adds the leader's epoch and the two clocks.
+
+## 10. Manual test at the end of the section
+
+You plant a bug yourself and see it caught. **One** terminal window, **A**, starting in the repository folder. The bug goes into a copy in `/tmp`, so the repository stays clean. No step depends on how fast you type. The outputs are the planned ones; step 7.4 tries every step and corrects them.
+
+**Prepare**
+
+1. Window **A**:
+
+   ```
+   git worktree add --detach /tmp/strata-bug HEAD
+   ```
+
+   Expected: a line that starts with `HEAD is now at`.
+
+2. Window **A**:
+
+   ```
+   cd /tmp/strata-bug
+   ```
+
+   Expected: nothing.
+
+3. Window **A**:
+
+   ```
+   scripts/power-loss.sh --runs 2
+   ```
+
+   Expected: a line for each run with its seed and number of states, then `power-loss: PASS`.
+
+**Bug 1: answer before the sync**
+
+4. Window **A**:
+
+   ```
+   git apply scripts/planted/W1-always-reports-before-its-sync.patch
+   ```
+
+   Expected: nothing.
+
+5. Window **A**:
+
+   ```
+   scripts/power-loss.sh --runs 2 --durability always
+   ```
+
+   Expected: `power-loss: FAIL`, with `acknowledged write lost`, the write's seq, the last seq found, the seed and the folder with the history.
+
+6. Window **A**:
+
+   ```
+   cat "$(ls -t build/power-loss/*/failure.txt | head -1)"
+   ```
+
+   Expected: the lost command with the reply `+OK`, the calls to the disk just before the power failure without the end of a sync, and what was found after the restart.
+
+7. Window **A**:
+
+   ```
+   git checkout -- .
+   ```
+
+   Expected: nothing.
+
+**Bug 2: your own, a missing directory sync**
+
+8. Window **A**:
+
+   ```
+   sed -i '' '/directory.sync();/d' storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
+   ```
+
+   Expected: nothing.
+
+9. Window **A**:
+
+   ```
+   git diff --stat
+   ```
+
+   Expected: one file, `1 deletion(-)`.
+
+10. Window **A**:
+
+    ```
+    scripts/power-loss.sh --runs 2 --durability always
+    ```
+
+    Expected: `power-loss: FAIL`. A whole log file is gone, so either `acknowledged write lost` or `start refused`.
+
+**Without the bug, and clean up**
+
+11. Window **A**:
+
+    ```
+    git checkout -- .
+    ```
+
+    Expected: nothing.
+
+12. Window **A**:
+
+    ```
+    scripts/power-loss.sh --runs 2
+    ```
+
+    Expected: `power-loss: PASS`.
+
+13. Window **A**:
+
+    ```
+    cd -
+    ```
+
+    Expected: the path of the repository.
+
+14. Window **A**:
+
+    ```
+    git worktree remove --force /tmp/strata-bug
+    ```
+
+    Expected: nothing.
+
+## Decision (summary)
+
+| # | Decision |
+|---|---|
+| 1 | Unsynced data survives or not in 512-byte sectors, each on its own; sizes and names too; a sync covers only what was written before it began |
+| 2 | One recorded run gives the states for a power failure at every call; all of them up to 8 loose pieces, a fixed set plus random ones above |
+| 3 | One simulated disk, in `faults`; `ForgetfulDisk` is replaced |
+| 4 | A text history with the start each command belongs to; outcomes OK, REJECTED, UNCERTAIN |
+| 5 | The recovered state equals the writes up to P, compared completely; P covers everything anyone was told, or misses at most B under `everysec` |
+| 6 | Replies are checked once for a run; a power failure costs one lookup and one comparison |
+| 7 | LazyFS by hand in its own container, as a second opinion |
+
+## Consequences
+
+- **Easier:** Sections 8, 10 and 11 get crash points at every disk call for free. A failure can be repeated from its file.
+- **Harder:** the journal keeps every byte written, so runs stay small. Two ways to judge a crash remain: exact for simulated ones, with a search for real kills.
+- **Given up:** a proof about real drives. Everything rests on the model of section 1.
+
+## Failure modes
+
+| What goes wrong | What happens |
+|---|---|
+| The model allows less than a real disk | A bug stays hidden. The assumptions are listed in section 1; LazyFS is a second opinion |
+| The model allows more than any disk | A correct log is called wrong. None was in the prototype |
+| The checker is wrong | Planted bugs and hand-made wrong histories |
+| The load leaves little unsynced | A run fails if too few cuts had several loose pieces |
+| Random states miss a bug | The seed is new for each run; a found failure becomes a fixed test |
+
+## How it is tested
+
+Sections 6 and 9.
+
+## Where this differs from the plan and earlier ADRs
+
+- **ADR-004, section 8,** says of a record with a right checksum and an impossible time: "No interrupted write looks like that." On a file system that shows old blocks one can (section 1). To be amended when this ADR is accepted.
+- **ADR-004, section 11:** the test disks move from `storage`'s fixtures to `faults`, and `ForgetfulDisk` is replaced.
+- **Decision log, step 1.1:** `faults` may now depend on `storage`.
+- **Plan, Day 7, "a FileChannel wrapper that drops or tears":** a wrapper of the storage seam that records, and builds the states afterwards.
+- **Plan, "LazyFS nightly":** by hand; there is no hosted CI.
+- **Plan, UNCERTAIN means "seq assigned":** also "no reply, seq unknown".
+- **Plan, "double replay":** in its plain form harmless here; H2 plants the harmful one.
+- **B5** has two checks that belong to Sections 8 and 18, so it stays open after this section.
+
+## Questions for the owner
+
+| # | Question | Recommendation |
+|---|---|---|
+| 1 | Is the model right: 512-byte pieces, every name on its own, but a sector never half written? | **Yes.** It is harsher than your Mac's disk in all points but that last one, which nearly all databases assume too. |
+| 2 | Old records can come back on unusual Linux settings. Fix it now? | **No.** It cannot happen where we promise anything. Decide in Section 8, when log files start to be deleted. The fix changes the file format. |
+| 3 | Move all test disks to `faults`, and drop `ForgetfulDisk`? | **Yes.** One place, and one idea of what a power failure is. |
+| 4 | May CI take up to 30 s longer? | **Yes.** It buys about 60,000 simulated power failures at every push. |
+| 5 | May I build a Docker image and run a container that has extra rights for mounting (`SYS_ADMIN`, `/dev/fuse`)? | **Yes,** if you start Docker yourself at a time that suits your other project. The container has no network and touches nothing else. |
+| 6 | If LazyFS does not run here, may the section still close? | **Yes.** It is a second opinion. The guarantees would say that it was not run. |
+| 7 | May guarantees.md claim power loss although no real power was ever cut? | **Yes,** if the entry says "simulated" in plain words, as in section 8. |
