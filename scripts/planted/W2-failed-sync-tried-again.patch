@@ -1,0 +1,16 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java b/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
+@@ -143,7 +143,11 @@ public final class LogWriter implements Closeable {
+ 
+     private void syncWritten() throws IOException {
+         long through = writtenSeq;
+-        file.force(false);
++        try {
++            file.force(false);
++        } catch (IOException e) {
++            file.force(false);
++        }
+         syncedSeq = through;
+     }
+ 

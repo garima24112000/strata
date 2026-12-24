@@ -1,0 +1,14 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java b/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
+@@ -78,7 +78,9 @@ public record DurableLog(StartState state, CommitStage stage, long records) {
+         if (seq <= base.lastSeq()) {
+             return; // the store has it, and perhaps later ones that this would undo
+         }
+-        CommitRecord record = new CommitRecord(seq, time, EffectCodec.read(seq, count, effects), 0);
++        java.util.List<Effect> read = EffectCodec.read(seq, count, effects);
++        read.removeIf(e -> e instanceof Effect.Put p && !Expiry.live(p.at(), System.currentTimeMillis()));
++        CommitRecord record = new CommitRecord(seq, time, read, 0);
+         try {
+             base.store().apply(record);
+         } catch (IllegalStateException e) {

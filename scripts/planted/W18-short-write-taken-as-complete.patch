@@ -1,0 +1,13 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java b/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
+@@ -77,7 +77,8 @@ public final class LogWriter implements Closeable {
+             if (written <= 0) {
+                 throw new IOException("the system wrote nothing and gave no reason");
+             }
+-            at += written;
++            at += source.remaining() + written;
++            source.position(source.limit());
+         }
+         return at;
+     }

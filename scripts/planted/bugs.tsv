@@ -108,3 +108,10 @@ W16	W16-last-file-continued-in-place.patch	:storage:test	RecoveryTest.recordsTha
 W17	W17-checksum-without-the-length.patch	:storage:test	RecordFormatTest.everyChangedByteIsDetected	fail	The checksum leaves out the length
 W20	W20-lock-not-checked.patch	:storage:test	LogDirectoryTest.aSecondServerIsRefused	fail	A second server may open the same directory
 W21	W21-tag-not-checked.patch	:storage:test	RecoveryTest.aForgedRecordInsideAValueIsCutNotDamage	fail	The tag of a record is not checked, so a client can store a valid record
+W1	W1-always-reports-before-its-sync.patch	:engine:test	LogStageTest.underAlwaysNothingIsReportedBeforeItsSync	fail	A batch is reported before its sync
+W2	W2-failed-sync-tried-again.patch	:engine:test	LogFailureTest.aFailedSyncIsNeverRetried	fail	A failed sync is tried again, and the second result is believed
+W3	W3-mset-as-one-record-per-key.patch	:engine:test	RecoveryTest.aLogCutAnywhereInsideAnMsetLeavesNoneOfIt	fail	An MSET is written as one record per key
+W7	W7-replay-applies-what-the-store-has.patch	:engine:test	RecoveryTest.replayOverAStoreThatHasTheRecordsChangesNothing	fail	Replay applies records the store already has
+W8	W8-clock-floor-not-restored.patch	:engine:test	RecoveryExpiryTest.recordTimesNeverDecreaseAcrossRestart	fail	The clock floor is not restored after a restart
+W9	W9-replay-skips-an-expired-put.patch	:engine:test	RecoveryExpiryTest.replayAppliesAnExpiredPut	fail	Replay skips a Put whose expiry has passed
+W18	W18-short-write-taken-as-complete.patch	:engine:test	LogStageTest.aShortWriteIsCompleted	fail	A short write is taken as complete

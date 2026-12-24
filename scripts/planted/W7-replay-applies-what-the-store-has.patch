@@ -1,0 +1,13 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java b/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
+@@ -75,9 +75,6 @@ public record DurableLog(StartState state, CommitStage stage, long records) {
+      * applied too, because a later record may need the entry.
+      */
+     private static void replay(StartState base, long seq, long time, int count, ByteBuffer effects) throws IOException {
+-        if (seq <= base.lastSeq()) {
+-            return; // the store has it, and perhaps later ones that this would undo
+-        }
+         CommitRecord record = new CommitRecord(seq, time, EffectCodec.read(seq, count, effects), 0);
+         try {
+             base.store().apply(record);
