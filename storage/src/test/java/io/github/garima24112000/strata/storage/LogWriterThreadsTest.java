@@ -121,7 +121,9 @@ class LogWriterThreadsTest {
         int beforeOnTheDisk = gate.calls();
         gate.release();
         assertInstanceOf(IOException.class, failure(sync));
-        assertInstanceOf(IllegalStateException.class, failure(next));
+        Throwable refused = failure(next);
+        assertInstanceOf(IllegalStateException.class, refused);
+        assertTrue(refused.getMessage().contains("injected: FORCE failed"), "it says why: " + refused.getMessage());
         assertInstanceOf(IllegalStateException.class, failure(onAnotherThread(writer::syncWritten)));
         assertEquals(before, calls.calls());
         assertEquals(beforeOnTheDisk, gate.calls(), "no call after the failed sync");

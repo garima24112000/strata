@@ -46,7 +46,8 @@ public final class LogWriter implements Closeable {
     private volatile LogPosition written;
     private volatile LogPosition synced;
     private volatile boolean writeFailed;
-    private volatile boolean syncFailed;
+    /** The first failed sync, or null. */
+    private volatile Throwable syncFailure;
 
     /**
      * @param file the last file of the log: synced, and in a synced directory
@@ -185,18 +186,16 @@ public final class LogWriter implements Closeable {
 
     /** With {@link #syncing} held. */
     private void forceWritten() throws IOException {
-        if (syncFailed) {
-            throw new IllegalStateException("a sync of the log has failed; none is tried again until a restart");
+        if (syncFailure != null) { // with its reason: this may be the only failure that is reported
+            throw new IllegalStateException("a sync of the log has failed; none is tried again until a restart: " + syncFailure,
+                    syncFailure);
         }
         LogPosition through = written; // before the sync: what is written while it runs may not be covered
-        boolean ready = false;
         try {
             file.force(false);
-            ready = true;
-        } finally {
-            if (!ready) {
-                syncFailed = true;
-            }
+        } catch (Throwable e) {
+            syncFailure = e;
+            throw e;
         }
         synced = through;
     }
@@ -206,7 +205,6 @@ public final class LogWriter implements Closeable {
         syncing.lock(); // a sync that is running uses the old file
         try {
             forceWritten();
-            boolean ready = false;
             try {
                 StorageFile next = createSegment(directory, new SegmentHeader(lastSeq + 1, lastTime, log));
                 StorageFile previous = file;
@@ -215,11 +213,9 @@ public final class LogWriter implements Closeable {
                 earlierBytes += filePosition;
                 filePosition = LogFormat.HEADER_BYTES;
                 previous.close();
-                ready = true;
-            } finally {
-                if (!ready) {
-                    syncFailed = true; // perhaps one of the new file; and nothing is left that needs another
-                }
+            } catch (Throwable e) {
+                syncFailure = e; // perhaps of the new file's sync; and nothing is left that needs another
+                throw e;
             }
         } finally {
             syncing.unlock();
@@ -227,7 +223,7 @@ public final class LogWriter implements Closeable {
     }
 
     private void checkUsable() {
-        if (writeFailed || syncFailed) {
+        if (writeFailed || syncFailure != null) {
             throw new IllegalStateException("the log has failed; nothing more is written until a restart");
         }
     }
@@ -271,7 +267,7 @@ public final class LogWriter implements Closeable {
     @Override
     public void close() throws IOException {
         writeFailed = true;
-        syncFailed = true;
+        syncFailure = new IOException("the log is closed");
         file.close();
     }
 }

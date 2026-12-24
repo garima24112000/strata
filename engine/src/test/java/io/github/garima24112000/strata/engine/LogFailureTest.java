@@ -213,6 +213,8 @@ class LogFailureTest {
             // At most the other thread's call that was running, and the one sync that section 7 allows.
             assertTrue(log.gate.calls() <= failAt - 1 + 2, "call " + call + ": " + log.gate.calls());
             assertEquals(2, log.warnings.size(), log.warnings.toString());
+            assertTrue(log.warnings.getFirst().contains("injected: call " + failAt + " failed"), "whichever thread reports it, with "
+                    + "the disk's reason: " + log.warnings);
             long durable = log.info().durableSeq();
             assertTrue(log.restart(false).log.state().lastSeq() >= recorder.lastCommitted, "call " + call);
             assertTrue(log.restart(true).log.state().lastSeq() >= durable, "call " + call);
