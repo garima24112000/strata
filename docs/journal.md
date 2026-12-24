@@ -1311,3 +1311,14 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix commit: none.
 - Regression test: none; a measurement.
 - Planted or real: real (a surprise; no bug).
+
+### 2026-12-23 · Step 6.3 · ExpiryProperties failed on its own coverage check
+- Symptom: `scripts/ci.sh` failed on c860fc9: "read of an expired pending entry" came up in 4.99% of the tries, and the test asks for 5%. All 10,000 tries
+  agreed with the model.
+- How found: the step's closing CI run.
+- Minimal reproduction: the share in the 14 kept reports lies between 4.99% and 8.20%; 3 more runs gave 5.20% to 5.81%.
+- Root cause: the test. Section 5 added lists, hashes and `DBSIZE` to the mix but not to the length of a script, so the share fell to about 5.5%, too close to the
+  limit for a random test. The same mistake as in step 5.5's parallel run.
+- Fix commit: this entry's commit: scripts of up to 65 steps instead of 50. No check was removed or loosened, and nothing is retried.
+- Regression test: the test itself: 3 runs gave 6.60% to 7.26% for this case, and the other cases came up more often too.
+- Planted or real: real (a bug in a test; Strata was correct).
