@@ -9,14 +9,14 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
 /**
- * Passes every call on, one at a time, and lets a test hold the syncs of files, or make the next call of a kind fail. Unlike
+ * Passes every call on, one at a time, and lets a test hold the calls of one kind, or make the next call of a kind fail. Unlike
  * the other test disks it is safe while a log thread uses it: {@link #between} looks at the disk behind it between two calls.
  */
 public final class GatedDisk implements Directory {
     private final Directory disk;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
-    private boolean held;
+    private Kind held;
     private int waiting;
     private Kind failNext;
     private int calls;
@@ -31,11 +31,16 @@ public final class GatedDisk implements Directory {
 
     /** From now on a sync of a file waits until {@link #release}. */
     public void hold() {
-        set(() -> held = true);
+        hold(Kind.FORCE);
+    }
+
+    /** From now on a call of this kind waits until {@link #release}, and calls of other kinds go on. */
+    public void hold(Kind kind) {
+        set(() -> held = kind);
     }
 
     public void release() {
-        set(() -> held = false);
+        set(() -> held = null);
     }
 
     /** The next call of this kind does nothing and fails; later ones work. */
@@ -53,7 +58,12 @@ public final class GatedDisk implements Directory {
         }
     }
 
-    /** Waits until a sync is held. A test's own time limit ends the wait if none comes. */
+    /** How many calls are held now. */
+    public int heldCalls() {
+        return between(() -> waiting);
+    }
+
+    /** Waits until a call is held. A test's own time limit ends the wait if none comes. */
     public void awaitHeld() throws InterruptedException {
         lock.lock();
         try {
@@ -84,10 +94,10 @@ public final class GatedDisk implements Directory {
         lock.lock();
         try {
             calls++;
-            if (kind == Kind.FORCE) {
+            if (kind == held) {
                 waiting++;
                 changed.signalAll();
-                while (held) {
+                while (kind == held) {
                     changed.awaitUninterruptibly();
                 }
                 waiting--;

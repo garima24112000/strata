@@ -4,10 +4,11 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Passes every call on, except that one chosen call goes wrong. Calls that change something (create, write, force,
- * rename, delete, sync of the directory) are counted from 1.
+ * rename, delete, sync of the directory) are counted from 1. Safe for several threads if the disk behind it is.
  */
 public final class FailingDisk implements Directory {
     /** What happens at the chosen call. */
@@ -38,8 +39,8 @@ public final class FailingDisk implements Directory {
     private final Fault fault;
     private final CountDownLatch stallReached = new CountDownLatch(1);
     private final CountDownLatch stallEnded = new CountDownLatch(1);
-    private int calls;
-    private boolean stopped;
+    private final AtomicInteger calls = new AtomicInteger();
+    private volatile boolean stopped;
 
     /** @param faultAt the number of the call that goes wrong, from 1; 0 for none */
     public FailingDisk(Directory disk, int faultAt, Fault fault) {
@@ -50,7 +51,7 @@ public final class FailingDisk implements Directory {
 
     /** How many calls have been counted. */
     public int calls() {
-        return calls;
+        return calls.get();
     }
 
     /** Waits until the chosen call has begun to stall. */
@@ -67,11 +68,12 @@ public final class FailingDisk implements Directory {
         if (stopped) {
             throw new ProcessStopped();
         }
-        if (++calls != faultAt) {
+        int call = calls.incrementAndGet();
+        if (call != faultAt) {
             return false;
         }
         switch (fault) {
-            case ERROR -> throw new IOException("injected: call " + calls + " failed");
+            case ERROR -> throw new IOException("injected: call " + call + " failed");
             case STALL -> {
                 stallReached.countDown();
                 try {

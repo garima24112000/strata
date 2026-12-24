@@ -357,7 +357,7 @@ class RecoveryTest {
             for (int batch = 0; batch < 3; batch++) {
                 started.append(400, 2);
                 started.writer().sync();
-                synced[0] = started.writer().syncedSeq();
+                synced[0] = started.writer().synced().seq();
             }
             started.append(400, 1); // never synced by the test
             disk.close();

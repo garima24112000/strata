@@ -3,6 +3,7 @@ package io.github.garima24112000.strata.storage;
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Appends records to the last file of the log, and starts new files (ADR-004, sections 1, 2 and 4).
@@ -12,10 +13,17 @@ import java.nio.ByteBuffer;
  *       buffer or the file is full, but {@link #writtenSeq} is always the last record that is written completely.
  *   <li>Only the last file can hold records that are not synced: a file is synced before the next one is created.
  *   <li>No record goes into a new file before the directory is synced.
- *   <li>The first failure is final: every later call is refused, and nothing is tried twice.
+ *   <li>The first failure is final: every later call is refused, and nothing is tried twice. The one exception is
+ *       {@link #syncWritten}, which may still sync what was written before a <em>write</em> failed.
  * </ul>
  *
- * <p>For one thread at a time.
+ * <p>For two threads (ADR-004, section 6): one appends and flushes, and may sync; another may call {@link #syncWritten}
+ * at any time. {@link #written} and {@link #synced} can be read by any thread, everything else only by the first.
+ * <ul>
+ *   <li>Every sync, and the whole change to a new file, holds one lock. A write does not take it, so a slow sync stops no write.
+ *   <li>A sync covers what was completely written before it began, and nothing that was written while it ran.
+ *   <li>Whoever waited for the lock does not sync if a sync has failed meanwhile.
+ * </ul>
  */
 public final class LogWriter implements Closeable {
     private final Directory directory;
@@ -23,6 +31,9 @@ public final class LogWriter implements Closeable {
     private final LogSettings settings;
     private final RecordOutput output;
 
+    /** Held during every sync, and while a new file takes the place of the old one. */
+    private final ReentrantLock syncing = new ReentrantLock();
+    /** Changed only by the appending thread with {@link #syncing} held, so that thread reads it without. */
     private StorageFile file;
     /** The size of all files before the last one. */
     private long earlierBytes;
@@ -30,27 +41,32 @@ public final class LogWriter implements Closeable {
     private long filePosition;
     private long lastSeq;
     private long lastTime;
-    private long writtenSeq;
-    private long syncedSeq;
-    private boolean failed;
+    private long appendedBytes;
+    private int segments;
+    private volatile LogPosition written;
+    private volatile LogPosition synced;
+    private volatile boolean writeFailed;
+    private volatile boolean syncFailed;
 
     /**
      * @param file the last file of the log: synced, and in a synced directory
+     * @param segments how many files the log has, this one included
      * @param earlierBytes the size of all files before it
      */
-    LogWriter(Directory directory, LogIdentity log, LogSettings settings, StorageFile file, long earlierBytes,
+    LogWriter(Directory directory, LogIdentity log, LogSettings settings, StorageFile file, int segments, long earlierBytes,
             long filePosition, long lastSeq, long lastTime) {
         this.directory = directory;
         this.log = log;
         this.settings = settings;
         this.output = new RecordOutput(settings.bufferBytes(), log, this::writeFully);
         this.file = file;
+        this.segments = segments;
         this.earlierBytes = earlierBytes;
         this.filePosition = filePosition;
         this.lastSeq = lastSeq;
         this.lastTime = lastTime;
-        this.writtenSeq = lastSeq;
-        this.syncedSeq = lastSeq;
+        this.written = new LogPosition(lastSeq, 0);
+        this.synced = written;
     }
 
     /** Creates a file that is ready for records: its header and its name are on the disk when this returns. */
@@ -97,32 +113,45 @@ public final class LogWriter implements Closeable {
                     + ": seq " + record.seq() + ", time " + record.time() + ", " + record.count() + " effects of "
                     + record.effectBytes() + " bytes");
         }
-        failed = true; // until everything below has worked
-        long used = filePosition + output.buffered();
-        if (used > LogFormat.HEADER_BYTES && used + size > settings.segmentBytes()) {
-            startNextFile();
+        boolean ready = false;
+        try {
+            long used = filePosition + output.buffered();
+            if (used > LogFormat.HEADER_BYTES && used + size > settings.segmentBytes()) {
+                startNextFile();
+            }
+            if (!output.hasRoomFor(size)) {
+                drain();
+            }
+            output.startRecord((int) body, record.seq(), record.time(), synced.seq(), record.count());
+            record.writeEffects(output);
+            long encoded = output.endRecord();
+            if (encoded != body) {
+                throw new IllegalStateException("the record at seq " + record.seq() + " said it had " + body
+                        + " bytes and wrote " + encoded);
+            }
+            lastSeq = record.seq();
+            lastTime = record.time();
+            appendedBytes += size;
+            ready = true;
+        } finally {
+            if (!ready) {
+                writeFailed = true;
+            }
         }
-        if (!output.hasRoomFor(size)) {
-            drain();
-        }
-        output.startRecord((int) body, record.seq(), record.time(), syncedSeq, record.count());
-        record.writeEffects(output);
-        long encoded = output.endRecord();
-        if (encoded != body) {
-            throw new IllegalStateException("the record at seq " + record.seq() + " said it had " + body
-                    + " bytes and wrote " + encoded);
-        }
-        lastSeq = record.seq();
-        lastTime = record.time();
-        failed = false;
     }
 
     /** Writes everything appended so far to the operating system. */
     public void flush() throws IOException {
         checkUsable();
-        failed = true;
-        drain();
-        failed = false;
+        boolean ready = false;
+        try {
+            drain();
+            ready = true;
+        } finally {
+            if (!ready) {
+                writeFailed = true;
+            }
+        }
     }
 
     /** Between records only: everything encoded is then written, and complete. */
@@ -130,36 +159,75 @@ public final class LogWriter implements Closeable {
         if (output.buffered() > 0) {
             output.drain();
         }
-        writtenSeq = lastSeq;
+        if (written.seq() != lastSeq) {
+            written = new LogPosition(lastSeq, appendedBytes);
+        }
     }
 
     /** Syncs everything written so far. Records that are only appended are not covered. */
     public void sync() throws IOException {
         checkUsable();
-        failed = true;
         syncWritten();
-        failed = false;
     }
 
-    private void syncWritten() throws IOException {
-        long through = writtenSeq;
-        file.force(false);
-        syncedSeq = through;
+    /**
+     * As {@link #sync}, for any thread, and also after a write has failed: what was written before it can still be made
+     * safe (ADR-004, section 7). Never after a failed sync.
+     */
+    public void syncWritten() throws IOException {
+        syncing.lock();
+        try {
+            forceWritten();
+        } finally {
+            syncing.unlock();
+        }
+    }
+
+    /** With {@link #syncing} held. */
+    private void forceWritten() throws IOException {
+        if (syncFailed) {
+            throw new IllegalStateException("a sync of the log has failed; none is tried again until a restart");
+        }
+        LogPosition through = written; // before the sync: what is written while it runs may not be covered
+        boolean ready = false;
+        try {
+            file.force(false);
+            ready = true;
+        } finally {
+            if (!ready) {
+                syncFailed = true;
+            }
+        }
+        synced = through;
     }
 
     private void startNextFile() throws IOException {
         drain();
-        syncWritten();
-        StorageFile next = createSegment(directory, new SegmentHeader(lastSeq + 1, lastTime, log));
-        StorageFile previous = file;
-        file = next;
-        earlierBytes += filePosition;
-        filePosition = LogFormat.HEADER_BYTES;
-        previous.close();
+        syncing.lock(); // a sync that is running uses the old file
+        try {
+            forceWritten();
+            boolean ready = false;
+            try {
+                StorageFile next = createSegment(directory, new SegmentHeader(lastSeq + 1, lastTime, log));
+                StorageFile previous = file;
+                file = next;
+                segments++;
+                earlierBytes += filePosition;
+                filePosition = LogFormat.HEADER_BYTES;
+                previous.close();
+                ready = true;
+            } finally {
+                if (!ready) {
+                    syncFailed = true; // perhaps one of the new file; and nothing is left that needs another
+                }
+            }
+        } finally {
+            syncing.unlock();
+        }
     }
 
     private void checkUsable() {
-        if (failed) {
+        if (writeFailed || syncFailed) {
             throw new IllegalStateException("the log has failed; nothing more is written until a restart");
         }
     }
@@ -174,20 +242,36 @@ public final class LogWriter implements Closeable {
         return earlierBytes + filePosition + output.buffered();
     }
 
-    /** The last record that is written completely. */
-    public long writtenSeq() {
-        return writtenSeq;
+    /** How many files the log has. */
+    public int segments() {
+        return segments;
     }
 
-    /** The last record that is known to be synced, with all before it. */
-    public long syncedSeq() {
-        return syncedSeq;
+    /** What all records appended by this process take in the log, written or not. */
+    public long appendedBytes() {
+        return appendedBytes;
     }
 
-    /** Closes the file, without writing or syncing what is left. */
+    /** Up to the last record that is written completely. */
+    public LogPosition written() {
+        return written;
+    }
+
+    /** Up to the last record that is known to be synced, with all before it. */
+    public LogPosition synced() {
+        return synced;
+    }
+
+    /** Whether a thread waits for another one's sync to end (tests). */
+    boolean hasWaitingThread() {
+        return syncing.hasQueuedThreads();
+    }
+
+    /** Closes the file, without writing or syncing what is left. No other thread may use the log any more. */
     @Override
     public void close() throws IOException {
-        failed = true;
+        writeFailed = true;
+        syncFailed = true;
         file.close();
     }
 }

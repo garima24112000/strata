@@ -53,7 +53,7 @@ class RecordFormatTest {
 
         ForgetfulDisk written = new ForgetfulDisk();
         try (LogWriter writer = new LogWriter(written, GOLDEN, TestLog.SMALL,
-                LogWriter.createSegment(written, new SegmentHeader(1, 0, GOLDEN)), 0, 64, 0, 0)) {
+                LogWriter.createSegment(written, new SegmentHeader(1, 0, GOLDEN)), 1, 0, 64, 0, 0)) {
             writer.append(expected.get(0));
             writer.flush();
             writer.sync();
@@ -144,10 +144,10 @@ class RecordFormatTest {
             try (LogWriter writer = TestLog.start(disk, LogSettings.DEFAULT).writer()) {
                 writer.append(Rec.of(1, 10));
                 writer.append(largest);
-                assertEquals(1, writer.writtenSeq(), "not reported before its last byte is written");
+                assertEquals(1, writer.written().seq(), "not reported before its last byte is written");
                 writer.append(new Rec(3, 2000, 1, new byte[10]));
                 writer.flush();
-                assertEquals(3, writer.writtenSeq());
+                assertEquals(3, writer.written().seq());
             }
             assertTrue(disk.calls().stream().allMatch(call -> call.bytes() <= LogFormat.BUFFER_BYTES));
         }

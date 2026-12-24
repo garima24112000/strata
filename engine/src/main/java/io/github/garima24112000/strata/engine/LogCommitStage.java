@@ -45,7 +45,7 @@ final class LogCommitStage implements CommitStage {
         this.directory = directory;
         this.maxLogBytes = maxLogBytes;
         this.warnings = warnings;
-        this.lastSubmitted = writer.writtenSeq();
+        this.lastSubmitted = writer.written().seq();
     }
 
     @Override

@@ -115,12 +115,12 @@ class SegmentTest {
         writer.flush();
         writer.append(Rec.of(2, 10));
         writer.sync(); // covers 1; 2 is not written yet
-        assertEquals(1, writer.syncedSeq());
+        assertEquals(1, writer.synced().seq());
         writer.append(Rec.of(3, 10));
         writer.flush();
-        assertEquals(3, writer.writtenSeq());
+        assertEquals(3, writer.written().seq());
         writer.sync();
-        assertEquals(3, writer.syncedSeq());
+        assertEquals(3, writer.synced().seq());
         writer.append(Rec.of(4, 10));
         writer.flush();
         ByteBuffer bytes = ByteBuffer.wrap(disk.bytes(LogFormat.logName(1)));
@@ -186,6 +186,6 @@ class SegmentTest {
         assertFalse(sync.isDone());
         disk.endStall();
         sync.get();
-        assertEquals(1, started.writer().syncedSeq());
+        assertEquals(1, started.writer().synced().seq());
     }
 }

@@ -88,7 +88,7 @@ final class TestLog {
         }
 
         void append(int size, int count) throws IOException {
-            long seq = log.writer().writtenSeq();
+            long seq = log.writer().written().seq();
             for (int i = 1; i <= count; i++) {
                 log.writer().append(Rec.of(seq + i, size));
             }

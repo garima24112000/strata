@@ -79,8 +79,9 @@ public final class WriteAheadLog {
             log = last.header().log();
             file = rewrite(last.name(), goodBytes, reader.fileChecksum());
         }
+        int files = Math.max(1, segments.size() - (unfinished == null ? 0 : 1));
         LogWriter writer =
-                new LogWriter(directory, log, settings, file, earlierBytes, goodBytes, reader.lastSeq(), reader.lastTime());
+                new LogWriter(directory, log, settings, file, files, earlierBytes, goodBytes, reader.lastSeq(), reader.lastTime());
         return new OpenedLog(writer, reader.lastSeq(), reader.lastTime(), reader.records(), cut);
     }
 

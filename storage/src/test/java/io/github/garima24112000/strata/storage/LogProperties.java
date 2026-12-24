@@ -37,7 +37,7 @@ class LogProperties {
             }
         }
         writer.flush();
-        synced[0] = writer.syncedSeq();
+        synced[0] = writer.synced().seq();
         return records;
     }
 
