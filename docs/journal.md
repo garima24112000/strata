@@ -1340,3 +1340,12 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: a random wait of up to 20 ms before the kill, and files of 500 bytes. The next two runs had 14 such kills out of 40.
 - Regression test: none; the harness prints the count.
 - Planted or real: real (a gap in a test).
+
+### 2026-12-23 · Step 6.4 · Planted bug W19 was missed, because its delay did not happen
+- Symptom: `scripts/planted.sh` reported W19 (`everysec` acknowledges a write 5 ms before it is written) as MISSED: 10 kills lost nothing.
+- How found: the first run of the step's planted bugs.
+- Root cause: the patch. It waited with one `LockSupport.parkNanos`, which returns at once if the thread has a permit, and every `submit` gives the log thread one. So the write followed the report almost immediately, and
+  no kill fell between them.
+- Fix: the patch waits in a loop until the 5 ms have passed. The harness is unchanged.
+- Regression test: W19 itself.
+- Planted or real: a mistake in a planted bug.

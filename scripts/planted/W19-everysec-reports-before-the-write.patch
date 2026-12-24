@@ -9,7 +9,7 @@ diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/LogComm
  
      /** Guards everything below and orders the reports. Never held during a disk call. */
      private final ReentrantLock lock = new ReentrantLock();
-@@ -164,8 +165,13 @@ final class LogCommitStage implements CommitStage {
+@@ -164,8 +165,16 @@ final class LogCommitStage implements CommitStage {
              checkLimit(size);
              writer.append(record);
              queue.remove();
@@ -18,12 +18,15 @@ diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/LogComm
          }
 +        if (everysec) {
 +            listener.committedThrough(last);
-+            LockSupport.parkNanos(5_000_000);
++            long end = System.nanoTime() + 5_000_000;
++            while (System.nanoTime() < end) { // a submit wakes this thread
++                LockSupport.parkNanos(end - System.nanoTime());
++            }
 +        }
          writer.flush();
          if (!everysec || largerThanTheGate) {
              writer.sync();
-@@ -225,7 +231,9 @@ final class LogCommitStage implements CommitStage {
+@@ -225,7 +234,9 @@ final class LogCommitStage implements CommitStage {
              if (first || moreThanHalf()) {
                  syncDue.signal();
              }
