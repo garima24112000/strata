@@ -3,20 +3,21 @@ package io.github.garima24112000.strata.storage;
 import io.github.garima24112000.strata.storage.RecordingDisk.Kind;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
 /**
- * Passes every call on, one at a time, and lets a test hold the calls of one kind, or make the next call of a kind fail. Unlike
+ * Passes every call on, one at a time, and lets a test hold the calls of some kinds, or make the next call of a kind fail. Unlike
  * the other test disks it is safe while a log thread uses it: {@link #between} looks at the disk behind it between two calls.
  */
 public final class GatedDisk implements Directory {
     private final Directory disk;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
-    private Kind held;
+    private final EnumSet<Kind> held = EnumSet.noneOf(Kind.class);
     private int waiting;
     private Kind failNext;
     private int calls;
@@ -36,11 +37,16 @@ public final class GatedDisk implements Directory {
 
     /** From now on a call of this kind waits until {@link #release}, and calls of other kinds go on. */
     public void hold(Kind kind) {
-        set(() -> held = kind);
+        set(() -> held.add(kind));
     }
 
     public void release() {
-        set(() -> held = null);
+        set(held::clear);
+    }
+
+    /** Lets the calls of this kind go on, and no others. */
+    public void release(Kind kind) {
+        set(() -> held.remove(kind));
     }
 
     /** The next call of this kind does nothing and fails; later ones work. */
@@ -94,10 +100,10 @@ public final class GatedDisk implements Directory {
         lock.lock();
         try {
             calls++;
-            if (kind == held) {
+            if (held.contains(kind)) {
                 waiting++;
                 changed.signalAll();
-                while (kind == held) {
+                while (held.contains(kind)) {
                     changed.awaitUninterruptibly();
                 }
                 waiting--;

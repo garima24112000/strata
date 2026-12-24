@@ -20,20 +20,24 @@ import java.util.function.Consumer;
  * @param records how many log records were read
  */
 public record DurableLog(StartState state, CommitStage stage, long records) {
+    /** A new log file starts when the next record would make this one larger. */
+    public static final long DEFAULT_SEGMENT_BYTES = LogSettings.DEFAULT.segmentBytes();
 
     /**
      * Locks the directory, which is created if it is missing, and recovers it.
      *
      * @param maxLogBytes the log stops accepting writes instead of growing beyond this
+     * @param segmentBytes {@link #DEFAULT_SEGMENT_BYTES}, except in tests that need many files
      * @param info gets one line about what was found
-     * @param warnings gets a line for an interrupted write that was cut, and later for a failure of the log
+     * @param warnings gets a line for an interrupted write that was cut, and later for a stalled disk or a failure of the log
      * @throws IOException if the server must not start with this directory; the message says why
      */
-    public static DurableLog open(Path path, long maxLogBytes, Consumer<String> info, Consumer<String> warnings)
-            throws IOException {
+    public static DurableLog open(Path path, LogLevel level, long maxLogBytes, long segmentBytes, Consumer<String> info,
+            Consumer<String> warnings) throws IOException {
         RealDirectory directory = RealDirectory.open(path, warnings);
         long started = System.nanoTime();
-        DurableLog log = open(directory, LogSettings.DEFAULT, maxLogBytes, StartState.empty(), warnings);
+        DurableLog log = openIn(directory, new LogSettings(segmentBytes, LogSettings.DEFAULT.bufferBytes()),
+                LogLimits.of(level, maxLogBytes), LogClock.SYSTEM, StartState.empty(), warnings);
         info.accept("log in " + directory.path() + ": " + (log.records == 0 ? "new and empty" : log.records
                 + " records recovered, through seq " + log.state.lastSeq() + ", in "
                 + (System.nanoTime() - started) / 1_000_000 + " ms"));
@@ -44,7 +48,7 @@ public record DurableLog(StartState state, CommitStage stage, long records) {
      * @param base what the store already holds, before the log is applied to it
      * @param directory closed by the stage, or here if this throws
      */
-    static DurableLog open(Directory directory, LogSettings settings, long maxLogBytes, StartState base,
+    static DurableLog openIn(Directory directory, LogSettings settings, LogLimits limits, LogClock clock, StartState base,
             Consumer<String> warnings) throws IOException {
         boolean ready = false;
         try {
@@ -62,7 +66,8 @@ public record DurableLog(StartState state, CommitStage stage, long records) {
             }
             StartState state = new StartState(base.store(), opened.lastSeq(), Math.max(base.lastTime(), opened.lastTime()));
             ready = true;
-            return new DurableLog(state, new LogCommitStage(opened.writer(), directory, maxLogBytes, warnings), opened.records());
+            return new DurableLog(state, new LogCommitStage(opened.writer(), directory, limits, clock, warnings),
+                    opened.records());
         } finally {
             if (!ready) {
                 directory.close();

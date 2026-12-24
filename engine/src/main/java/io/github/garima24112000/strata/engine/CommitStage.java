@@ -29,8 +29,11 @@ public interface CommitStage extends AutoCloseable {
     @Override
     void close();
 
-    /** Whether a committed write is still there after a restart. For {@code INFO}. */
-    default boolean persists() {
-        return false;
+    /**
+     * The log behind this stage, for {@code INFO}; null if a restart loses every write. Called on the executor thread, so it
+     * takes a short lock at most.
+     */
+    default LogInfo logInfo() {
+        return null;
     }
 }

@@ -3,6 +3,7 @@ package io.github.garima24112000.strata.server;
 import io.github.garima24112000.strata.engine.CommitStage;
 import io.github.garima24112000.strata.engine.DurableLog;
 import io.github.garima24112000.strata.engine.ImmediateCommitStage;
+import io.github.garima24112000.strata.engine.LogLevel;
 import io.github.garima24112000.strata.engine.StartState;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -77,7 +78,8 @@ public final class Main {
             state = StartState.empty();
         } else {
             DurableLog recovered =
-                    DurableLog.open(persistence.directory(), persistence.maxLogBytes(), log::info, log::warn);
+                    DurableLog.open(persistence.directory(), LogLevel.ALWAYS, persistence.maxLogBytes(),
+                            DurableLog.DEFAULT_SEGMENT_BYTES, log::info, log::warn);
             stage = recovered.stage();
             state = recovered.state();
         }

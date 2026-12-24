@@ -58,7 +58,7 @@ final class LogKit {
     }
 
     static DurableLog recover(ForgetfulDisk disk, StartState base) throws IOException {
-        DurableLog log = DurableLog.open(disk, ONE_FILE, LogOnTestDisk.NO_LIMIT, base, warning -> { });
+        DurableLog log = DurableLog.openIn(disk, ONE_FILE, LogLimits.of(LogLevel.ALWAYS, LogOnTestDisk.NO_LIMIT), LogClock.SYSTEM, base, warning -> { });
         assertEquals("", log.state().store().check());
         return log;
     }

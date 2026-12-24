@@ -61,7 +61,7 @@ public final class StrataServer implements AutoCloseable {
         this.log = log;
         this.onFatal = onFatal;
         this.observer = observer;
-        this.persists = stage.persists();
+        this.persists = stage.logInfo() != null;
         this.layer = config.connectionLayer() == ServerConfig.Layer.EVENT_LOOP ? new EventLoop(this) : ThreadConnection.LAYER;
         this.credits = new Credits(config.inboxSlots(), config.pendingWriteBytes(), config.maxConnections());
         this.executor = new CommandExecutor(stage, this::fatal, settings.withInfo(
