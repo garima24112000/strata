@@ -111,7 +111,7 @@ Each has an entry in the [journal](journal.md). Planted bugs are not listed.
 | 6.4 | The crash harness never killed the server while it created a file | counting such kills |
 | 6.5 | Stopping on a stalled disk was logged as an internal error, and waiting clients got a closed connection and no answer | a test for this case |
 
-The journal also has four mistakes in tests and in one planted bug.
+The journal also has three mistakes in tests and one in a planted bug.
 
 ## What comes next
 
