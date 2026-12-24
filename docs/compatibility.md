@@ -4,8 +4,8 @@ Purpose: the RESP2 command subset Strata supports, how each command differs from
 
 A command is supported only when it is listed here with a passing test. Behaviour described as
 Redis's below was compared with redis-server 8.12.2 by [scripts/compat.sh](#checked-against-redis-server-scriptscompatsh)
-unless it says otherwise; "unverified" marks what was not checked. **Nothing is persisted
-yet** (Section 2): every write is lost when the server stops.
+unless it says otherwise; "unverified" marks what was not checked. Writes are
+kept in Strata's own log ([ADR-004](adr/004-write-ahead-log.md)), not in Redis's RDB or AOF format.
 
 ## Commands
 
@@ -66,7 +66,7 @@ filled in. A program that reads `redis_version` will not find it.
 | Server | `server_name`, `strata_version`, `java_version`, `os`, `arch_bits`, `process_id`, `tcp_port`, `uptime_in_seconds`, `connection_layer` | `strata`; the version in the build (`0.1.0-dev`: nothing has been released); the JVM, the process and its listening port; `event-loop` or `threads` |
 | Clients | `connected_clients`, `maxclients` | Connections registered now, this one included; the limit in force |
 | Memory | `jvm_heap_used_bytes`, `jvm_heap_max_bytes` | The Java heap, garbage not yet collected included. Not the size of the data |
-| Persistence | `persistence`, `last_assigned_seq`, `commit_point`, `pending_writes`, `read_only`, `failed_from_seq` | `none`: nothing is written to disk yet; the last write given a seq, the last one committed, how many are between; after a failed commit `read_only` is 1 and `failed_from_seq` the first failed seq (0 before) |
+| Persistence | `persistence`, `last_assigned_seq`, `commit_point`, `pending_writes`, `read_only`, `failed_from_seq` | `wal`: committed writes are in the log and come back after a restart, or `none` with `--durability none`; the last write given a seq, the last one committed, how many are between; after a failed commit `read_only` is 1 and `failed_from_seq` the first failed seq (0 before) |
 | Stats | `total_connections_received`, `total_commands_processed`, `expired_keys` | Since the start. Refused requests (unknown commands, arity errors, writes after a failure) are not counted as processed, and an `INFO` does not count itself; `expired_keys` counts keys removed because they had expired |
 | Keyspace | `db0:keys=N,expires=M` | Committed keys, and those with an expiry; no line when there are none, as in Redis |
 

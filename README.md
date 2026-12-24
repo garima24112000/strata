@@ -7,9 +7,9 @@ client histories.
 
 ## Status
 
-Section 6, the write-ahead log, is being built ([ADR-004](docs/adr/004-write-ahead-log.md), accepted). The server does not use it yet, so
-**nothing is saved to disk**. The `storage` module has the log's files: format, writing, reading, and
-telling an interrupted write from damage. Sections 1 to 5 are merged, and [Week 1](docs/week-1.md) sums them up.
+Section 6, the write-ahead log, is being built ([ADR-004](docs/adr/004-write-ahead-log.md), accepted). The server now writes every change to a log and
+syncs it before it answers, and recovers from the log when it starts. The faster level `everysec` and the section's
+closing checks are still missing, so no guarantee is claimed yet. Sections 1 to 5 are merged, and [Week 1](docs/week-1.md) sums them up.
 Section 5 added lists, hashes, `INFO`, `DBSIZE` and the client suites ([ADR-010](docs/adr/010-lists-hashes.md)). No measured case became slower, and no large
 read or pop holds up another client longer than Redis does.
 Section 4 added time and expiry, counters, `MGET`, and `MSET` as one write
@@ -26,14 +26,15 @@ server for `PING`, `ECHO`, `GET`, `SET` (with `NX`, `XX`, `EX`, `PX`), `DEL`, `E
 connection gets in each turn (64 commands, 256 replies, 16 KiB read, 64 KiB written), values chosen
 from measurements in the [results log](results/results-log.md). The default was chosen from
 `redis-benchmark` measurements of both, by a rule written before they were taken (ADR-001,
-section 6); the choice compares these two implementations only. Its commit stage commits at
-once and **persists nothing**: every write is lost when the server stops. It is tested with
+section 6); the choice compares these two implementations only. A write is answered once
+its log record is synced (`--durability always`, the default). A test kills the server with `kill -9` again and again and checks that every
+answered write is still there (`CrashHarnessTest`). It is tested with
 `redis-cli`, Jedis and redis-py, and compared byte for byte with a real `redis-server` by `scripts/compat.sh`
 (below), against both connection layers; every difference found is fixed or listed in
 compatibility.md. Array replies are streamed element by element, so a reply larger than the heap
 (an `MGET` naming one 64 MiB value 40 times) is written without being held whole. An `MSET` is one
 write: no reader sees part of it, and a failed commit leaves none of it. A push or a pop stages only what it changes, whatever the list's length, and popped elements are
-sent only after the pop is committed. Planted bugs (105 so far)
+sent only after the pop is committed. Planted bugs (112 so far)
 are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
 about performance or durability.
 
@@ -43,12 +44,14 @@ about performance or durability.
 ./gradlew :server:run                          # 127.0.0.1:6380
 ./gradlew :server:run --args='--port 7000'     # another port
 ./gradlew :server:run --args='--server threads'      # the virtual-thread connection layer
+./gradlew :server:run --args='--dir /path/to/data'   # where the log goes (default: strata-data)
 redis-cli -p 6380                              # in another terminal
 ```
 
 It listens on `127.0.0.1:6380` by default, so it does not clash with a local Redis on 6379, and runs
-the event-loop connection layer unless `--server threads` is given; it logs which at start. It
-warns at start that nothing is persisted. `--bind ADDRESS` listens elsewhere and logs a warning:
+the event-loop connection layer unless `--server threads` is given; it logs which at start. The log is in the directory `--dir` names, by default `strata-data` in the working directory (with `./gradlew :server:run`, that is `server/`);
+the server creates it, recovers it before it listens, and refuses to start if another server uses it. `--durability none` saves nothing and warns
+about it. Nothing in the log is ever deleted yet: at `--max-log-bytes` (8 GiB) the server accepts no more writes. `--bind ADDRESS` listens elsewhere and logs a warning:
 there is no authentication and no TLS. Stop it with Ctrl-C; replies to commands already received
 are sent first.
 
@@ -66,7 +69,7 @@ $ redis-cli -p 6380 mget a b missing
 ```
 
 Bounds ([ADR-002](docs/adr/002-io-model.md), section 4, and [ADR-008](docs/adr/008-resp2-parser.md)),
-with their defaults. Only `--port`, `--bind` and `--server` can be set from the command line in this version.
+with their defaults. Of these, only `--port`, `--bind` and `--server` can be set from the command line in this version.
 
 | Bound | Default | When it is reached |
 |---|---|---|
@@ -164,7 +167,7 @@ clients and one paced client (see the script's header). It measures, so it is no
 ## Benchmark the two servers
 
 `scripts/bench-servers.sh` runs `redis-benchmark` against both connection layers and, as a
-reference only, a real `redis-server` with persistence off (Strata saves nothing to disk yet):
+reference only, a real `redis-server` with persistence off (Strata runs with `--durability none`, unless `--durability always` is given):
 `SET` and `GET` with 50, 500 and 5,000 clients and pipelined (`-P 16`, 50 clients), 5 rounds, a
 fresh server process per server per round, plus memory (RSS, heap after a full GC, thread stacks) at
 start, with 5,000 idle connections and after the load, and each server's GC pauses. It takes about

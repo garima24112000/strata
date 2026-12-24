@@ -734,3 +734,8 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Consequence: the search no longer adds up the checksum of a candidate. A right tag proves its synced field even if its effects are damaged. The CRC
   arithmetic that this needed (`Crc32cMath`) and its property test are gone.
 - Also decided: "a right checksum on an impossible record stops the start" holds only for records read in sequence. The search has always passed over a candidate that breaks a rule.
+
+### 2026-12-23 · Step 6.3 · The benchmarks of earlier sections run without the log
+- Decision: `scripts/bench-servers.sh` and `scripts/bench-multikey.sh` start Strata with `--durability none`. `bench-servers.sh --durability always` measures the log.
+- Why: their numbers are compared with earlier ones and with a `redis-server` that saves nothing. With the log, most of the time would be the drive's sync.
+- `scripts/compat.sh` and `scripts/clients.sh` use the default level in a temporary directory, so they test the server people will run.

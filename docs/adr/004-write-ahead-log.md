@@ -286,6 +286,14 @@ A `kill -9` after step 3 may leave 11 in the log although A got no answer. A pow
 | 2 | The node is read-only | 11 to 13 stay readable; new writes get `-READONLY` |
 | 3 | Restart | 11 to 13 may be gone, although acknowledged (ADR-003, section 5) |
 
+**Settled while building (step 6.3)**
+
+- **Batch size.** A batch ends at 4 MiB. A larger record is a batch of its own.
+- **Any error ends the log**, also one that is a bug and not the disk's: the batch in hand fails, and the thread reports it before it ends.
+- **After a failure** the stage drops what is submitted until the executor has heard of it. Those writes are behind F, so they fail with it.
+- **Closing** writes and syncs everything submitted, with a limit of 10 s. Then the directory is given up.
+- **`INFO`** shows `persistence:wal`, or `none` with `--durability none`. The other new fields come in step 6.4.
+
 **In one line each**
 
 - `always`: the reply leaves after the sync that covers its record.
@@ -459,6 +467,9 @@ of 12 bytes, however long it says it is. Measured: 2.3 s for that value ([result
 - **A partial header** means: the last file, at most 64 bytes, no valid header. A larger file with a bad header is damaged.
 - **The copy is checked.** Step 5 reads the file a second time; if the bytes differ from those that were checked, the start fails and the original stays.
 - **Room:** the start needs as much free space as the good bytes of the last file, leftover copies counted as free.
+- **A record that is intact and cannot be applied stops the start** (step 6.3): an unknown kind of effect, bytes left over, or an effect
+  on an entry that is not there. Skipping it would lose a write.
+- **A log that ends before the store does is refused** (step 6.3). It cannot happen before Section 8 has tables.
 
 ### Replay
 
@@ -509,6 +520,15 @@ The manifest will store the highest record time (ADR-009, section 1), because af
   4. Record times do not go back over the restart.
 - **How it knows the seqs.** The server under test is the production wiring started from test code, with the existing `ReplyObserver` writing each reply's seq, position and time to a file before the reply leaves. What was written to a file survives `kill -9`. The model applies the clients' *commands*, not the log's effects, so a mistake in encoding cannot hide itself.
 - One extra cycle per level uses the real start script and checks point 1 only, by value.
+
+**Settled while building (step 6.3)**
+
+- **Writes without a reply.** A record can be in the log although its reply was never released, so nobody knows its seq. The harness gives such seqs to the
+  commands without a reply in every way that keeps each client's order. At least one way must explain every reply and everything read after the restart.
+  To keep the ways few, two clients send up to 4 commands at once and the others one.
+- **The log is used for one thing only:** the time of each record, which an expiry needs. For every write with a reply it must equal the time the server reported.
+- **All cycles are one history.** Each part is checked from the state the server started with, and at the end the whole history is checked once more from seq 1.
+- **The checks are checked:** `CrashHistoryTest` has wrong histories made by hand, one for each kind of loss.
 
 **What it cannot find.** After `kill -9` the system still has every written byte. A missing sync, a missing directory sync or a reply before its sync passes this test. Those need the recording file of section 11 now, and Section 7's simulated power loss later.
 
