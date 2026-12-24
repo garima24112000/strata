@@ -3,6 +3,7 @@
 #
 #   scripts/compat.sh            both connection layers, one after the other
 #   scripts/compat.sh threads    one layer (threads or event-loop)
+#   scripts/compat.sh --durability everysec [LAYER]   the log at another level (default: always)
 #
 # Starts a real redis-server and the production Strata server (its Main, as a separate process) on
 # free loopback ports, sends the same raw bytes to both, and compares the replies byte for byte and
@@ -51,15 +52,20 @@ fi
 echo "compat: $("$redis_server" --version)"
 echo "compat: Strata at $(git -C "$root" rev-parse --short HEAD)$(git -C "$root" diff --quiet HEAD -- || echo ' with uncommitted changes')"
 cd "$root"
+durability=always
+if [ "${1:-}" = "--durability" ]; then
+  case "${2:-}" in always|everysec|none) durability=$2 ;; *) echo "compat: --durability needs always, everysec or none" >&2; exit 2 ;; esac
+  shift 2
+fi
 layers=${1:-"threads event-loop"}
 for layer in $layers; do
   case "$layer" in threads|event-loop) ;; *) echo "compat: unknown layer: $layer (threads or event-loop)" >&2; exit 2 ;; esac
 done
 failed=0
 for layer in $layers; do
-  echo "compat: ---- Strata with --server $layer"
+  echo "compat: ---- Strata with --server $layer --durability $durability"
   set +e
-  ./gradlew -q --console=plain :server:compat -PredisServer="$redis_server" -PcompatServer="$layer"
+  ./gradlew -q --console=plain :server:compat -PredisServer="$redis_server" -PcompatServer="$layer" -PcompatDurability="$durability"
   status=$?
   set -e
   [ "$status" -eq 0 ] || failed=1

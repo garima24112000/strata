@@ -51,6 +51,12 @@ public final class LogOnTestDisk {
         return create(LogLimits.of(level, NO_LIMIT));
     }
 
+    /** With one log file whatever is written, so that only the sync thread syncs. */
+    public static LogOnTestDisk createWithOneFile(LogLevel level) throws IOException {
+        return new LogOnTestDisk(new ForgetfulDisk(), new LogSettings(1L << 40, 1 << 16), LogLimits.of(level, NO_LIMIT),
+                UnaryOperator.identity());
+    }
+
     static LogOnTestDisk create(LogLimits limits) throws IOException {
         return new LogOnTestDisk(new ForgetfulDisk(), SMALL, limits, UnaryOperator.identity());
     }
@@ -78,12 +84,32 @@ public final class LogOnTestDisk {
         gate.release();
     }
 
+    /** Lets the syncs go on, and not the writes. */
+    public void releaseSyncs() {
+        gate.release(Kind.FORCE);
+    }
+
+    /** How many calls to the disk are held now. */
+    public int heldCalls() {
+        return gate.heldCalls();
+    }
+
+    /** Whether the log waits for a sync before it writes or acknowledges more. */
+    public boolean isGateClosed() {
+        return ((LogCommitStage) log.stage()).isGateClosed();
+    }
+
     public void awaitHeld() throws InterruptedException {
         gate.awaitHeld();
     }
 
     public void failNextWrite() {
         gate.failNext(Kind.WRITE);
+    }
+
+    /** The next sync works, and the one after it fails. */
+    public void failSecondSync() {
+        gate.failAfter(1, Kind.FORCE);
     }
 
     public void failNextSync() {

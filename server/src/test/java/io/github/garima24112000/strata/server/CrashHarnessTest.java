@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ExecutorService;
@@ -31,13 +32,15 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Tag;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
- * The crash harness at the level {@code always} (ADR-004, section 10): a server process is killed with {@code kill -9} while
+ * The crash harness at both levels (ADR-004, section 10): a server process is killed with {@code kill -9} while
  * clients write, started again on the same directory, and everything in it is read back and explained ({@link CrashHistory}).
  *
  * <p>It cannot find a missing sync: after {@code kill -9} the system still has every written byte. {@code LogStageTest} does that.
@@ -48,32 +51,45 @@ import org.junit.jupiter.api.Timeout;
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class CrashHarnessTest {
     private static final int CYCLES = 10;
+    /** About 5 records, so that the log spends much of its time starting files and kills hit that too. Only this test sets it. */
+    private static final long SEGMENT_BYTES = 500;
     private static final int CLIENTS = 8;
     /** The kill comes after 1 to this many replies: after so many, not after a time, so a slow machine tests the same. */
     private static final int MOST_REPLIES = 1_200;
+    /**
+     * Then a wait of up to this long, about two changes of file. A reply leaves at a fixed point of the log's work, and without the
+     * wait every kill would hit the point just after it.
+     */
+    private static final long MOST_WAIT_NANOS = 20_000_000;
     /** Two clients send up to this many commands at once, the others one: more would leave too much unknown after the kill. */
     private static final int MOST_AT_ONCE = 4;
 
-    @Test
-    void everyAcknowledgedWriteSurvivesAKill() throws Exception {
+    /** Planted W19 at {@code everysec}. */
+    @ParameterizedTest
+    @EnumSource(names = {"ALWAYS", "EVERYSEC"})
+    void everyAcknowledgedWriteSurvivesAKill(Persistence.Durability level) throws Exception {
         long seed = new Random().nextLong();
-        Path directory = directory("cycles", seed);
+        Path directory = directory("cycles-" + option(level), seed);
         Random random = new Random(seed);
         List<Op> history = new ArrayList<>();
         State state = State.EMPTY;
         int found = 0;
         int answered = 0;
+        int newFiles = 0;
+        int files = 0;
         try {
             for (int cycle = 0; cycle < CYCLES; cycle++) {
                 String context = "seed " + seed + ", cycle " + cycle + ", kept in " + directory + ": ";
                 ServerConfig.Layer layer = ServerConfig.Layer.values()[cycle % 2];
-                Run run = run(directory, cycle, layer, random);
+                Run run = run(directory, cycle, level, layer, random);
                 Path copy = directory.resolve("copy-" + cycle);
                 copyLog(directory.resolve("data"), copy);
+                newFiles += lastFileHasNoRecord(copy) ? 1 : 0;
+                files = logFiles(copy).size();
                 Map<Long, Long> times = LogTimes.of(copy);
 
                 List<Op> after = new ArrayList<>();
-                long through = readBack(directory, cycle, layer, after);
+                long through = readBack(directory, cycle, level, layer, after);
                 Outcome outcome = CrashHistory.explain(state, run.answered, run.unanswered, through, times, after);
                 Files.write(directory.resolve("history-" + cycle + ".txt"), Stream.concat(outcome.problems().stream(),
                         Stream.of(outcome.ops(), run.answered, run.unanswered, after).flatMap(List::stream).map(Object::toString)).toList());
@@ -89,13 +105,30 @@ class CrashHarnessTest {
             System.err.println("crash harness: failed with seed " + seed + "; kept in " + directory.toAbsolutePath());
             throw e;
         }
-        System.out.println("crash harness: seed " + seed + ", " + CYCLES + " kills, " + state.seq() + " writes, " + answered
-                + " replies, " + found + " writes found without a reply");
+        System.out.println("crash harness: " + option(level) + ", seed " + seed + ", " + CYCLES + " kills, " + state.seq() + " writes, " + answered
+                + " replies, " + found + " writes found without a reply, " + files + " log files, " + newFiles
+                + " kills while a new file had no record yet");
         long persisted = history.stream().filter(op -> op.command() instanceof Command.Ttl && op.received() instanceof Result.Int(long ms)
                 && ms > 0).count();
         assertTrue(state.seq() > 50 && persisted > 0, "seed " + seed + ": the run wrote enough (" + state.seq()
                 + " writes) and read keys with an expiry (" + persisted + ")");
+        assertTrue(files > CYCLES, "seed " + seed + ": new files were started: " + files);
         delete(directory);
+    }
+
+    private static String option(Persistence.Durability level) {
+        return level.name().toLowerCase(Locale.ROOT);
+    }
+
+    private static List<Path> logFiles(Path directory) throws IOException {
+        try (Stream<Path> files = Files.list(directory)) {
+            return files.filter(f -> f.getFileName().toString().endsWith(".log")).sorted().toList();
+        }
+    }
+
+    /** Nothing but the file's header, or not even that. */
+    private static boolean lastFileHasNoRecord(Path directory) throws IOException {
+        return Files.size(logFiles(directory).getLast()) <= 64;
     }
 
     /** The commands of one server's life, up to the kill. */
@@ -110,10 +143,11 @@ class CrashHarnessTest {
         final List<Result> replies = new ArrayList<>();
     }
 
-    private static Run run(Path directory, int cycle, ServerConfig.Layer layer, Random random) throws Exception {
+    private static Run run(Path directory, int cycle, Persistence.Durability level, ServerConfig.Layer layer, Random random) throws Exception {
         Path replies = directory.resolve("replies-" + cycle);
-        Process server = start(directory, "load-" + cycle, replies, layer);
+        Process server = start(directory, "load-" + cycle, replies, level, layer);
         int kill = 1 + random.nextInt(MOST_REPLIES);
+        long wait = random.nextLong(MOST_WAIT_NANOS);
         long seed = random.nextLong();
         AtomicInteger received = new AtomicInteger();
         List<Future<Sent>> clients = new ArrayList<>();
@@ -124,6 +158,10 @@ class CrashHarnessTest {
                 int atOnce = i < 2 ? MOST_AT_ONCE : 1;
                 clients.add(pool.submit(() -> load(address, client, atOnce, new Random(seed + client), () -> {
                     if (received.incrementAndGet() == kill) {
+                        long end = System.nanoTime() + wait;
+                        while (System.nanoTime() < end) {
+                            LockSupport.parkNanos(end - System.nanoTime());
+                        }
                         server.destroyForcibly(); // SIGKILL
                     }
                 })));
@@ -195,9 +233,10 @@ class CrashHarnessTest {
     }
 
     /** Starts the server again, reads every key, and stops it with another kill. Returns the last seq it recovered. */
-    private static long readBack(Path directory, int cycle, ServerConfig.Layer layer, List<Op> after) throws Exception {
+    private static long readBack(Path directory, int cycle, Persistence.Durability level, ServerConfig.Layer layer,
+            List<Op> after) throws Exception {
         Path replies = directory.resolve("replies-after-" + cycle);
-        Process server = start(directory, "after-" + cycle, replies, layer);
+        Process server = start(directory, "after-" + cycle, replies, level, layer);
         int client = number(cycle, CLIENTS);
         List<String[]> commands = new ArrayList<>();
         for (String key : ParallelClientsTest.KEYS) {
@@ -239,10 +278,10 @@ class CrashHarnessTest {
 
     // ---- processes and files
 
-    private static Process start(Path directory, String name, Path replies, ServerConfig.Layer layer) throws IOException {
+    private static Process start(Path directory, String name, Path replies, Persistence.Durability level, ServerConfig.Layer layer) throws IOException {
         return new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx256m",
                 "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-cp", System.getProperty("java.class.path"), CrashServer.class.getName(),
-                replies.toString(), "--port", "0", "--server", Main.layerName(layer), "--dir", directory.resolve("data").toString())
+                replies.toString(), Long.toString(SEGMENT_BYTES), "--port", "0", "--durability", option(level), "--server", Main.layerName(layer), "--dir", directory.resolve("data").toString())
                 .redirectErrorStream(true).redirectOutput(directory.resolve(name + ".log").toFile()).start();
     }
 
@@ -273,14 +312,15 @@ class CrashHarnessTest {
     // ---- the server people run
 
     /** The production start script, on each layer: every value whose SET got an OK is there after the kill. */
-    @Test
-    void theInstalledServerKeepsAcknowledgedWrites() throws Exception {
+    @ParameterizedTest
+    @EnumSource(names = {"ALWAYS", "EVERYSEC"})
+    void theInstalledServerKeepsAcknowledgedWrites(Persistence.Durability level) throws Exception {
         long seed = new Random().nextLong();
-        Path directory = directory("installed", seed);
+        Path directory = directory("installed-" + option(level), seed);
         Random random = new Random(seed);
         int kept = 0;
         for (ServerConfig.Layer layer : ServerConfig.Layer.values()) {
-            Process server = startInstalled(directory, "load-" + layer, layer);
+            Process server = startInstalled(directory, "load-" + layer, level, layer);
             int kill = 1 + random.nextInt(150);
             int acknowledged = 0;
             try (RespClient c = new RespClient(address(server, directory.resolve("load-" + layer + ".log")))) {
@@ -297,7 +337,7 @@ class CrashHarnessTest {
             } finally {
                 server.destroyForcibly().waitFor();
             }
-            Process again = startInstalled(directory, "after-" + layer, layer);
+            Process again = startInstalled(directory, "after-" + layer, level, layer);
             try (RespClient c = new RespClient(address(again, directory.resolve("after-" + layer + ".log")))) {
                 for (int i = 0; i < acknowledged; i++) {
                     c.send("GET", layer + "." + i);
@@ -309,13 +349,13 @@ class CrashHarnessTest {
             }
             kept += acknowledged;
         }
-        System.out.println("crash harness: seed " + seed + ", the installed server kept all " + kept + " acknowledged writes over 2 kills");
+        System.out.println("crash harness: " + option(level) + ", seed " + seed + ", the installed server kept all " + kept + " acknowledged writes over 2 kills");
         delete(directory);
     }
 
-    private static Process startInstalled(Path directory, String name, ServerConfig.Layer layer) throws IOException {
+    private static Process startInstalled(Path directory, String name, Persistence.Durability level, ServerConfig.Layer layer) throws IOException {
         ProcessBuilder start = new ProcessBuilder(Path.of(System.getProperty("strata.production.install"), "bin", "server").toString(),
-                "--port", "0", "--server", Main.layerName(layer), "--dir", directory.resolve("data").toString());
+                "--port", "0", "--durability", option(level), "--server", Main.layerName(layer), "--dir", directory.resolve("data").toString());
         start.environment().put("JAVA_HOME", System.getProperty("java.home"));
         return start.redirectErrorStream(true).redirectOutput(directory.resolve(name + ".log").toFile()).start();
     }

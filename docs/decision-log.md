@@ -754,6 +754,6 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   "Hash without loops".
 
 ### 2026-12-23 · Step 6.4 · The crash harness uses small log files
-- Decision (owner, 2026-12-23): the size at which a new log file starts can be set in code. The crash harness sets 2,000 bytes, so that kills also land while a file is being created. The production command line has no such option.
+- Decision (owner, 2026-12-23): the size at which a new log file starts can be set in code. The crash harness sets 500 bytes, so that kills also land while a file is being created. The production command line has no such option.
 - Why: with 64 MiB the harness never reached a second file, so only simulated stops covered that moment.
 - Alternatives considered: writing 64 MiB in each cycle (slow, and the kill would still rarely hit the change).

@@ -5,9 +5,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.garima24112000.strata.engine.ControllableCommitStage;
+import io.github.garima24112000.strata.engine.LogLevel;
+import io.github.garima24112000.strata.engine.LogOnTestDisk;
 import io.github.garima24112000.strata.protocol.BulkString;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -23,8 +26,8 @@ class InfoTest {
                 "uptime_in_seconds", "connection_layer"));
         FIELDS.put("Clients", List.of("connected_clients", "maxclients"));
         FIELDS.put("Memory", List.of("jvm_heap_used_bytes", "jvm_heap_max_bytes"));
-        FIELDS.put("Persistence", List.of("persistence", "last_assigned_seq", "commit_point", "pending_writes", "read_only",
-                "failed_from_seq"));
+        FIELDS.put("Persistence", List.of("persistence", "durability", "last_assigned_seq", "commit_point", "pending_writes",
+                "read_only", "failed_from_seq"));
         FIELDS.put("Stats", List.of("total_connections_received", "total_commands_processed", "expired_keys"));
         FIELDS.put("Keyspace", List.of("db0"));
     }
@@ -83,7 +86,7 @@ class InfoTest {
             long max = Long.parseLong(f.get("jvm_heap_max_bytes"));
             assertTrue(used > 0 && used <= max, used + " of " + max);
             assertEquals(Runtime.getRuntime().maxMemory(), max);
-            assertEquals(List.of("none", "1", "1", "0", "0", "0"), FIELDS.get("Persistence").stream().map(f::get).toList());
+            assertEquals(List.of("none", "none", "1", "1", "0", "0", "0"), FIELDS.get("Persistence").stream().map(f::get).toList());
             assertEquals("keys=1,expires=1", f.get("db0"));
         }
     }
@@ -100,7 +103,7 @@ class InfoTest {
             TestServer.await("both writes and the INFO executed", () -> t.executed() == 4);
             Map<String, String> f = fields(info(reader));
             assertEquals("keys=2,expires=0", f.get("db0"), "INFO shows committed state only");
-            assertEquals(List.of("none", "3", "1", "2", "0", "0"), FIELDS.get("Persistence").stream().map(f::get).toList());
+            assertEquals(List.of("none", "none", "3", "1", "2", "0", "0"), FIELDS.get("Persistence").stream().map(f::get).toList());
             reader.send("DBSIZE");
             TestServer.await("DBSIZE executed", () -> t.executed() == 6);
             assertEquals(0, reader.available(), "DBSIZE counts pending keys, so it waits");
@@ -124,10 +127,48 @@ class InfoTest {
             t.stage.failNow();
             assertTrue(c.readText().startsWith("-UNCERTAIN"));
             Map<String, String> f = fields(info(c));
-            assertEquals(List.of("none", "2", "1", "0", "1", "2"), FIELDS.get("Persistence").stream().map(f::get).toList());
+            assertEquals(List.of("none", "none", "2", "1", "0", "1", "2"), FIELDS.get("Persistence").stream().map(f::get).toList());
             assertEquals("keys=1,expires=0", f.get("db0"));
             c.send("DBSIZE");
             assertEquals(":1\r\n", c.readText());
+        }
+    }
+
+    /** ADR-004, section 6: a server with a log shows more, and only such a server. */
+    @Test
+    void aServerWithALogShowsItsFields() throws Exception {
+        for (LogLevel level : LogLevel.values()) {
+            LogOnTestDisk log = LogOnTestDisk.createWithOneFile(level);
+            RecordingLog lines = new RecordingLog();
+            StrataServer server = StrataServer.start(ServerConfig.defaults().withPort(0).withConnectionLayer(TestServer.taskLayer()),
+                    log.log.stage(), log.log.state(), StrataServer.executorSettings(lines), lines, cause -> { }, ReplyObserver.NONE);
+            try (RespClient c = new RespClient(server.address())) {
+                c.send("SET", "k", "v");
+                assertEquals("+OK\r\n", c.readText());
+                log.advance(Duration.ofMillis(700));
+                Map<String, String> expected = new LinkedHashMap<>();
+                boolean always = level == LogLevel.ALWAYS;
+                String record = Integer.toString(45 + 1 + 4 + 1 + 8 + 4 + 1);
+                expected.put("persistence", "wal");
+                expected.put("durability", always ? "always" : "everysec");
+                expected.put("last_assigned_seq", "1");
+                expected.put("commit_point", "1");
+                expected.put("pending_writes", "0");
+                expected.put("read_only", "0");
+                expected.put("failed_from_seq", "0");
+                expected.put("durable_seq", always ? "1" : "0");
+                expected.put("unsynced_bytes", always ? "0" : record);
+                expected.put("max_unsynced_bytes", always ? "0" : record);
+                expected.put("oldest_unsynced_ms", always ? "0" : "700");
+                expected.put("max_oldest_unsynced_ms", always ? "0" : "700");
+                expected.put("log_stalled", "0");
+                expected.put("log_bytes", Integer.toString(64 + 64));
+                expected.put("log_segments", "1");
+                Map<String, String> shown = fields(info(c, "persistence"));
+                assertEquals(List.copyOf(expected.entrySet()), List.copyOf(shown.entrySet()));
+            } finally {
+                server.close();
+            }
         }
     }
 

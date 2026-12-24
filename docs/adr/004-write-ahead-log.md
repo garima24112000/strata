@@ -572,7 +572,7 @@ The manifest will store the highest record time (ADR-009, section 1), because af
   4. Record times do not go back over the restart.
 - **How it knows the seqs.** The server under test is the production wiring started from test code, with the existing `ReplyObserver` writing each reply's seq, position and time to a file before the reply leaves. What was written to a file survives `kill -9`. The model applies the clients' *commands*, not the log's effects, so a mistake in encoding cannot hide itself.
 - One extra cycle per level uses the real start script and checks point 1 only, by value.
-- **Small files (step 6.4).** The harness runs the server with files of 2,000 bytes, so that kills also land while a new file is being created. The setting exists in the code only: no option of the production command line sets it, and a test checks that.
+- **Small files (step 6.4).** The harness runs the server with files of 500 bytes, so that kills also land while a new file is being created. The setting exists in the code only: no option of the production command line sets it, and a test checks that.
 
 **Settled while building (step 6.3)**
 

@@ -75,6 +75,7 @@ tasks.register<JavaExec>("compat") {
     val redisServer = providers.gradleProperty("redisServer")
     val known = rootProject.file("scripts/compat/known-differences.tsv")
     val server = providers.gradleProperty("compatServer")
+    val durability = providers.gradleProperty("compatDurability").orElse("always")
     val out = layout.buildDirectory.dir(server.map { "compat/$it" }.orElse("compat/unnamed"))
     inputs.files(production)
     argumentProviders += CommandLineArgumentProvider {
@@ -84,6 +85,7 @@ tasks.register<JavaExec>("compat") {
             "--known", known.absolutePath,
             "--out", out.get().asFile.absolutePath,
             "--server", server.orNull ?: throw GradleException("compat needs -PcompatServer=threads|event-loop"),
+            "--durability", durability.get(),
         )
     }
 }

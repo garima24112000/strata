@@ -1,10 +1,12 @@
 package io.github.garima24112000.strata.server;
 
 import io.github.garima24112000.strata.engine.EngineInfo;
+import io.github.garima24112000.strata.engine.LogInfo;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -20,8 +22,12 @@ final class InfoReport {
 
     static final String VERSION = version();
 
-    /** What the server knows; read again for each {@code INFO}. */
-    record ServerFacts(ServerConfig config, int port, boolean persists, long uptimeSeconds, int connectedClients,
+    /**
+     * What the server knows; read again for each {@code INFO}.
+     *
+     * @param log null if nothing is persisted
+     */
+    record ServerFacts(ServerConfig config, int port, LogInfo log, long uptimeSeconds, int connectedClients,
             long connectionsReceived) {
     }
 
@@ -58,12 +64,16 @@ final class InfoReport {
         }
         if (all || sections.contains("persistence")) {
             section(out, "Persistence");
-            field(out, "persistence", server.persists() ? "wal" : "none");
+            field(out, "persistence", server.log() == null ? "none" : "wal");
+            field(out, "durability", server.log() == null ? "none" : server.log().level().name().toLowerCase(Locale.ROOT));
             field(out, "last_assigned_seq", engine.lastAssigned());
             field(out, "commit_point", engine.commitPoint());
             field(out, "pending_writes", engine.pendingWrites());
             field(out, "read_only", engine.failurePoint() == 0 ? 0 : 1);
             field(out, "failed_from_seq", engine.failurePoint()); // 0: no write has failed
+            if (server.log() != null) {
+                log(out, server.log());
+            }
         }
         if (all || sections.contains("stats")) {
             section(out, "Stats");
@@ -78,6 +88,18 @@ final class InfoReport {
             }
         }
         return out.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** ADR-004, section 6. */
+    private static void log(StringBuilder out, LogInfo log) {
+        field(out, "durable_seq", log.durableSeq());
+        field(out, "unsynced_bytes", log.unsyncedBytes());
+        field(out, "max_unsynced_bytes", log.maxUnsyncedBytes());
+        field(out, "oldest_unsynced_ms", log.oldestUnsyncedMillis());
+        field(out, "max_oldest_unsynced_ms", log.maxOldestUnsyncedMillis());
+        field(out, "log_stalled", log.stalled() ? 1 : 0);
+        field(out, "log_bytes", log.logBytes());
+        field(out, "log_segments", log.logSegments());
     }
 
     private static void section(StringBuilder out, String name) {

@@ -25,7 +25,7 @@ import java.util.stream.Collectors;
  */
 public final class Main {
     static final String USAGE = "usage: strata [--port N] [--bind ADDRESS] [--server threads|event-loop] [--dir PATH] "
-            + "[--durability always|none] [--max-log-bytes N]   (defaults: --dir strata-data --durability always "
+            + "[--durability always|everysec|none] [--max-log-bytes N]   (defaults: --dir strata-data --durability always "
             + "--max-log-bytes " + Persistence.DEFAULT.maxLogBytes()
             + " --port 6380 --bind 127.0.0.1 --server event-loop)";
     static final String NOT_PERSISTED = "NOTHING IS SAVED: the server runs with --durability none, so every write is lost "
@@ -78,8 +78,8 @@ public final class Main {
             state = StartState.empty();
         } else {
             DurableLog recovered =
-                    DurableLog.open(persistence.directory(), LogLevel.ALWAYS, persistence.maxLogBytes(),
-                            DurableLog.DEFAULT_SEGMENT_BYTES, log::info, log::warn);
+                    DurableLog.open(persistence.directory(), level(persistence.durability()), persistence.maxLogBytes(),
+                            persistence.segmentBytes(), log::info, log::warn);
             stage = recovered.stage();
             state = recovered.state();
         }
@@ -146,9 +146,17 @@ public final class Main {
     private static Persistence.Durability durability(String value) {
         return switch (value) {
             case "always" -> Persistence.Durability.ALWAYS;
+            case "everysec" -> Persistence.Durability.EVERYSEC;
             case "none" -> Persistence.Durability.NONE;
-            case "everysec" -> throw new IllegalArgumentException("--durability everysec does not exist yet (always or none)");
-            default -> throw new IllegalArgumentException("unknown durability: " + value + " (always or none)");
+            default -> throw new IllegalArgumentException("unknown durability: " + value + " (always, everysec or none)");
+        };
+    }
+
+    private static LogLevel level(Persistence.Durability durability) {
+        return switch (durability) {
+            case ALWAYS -> LogLevel.ALWAYS;
+            case EVERYSEC -> LogLevel.EVERYSEC;
+            case NONE -> throw new IllegalArgumentException("there is no log");
         };
     }
 

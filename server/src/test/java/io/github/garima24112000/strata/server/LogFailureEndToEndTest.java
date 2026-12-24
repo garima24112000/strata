@@ -3,8 +3,10 @@ package io.github.garima24112000.strata.server;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.garima24112000.strata.engine.LogLevel;
 import io.github.garima24112000.strata.engine.LogOnTestDisk;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -48,18 +50,16 @@ class LogFailureEndToEndTest {
         LogOnTestDisk log = LogOnTestDisk.create();
         List<Throwable> fatals = new ArrayList<>();
         StrataServer server = start(log, fatals);
-        long f = failTheWrite ? 3 : 2;
+        long f = 3;
         try (RespClient a = new RespClient(server.address()); RespClient b = new RespClient(server.address());
                 RespClient first = new RespClient(server.address())) {
             a.send("SET", "k", "old");
             assertEquals(OK, a.readText());
             log.hold();
-            int before = 1;
-            if (failTheWrite) { // keeps the log busy with a sync, so that everything below is executed before the write fails
-                first.send("SET", "other", "x");
-                log.awaitHeld();
-                before++;
-            }
+            // Keeps the log busy with a sync, so that everything below is executed and becomes one batch, which then fails.
+            first.send("SET", "other", "x");
+            log.awaitHeld();
+            int before = 2;
             a.send(new String[] {"SET", "k", "new"}, new String[] {"GET", "k"}, new String[] {"MSET", "k", "newer", "m", "1"});
             awaitExecuted(server, before + 3);
             b.send("GET", "k");
@@ -67,15 +67,12 @@ class LogFailureEndToEndTest {
             if (failTheWrite) {
                 log.failNextWrite();
             } else {
-                log.awaitHeld();
-                log.failNextSync();
+                log.failSecondSync();
             }
             assertEquals(0, a.available() + b.available(), "nobody was told anything yet");
             log.release();
 
-            if (failTheWrite) {
-                assertEquals(OK, first.readText(), "the batch before the failed one is committed");
-            }
+            assertEquals(OK, first.readText(), "the batch before the failed one is committed");
             assertEquals(List.of(uncertain(f, true), uncertain(f, false), uncertain(f, true)), a.readTexts(3));
             assertEquals(uncertain(f, false), b.readText());
             for (RespClient c : List.of(a, b)) {
@@ -108,6 +105,71 @@ class LogFailureEndToEndTest {
             } finally {
                 again.close();
             }
+        }
+        assertEquals(List.of(), fatals);
+    }
+
+    @Test
+    void aFailedSyncUnderEverysec() throws Exception {
+        checkEverysec(false);
+    }
+
+    @Test
+    void aFailedWriteUnderEverysec() throws Exception {
+        checkEverysec(true);
+    }
+
+    /** One write is acknowledged and not synced; the next one is being written when the write, or a sync beside it, fails. */
+    private static void checkEverysec(boolean failTheWrite) throws Exception {
+        LogOnTestDisk log = LogOnTestDisk.createWithOneFile(LogLevel.EVERYSEC);
+        List<Throwable> fatals = new ArrayList<>();
+        StrataServer server = start(log, fatals);
+        long f = 2;
+        try (RespClient a = new RespClient(server.address()); RespClient b = new RespClient(server.address())) {
+            a.send("SET", "k", "old");
+            assertEquals(OK, a.readText());
+            log.holdWrites();
+            a.send(new String[] {"SET", "k", "new"}, new String[] {"GET", "k"}, new String[] {"MSET", "k", "newer", "m", "1"});
+            awaitExecuted(server, 4);
+            b.send("GET", "k");
+            awaitExecuted(server, 5);
+            log.awaitHeld();
+            if (failTheWrite) {
+                log.failNextWrite();
+                assertEquals(0, a.available() + b.available(), "nobody was told anything yet");
+                log.release();
+            } else {
+                log.hold();
+                log.advance(Duration.ofSeconds(1));
+                TestServer.await("the sync runs beside the write", () -> log.heldCalls() == 2);
+                log.failNextSync();
+                assertEquals(0, a.available() + b.available(), "nobody was told anything yet");
+                log.releaseSyncs();
+            }
+            assertEquals(List.of(uncertain(f, true), uncertain(f, false), uncertain(f, true)), a.readTexts(3));
+            assertEquals(uncertain(f, false), b.readText());
+            log.release();
+            for (RespClient c : List.of(a, b)) {
+                c.send(new String[] {"GET", "k"}, new String[] {"EXISTS", "m"}, new String[] {"SET", "k", "later"});
+                assertEquals(List.of(OLD, ":0\r\n", "-READONLY persistence failed at seq " + f
+                        + "; no writes are accepted until restart\r\n"), c.readTexts(3));
+            }
+            TestServer.await("both lines", () -> log.warnings.size() == 2);
+            assertTrue(log.warnings.getLast().contains(failTheWrite ? "everything acknowledged before the failure is synced"
+                    : "from seq 1 to 1 are not known to be on the disk"), log.warnings.toString());
+        } finally {
+            server.close();
+        }
+        assertEquals(List.of(), fatals);
+
+        LogOnTestDisk next = log.restart(true);
+        StrataServer again = start(next, fatals);
+        try (RespClient c = new RespClient(again.address())) {
+            c.send(new String[] {"GET", "k"}, new String[] {"SET", "k", "again"});
+            // After a failed sync the acknowledged write may be gone: ADR-003, section 5.
+            assertEquals(List.of(failTheWrite ? OLD : "$-1\r\n", OK), c.readTexts(2));
+        } finally {
+            again.close();
         }
         assertEquals(List.of(), fatals);
     }

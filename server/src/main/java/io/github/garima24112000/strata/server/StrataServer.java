@@ -51,7 +51,7 @@ public final class StrataServer implements AutoCloseable {
     private final CompletableFuture<Void> terminated = new CompletableFuture<>();
     private final long startedNanos = System.nanoTime();
     private final int port;
-    private final boolean persists;
+    private final CommitStage stage;
     private volatile boolean shuttingDown;
     private volatile boolean executorStopped;
 
@@ -61,7 +61,7 @@ public final class StrataServer implements AutoCloseable {
         this.log = log;
         this.onFatal = onFatal;
         this.observer = observer;
-        this.persists = stage.logInfo() != null;
+        this.stage = stage;
         this.layer = config.connectionLayer() == ServerConfig.Layer.EVENT_LOOP ? new EventLoop(this) : ThreadConnection.LAYER;
         this.credits = new Credits(config.inboxSlots(), config.pendingWriteBytes(), config.maxConnections());
         this.executor = new CommandExecutor(stage, this::fatal, settings.withInfo(
@@ -131,9 +131,9 @@ public final class StrataServer implements AutoCloseable {
         }
     }
 
-    /** The server's part of {@code INFO}. Called on the executor thread; {@code snapshot} only takes a short lock. */
+    /** The server's part of {@code INFO}. Called on the executor thread; {@code snapshot} and {@code logInfo} only take a short lock. */
     private InfoReport.ServerFacts facts() {
-        return new InfoReport.ServerFacts(config, port, persists, (System.nanoTime() - startedNanos) / 1_000_000_000L,
+        return new InfoReport.ServerFacts(config, port, stage.logInfo(), (System.nanoTime() - startedNanos) / 1_000_000_000L,
                 credits.snapshot().connections(), connectionIds.get());
     }
 

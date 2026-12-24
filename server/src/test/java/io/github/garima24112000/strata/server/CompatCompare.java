@@ -772,6 +772,7 @@ public final class CompatCompare {
             System.exit(2);
         }
         ServerConfig.Layer layer = Main.layer(server);
+        String durability = opts.getOrDefault("--durability", "always");
         Files.createDirectories(outDir);
         Map<String, String> known = readKnown(knownFile);
 
@@ -779,7 +780,7 @@ public final class CompatCompare {
         int strataPort = freePort();
         Process redis = null;
         Process strata = null;
-        Path data = Files.createTempDirectory("strata-compat"); // the log, at the default level
+        Path data = Files.createTempDirectory("strata-compat"); // the log
         int status;
         try {
             redis = new ProcessBuilder(redisServer, "--port", String.valueOf(redisPort), "--bind", "127.0.0.1", "--save", "",
@@ -787,7 +788,7 @@ public final class CompatCompare {
                     .redirectErrorStream(true).redirectOutput(outDir.resolve("redis-server.log").toFile()).start();
             String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
             strata = new ProcessBuilder(java, "-cp", classpath, "io.github.garima24112000.strata.server.Main", "--port",
-                    String.valueOf(strataPort), "--server", server, "--dir", data.toString())
+                    String.valueOf(strataPort), "--server", server, "--durability", durability, "--dir", data.toString())
                     .redirectErrorStream(true).redirectOutput(outDir.resolve("strata.log").toFile()).start();
             InetSocketAddress redisAddress = new InetSocketAddress("127.0.0.1", redisPort);
             InetSocketAddress strataAddress = new InetSocketAddress("127.0.0.1", strataPort);
@@ -796,7 +797,7 @@ public final class CompatCompare {
             List<Result> results = new ArrayList<>(runCases(redisAddress, strataAddress));
             results.add(maxClients(redisServer, outDir, layer));
             writeOutcomes(results, outDir.resolve("strata-outcomes.txt"));
-            System.out.println("compat: Strata's connection layer: " + server);
+            System.out.println("compat: Strata's connection layer: " + server + ", durability: " + durability);
             status = compare(results, known);
         } finally {
             stop(strata);

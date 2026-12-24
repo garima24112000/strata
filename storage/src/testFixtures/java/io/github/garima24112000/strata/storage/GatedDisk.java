@@ -20,6 +20,7 @@ public final class GatedDisk implements Directory {
     private final EnumSet<Kind> held = EnumSet.noneOf(Kind.class);
     private int waiting;
     private Kind failNext;
+    private int worksBefore;
     private int calls;
 
     public GatedDisk(Directory disk) {
@@ -51,7 +52,15 @@ public final class GatedDisk implements Directory {
 
     /** The next call of this kind does nothing and fails; later ones work. */
     public void failNext(Kind kind) {
-        set(() -> failNext = kind);
+        failAfter(0, kind);
+    }
+
+    /** The next {@code works} calls of this kind work, the one after them does nothing and fails, and later ones work. */
+    public void failAfter(int works, Kind kind) {
+        set(() -> {
+            failNext = kind;
+            worksBefore = works;
+        });
     }
 
     private void set(Runnable change) {
@@ -108,7 +117,7 @@ public final class GatedDisk implements Directory {
                 }
                 waiting--;
             }
-            if (kind == failNext) {
+            if (kind == failNext && worksBefore-- == 0) {
                 failNext = null;
                 throw new IOException("injected: " + kind + " failed");
             }

@@ -20,7 +20,7 @@ import java.util.concurrent.locks.ReentrantLock;
 /**
  * The server the crash harness kills (ADR-004, section 10): the production server as {@link Main} starts it, which also writes
  * each reply's seq, position and time to a file before the reply leaves. What was written to a file is still there after
- * {@code kill -9}. Arguments: that file, then {@code Main}'s.
+ * {@code kill -9}. Arguments: that file, the size of a log file, then {@code Main}'s.
  */
 final class CrashServer {
     private static final int RECORD_BYTES = 5 * Long.BYTES;
@@ -30,11 +30,13 @@ final class CrashServer {
     }
 
     public static void main(String[] args) throws Exception {
-        String[] options = new String[args.length - 1];
-        System.arraycopy(args, 1, options, 0, options.length);
+        String[] options = new String[args.length - 2];
+        System.arraycopy(args, 2, options, 0, options.length);
+        ServerConfig config = Main.parse(options);
+        config = config.withPersistence(config.persistence().withSegmentBytes(Long.parseLong(args[1])));
         FileOutputStream out = new FileOutputStream(args[0]);
         ReentrantLock lock = new ReentrantLock();
-        Main.start(Main.parse(options), ServerLog.stderr(), cause -> System.exit(1), (connection, command, reply) -> {
+        Main.start(config, ServerLog.stderr(), cause -> System.exit(1), (connection, command, reply) -> {
             ByteBuffer record = ByteBuffer.allocate(RECORD_BYTES).putLong(connection).putLong(name(command))
                     .putLong(reply.seq()).putLong(reply.position()).putLong(reply.time());
             lock.lock();
