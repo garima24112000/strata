@@ -608,6 +608,8 @@ The manifest will store the highest record time (ADR-009, section 1), because af
   To keep the ways few, two clients send up to 4 commands at once and the others one.
 - **The log is used for one thing only:** the time of each record, which an expiry needs. For every write with a reply it must equal the time the server reported.
 - **All cycles are one history.** Each part is checked from the state the server started with, and at the end the whole history is checked once more from seq 1.
+- **Many cycles (step 6.5).** `scripts/crash.sh` gives a directory 50 cycles and then starts an empty one, because the log is never shortened and every start reads all of it. Each directory is one history. Several
+  harnesses run side by side; the kill comes after a number of replies, so a busy machine does not change what is tested.
 - **The checks are checked:** `CrashHistoryTest` has wrong histories made by hand, one for each kind of loss.
 
 **What it cannot find.** After `kill -9` the system still has every written byte. A missing sync, a missing directory sync or a reply before its sync passes this test. Those need the recording file of section 11 now, and Section 7's simulated power loss later.
@@ -615,7 +617,7 @@ The manifest will store the highest record time (ADR-009, section 1), because af
 | Run | Cycles | Time |
 |---|---|---|
 | `scripts/ci.sh`, every push, as an ordinary test | 10 per level, both connection layers taking turns | budget: 60 s |
-| `scripts/crash.sh --cycles 1000`, on the maintainer's machine | 1,000 | about 35 min, estimated at 2 s a cycle |
+| `scripts/crash.sh`, on the maintainer's machine | 1,000 per level | [results log](../../results/results-log.md) |
 
 There is no hosted CI, so "nightly" means that script, started by hand or by a local timer (question 8). It prints its seed; a failing directory and its histories are kept.
 
@@ -662,10 +664,13 @@ W19 checks the harness itself. More tests, by layer:
 
 `scripts/bench-log.sh`, in step 6.5:
 
-- **Servers:** Strata (event loop) with `always` and `everysec`; `redis-server` with `appendonly yes` and `appendfsync always` and `everysec`, no snapshots, no rewriting of its file. Same volume, a fresh directory each time.
-- **Load:** `SET` with 100-byte values over 100,000 keys, 50 and 500 clients, 5 rounds with the order rotated. Throughput, p50, p99, records per sync, most unsynced bytes.
-- **Also:** recovery of 1 GB; the longest age on a stalled disk, with an injected stall; `bench-servers.sh --quick` before and after, for the cost on the default benchmark.
-- **Refuses to run** when the load is above 2, swap above 512 MB, or another process uses more than 20% of a core. Flags a server's run if that happens during it. Raw output stays in `build/`.
+- **Servers:** both connection layers of Strata with `none`, `everysec` and `always`; `redis-server` with `appendonly yes` and `appendfsync everysec` and `always`, no snapshots, no rewriting of its file. Same volume, a
+  fresh directory each time.
+- **Load:** `SET` with 100-byte values over 100,000 keys, 1, 50 and 500 clients, 5 rounds, every second one in reverse order. Throughput, p50, p99, most unsynced bytes. Records per sync are not measured: the server does not
+  count its syncs.
+- **Recovery** (`--recovery`): the start with 1 GiB of log, with 100-byte and 1 KiB values, with the log in the file cache and after dropping it from there.
+- **Also:** the longest age on a stalled disk (measured in step 6.4); `bench-servers.sh --quick` before and after, for the cost on the default benchmark.
+- **Refuses to run** when the load is 2 or more, swap above 512 MB, or another process uses more than 20% of a core. Flags a server's run if that happens during it, and leaves it out of the medians. Raw output stays in `build/`.
 
 ## 13. Build split
 
@@ -680,7 +685,7 @@ W19 checks the harness itself. More tests, by layer:
 
 ## 14. What guarantees.md will claim after Section 6
 
-Nothing is added now. In step 6.5, each entry with a link to its test:
+Added in step 6.5, each entry with a link to its test ([guarantees.md](../guarantees.md)):
 
 1. **Process crash (`kill -9`).** Under `always` and `everysec`, every write a client got a success for is there after a restart. The state is that after all writes up to some point in their order. An `MSET` is there completely or not at all. *Conditions:* the log directory is intact, and under `everysec` no sync failure was reported before the crash.
 2. **A failed write or sync of the log.** The two paragraphs ADR-003, section 5, has ready for `always` and `everysec`.
@@ -691,47 +696,295 @@ And under **not claimed**: power failure or a crash of the operating system (Sec
 
 ## 15. Manual test at the end of the section
 
-Two windows, **A** (the server) and **B** (the client), both in the repository folder. Do the steps in order. No step depends on how fast you type. Port 6380 must be free.
+Two terminal windows, **A** (the server) and **B** (the client), both in the repository folder. Do the steps in order. No step depends on how fast you type. Port 6380 must be free. Window A
+also prints a line for each connection that closes; ignore these. Step 6.5 checked every expected output by typing the steps into two real `zsh` windows from a script.
 
 **Prepare**
 
-1. **A:** `./gradlew -q :server:installDist` → prints nothing.
-2. **A:** `rm -rf /tmp/strata-manual` → prints nothing.
-3. **A:** `server/build/install/server/bin/server --dir /tmp/strata-manual --durability always` → a line saying the log is new and empty, then `Strata listening on /127.0.0.1:6380 ...`.
+1. Window **A**:
+
+   ```
+   ./gradlew -q :server:installDist
+   ```
+
+   Expected: nothing, then the prompt.
+
+2. Window **A**:
+
+   ```
+   rm -rf /tmp/strata-manual /tmp/strata-damaged
+   ```
+
+   Expected: nothing.
+
+3. Window **A**:
+
+   ```
+   server/build/install/server/bin/server --dir /tmp/strata-manual --durability always
+   ```
+
+   Expected: a line ending in `log in /private/tmp/strata-manual: new and empty`, then a line with `Strata listening on /127.0.0.1:6380`. The prompt does not return.
+
 
 **Kill it during writes**
 
-4. **B:** `( while [ "$(redis-cli -p 6380 DBSIZE)" -lt 200 ]; do sleep 0.1; done; kill -9 $(cat /tmp/strata-manual/LOCK) ) &` → a job number. It kills the server once 200 keys are in.
-5. **B:** `i=0; while [ "$(redis-cli -p 6380 SET k$((i+1)) $((i+1)) 2>/dev/null)" = OK ]; do i=$((i+1)); done; echo "last OK: $i"` → after a few seconds `last OK: <n>`, with n at least 199. **A** shows `zsh: killed` and its prompt returns.
-6. **A:** the command of step 3 again → a line with the number of records recovered, n or n + 1, then the listening line.
-7. **B:** `redis-cli -p 6380 GET k$i` → `"<n>"`, the last write that got an OK.
-8. **B:** `redis-cli -p 6380 DBSIZE` → `(integer) <n>`, or n + 1 if the kill came between a write and its reply. Never less than n: no acknowledged write is missing.
+4. Window **B**:
+
+   ```
+   ( while [ "$(redis-cli -p 6380 DBSIZE)" -lt 200 ]; do sleep 0.1; done; kill -9 $(cat /tmp/strata-manual/LOCK) ) &
+   ```
+
+   Expected: a job number, such as `[1] 12345`. It waits, and kills the server once 200 keys are in.
+
+5. Window **B**:
+
+   ```
+   i=0; while [ "$(redis-cli -p 6380 SET k$((i+1)) $((i+1)) 2>/dev/null)" = OK ]; do i=$((i+1)); done; echo "last OK: $i"
+   ```
+
+   Expected: after a few seconds `last OK: <n>`, with n at least 199. A line about the finished job may appear too. Window A shows one line for each closed connection, then `killed`, and its prompt is back.
+
+6. Window **A**:
+
+   ```
+   server/build/install/server/bin/server --dir /tmp/strata-manual --durability always
+   ```
+
+   Expected: a line with `<n> records recovered`, or n + 1 if the kill came between a write and its reply. Then the listening line.
+
+7. Window **B**:
+
+   ```
+   redis-cli -p 6380 GET k$i
+   ```
+
+   Expected: `"<n>"`: the last write that got an OK.
+
+8. Window **B**:
+
+   ```
+   redis-cli -p 6380 DBSIZE
+   ```
+
+   Expected: `(integer) <n>`, or n + 1 as above. Never less than n.
+
 
 **All or nothing, types and expiry after a kill**
 
-9. **B:** `redis-cli -p 6380 MSET a 1 b 2 c 3` → `OK`. `redis-cli -p 6380 RPUSH l x y z` → `(integer) 3`. `redis-cli -p 6380 HSET h f 1` → `(integer) 1`. `redis-cli -p 6380 SET t v EX 100000` → `OK`.
-10. **B:** `kill -9 $(cat /tmp/strata-manual/LOCK)` → **A** shows `zsh: killed` and its prompt returns. **A:** step 3 again → the listening line.
-11. **B:** `redis-cli -p 6380 MGET a b c` → `1`, `2`, `3`. `redis-cli -p 6380 LRANGE l 0 -1` → `x`, `y`, `z`. `redis-cli -p 6380 HGET h f` → `"1"`. `redis-cli -p 6380 TTL t` → a number below 100000 (it kept counting while the server was down).
+9. Window **B**:
+
+   ```
+   redis-cli -p 6380 MSET a 1 b 2 c 3
+   ```
+
+   Expected: `OK`.
+
+10. Window **B**:
+
+   ```
+   redis-cli -p 6380 RPUSH l x y z
+   ```
+
+   Expected: `(integer) 3`.
+
+11. Window **B**:
+
+   ```
+   redis-cli -p 6380 HSET h f 1
+   ```
+
+   Expected: `(integer) 1`.
+
+12. Window **B**:
+
+   ```
+   redis-cli -p 6380 SET t v EX 100000
+   ```
+
+   Expected: `OK`.
+
+13. Window **B**:
+
+   ```
+   kill -9 $(cat /tmp/strata-manual/LOCK)
+   ```
+
+   Expected: nothing here. Window A shows `killed` and its prompt is back.
+
+14. Window **A**:
+
+   ```
+   server/build/install/server/bin/server --dir /tmp/strata-manual --durability always
+   ```
+
+   Expected: `records recovered`, then the listening line.
+
+15. Window **B**:
+
+   ```
+   redis-cli -p 6380 MGET a b c
+   ```
+
+   Expected: `1) "1"`, `2) "2"`, `3) "3"`.
+
+16. Window **B**:
+
+   ```
+   redis-cli -p 6380 LRANGE l 0 -1
+   ```
+
+   Expected: `1) "x"`, `2) "y"`, `3) "z"`.
+
+17. Window **B**:
+
+   ```
+   redis-cli -p 6380 HGET h f
+   ```
+
+   Expected: `"1"`.
+
+18. Window **B**:
+
+   ```
+   redis-cli -p 6380 TTL t
+   ```
+
+   Expected: `(integer)` and a number of at most 100000: the time went on while the server was down.
+
 
 **An interrupted last write**
 
-12. **A:** Ctrl-C → the prompt returns. **A:** `printf 'garbage' >> "$(ls /tmp/strata-manual/wal-*.log | tail -1)"` → prints nothing.
-13. **A:** step 3 again → a warning that 7 bytes after the last record were cut, then the listening line. **B:** `redis-cli -p 6380 GET a` → `"1"`.
+19. Window **A**: press Ctrl-C.
+
+   Expected: the prompt returns.
+
+20. Window **A**:
+
+   ```
+   printf 'garbage' >> "$(ls /tmp/strata-manual/wal-*.log | tail -1)"
+   ```
+
+   Expected: nothing.
+
+21. Window **A**:
+
+   ```
+   server/build/install/server/bin/server --dir /tmp/strata-manual --durability always
+   ```
+
+   Expected: a warning that starts with `cut 7 bytes after the last good record`, then `records recovered` and the listening line.
+
+22. Window **B**:
+
+   ```
+   redis-cli -p 6380 GET a
+   ```
+
+   Expected: `"1"`.
+
 
 **Damage in the middle**
 
-14. **A:** Ctrl-C. **A:** `cp -R /tmp/strata-manual /tmp/strata-damaged` → prints nothing.
-15. **A:** `printf '\377' | dd of="$(ls /tmp/strata-damaged/wal-*.log | head -1)" bs=1 seek=100 conv=notrunc 2>/dev/null` → prints nothing.
-16. **A:** `server/build/install/server/bin/server --dir /tmp/strata-damaged` → an error naming the file, the offset and the seq, saying nothing was changed; the prompt returns. The server does not start.
+23. Window **A**: press Ctrl-C.
 
-**`everysec`, and one server per directory**
+   Expected: the prompt returns.
 
-17. **A:** step 3 with `--durability everysec` → the listening line. **B:** `redis-cli -p 6380 SET e 1` → `OK`, then `kill -9 $(cat /tmp/strata-manual/LOCK)`. **A:** the same command again. **B:** `redis-cli -p 6380 GET e` → `"1"`.
-18. **B:** `server/build/install/server/bin/server --dir /tmp/strata-manual --port 6381` → an error that the directory is in use, with the process id. **A** still runs.
-19. **B:** `redis-cli -p 6380 INFO persistence` → `durability:everysec`, `unsynced_bytes:0`, `read_only:0`.
-20. **A:** Ctrl-C. **A:** `rm -rf /tmp/strata-manual /tmp/strata-damaged`.
+24. Window **A**:
 
-Step 6.5 runs these steps and corrects the texts. A failing or stalled disk cannot be produced by hand safely; the tests of section 11 cover it.
+   ```
+   cp -R /tmp/strata-manual /tmp/strata-damaged
+   ```
+
+   Expected: nothing.
+
+25. Window **A**:
+
+   ```
+   printf '\377' | dd of="$(ls /tmp/strata-damaged/wal-*.log | head -1)" bs=1 seek=100 conv=notrunc 2>/dev/null
+   ```
+
+   Expected: nothing.
+
+26. Window **A**:
+
+   ```
+   server/build/install/server/bin/server --dir /tmp/strata-damaged
+   ```
+
+   Expected: `Strata did not start:`, with the file, the offset, the seq, and that nothing was changed. The prompt returns: the server does not run.
+
+
+**`everysec`, and one server for each directory**
+
+27. Window **A**:
+
+   ```
+   server/build/install/server/bin/server --dir /tmp/strata-manual --durability everysec
+   ```
+
+   Expected: `records recovered`, then the listening line, which ends in `durability: everysec)`.
+
+28. Window **B**:
+
+   ```
+   redis-cli -p 6380 SET e 1
+   ```
+
+   Expected: `OK`.
+
+29. Window **B**:
+
+   ```
+   kill -9 $(cat /tmp/strata-manual/LOCK)
+   ```
+
+   Expected: nothing here. Window A shows `killed` and its prompt is back.
+
+30. Window **A**:
+
+   ```
+   server/build/install/server/bin/server --dir /tmp/strata-manual --durability everysec
+   ```
+
+   Expected: the same two lines as before.
+
+31. Window **B**:
+
+   ```
+   redis-cli -p 6380 GET e
+   ```
+
+   Expected: `"1"`.
+
+32. Window **B**:
+
+   ```
+   server/build/install/server/bin/server --dir /tmp/strata-manual --port 6381
+   ```
+
+   Expected: `Strata did not start:`, saying that another server uses the directory, with its process id. The prompt returns.
+
+33. Window **B**:
+
+   ```
+   redis-cli -p 6380 INFO persistence
+   ```
+
+   Expected: among the lines `durability:everysec`, `read_only:0` and `unsynced_bytes:0`.
+
+34. Window **A**: press Ctrl-C.
+
+   Expected: the prompt returns.
+
+35. Window **A**:
+
+   ```
+   rm -rf /tmp/strata-manual /tmp/strata-damaged
+   ```
+
+   Expected: nothing.
+
+A failing or stalled disk cannot be produced by hand safely; the tests of section 11 cover it.
 
 ## Decision (summary)
 
