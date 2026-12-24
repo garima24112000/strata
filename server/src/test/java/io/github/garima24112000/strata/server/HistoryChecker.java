@@ -228,7 +228,7 @@ final class HistoryChecker {
             }
         }
         for (Op op : ops) {
-            if (!(op.command() instanceof Command.Pop)) {
+            if (!(op.command() instanceof Command.Pop) || op.received() == null) {
                 continue;
             }
             byte[][] popped = switch (op.received()) {

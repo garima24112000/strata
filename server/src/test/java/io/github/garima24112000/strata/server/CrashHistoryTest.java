@@ -118,6 +118,15 @@ class CrashHistoryTest {
         assertProblem("expected one of", explain(answered, List.of(unanswered(2, "SET m 10")), 3, get(3, "n", "11")));
     }
 
+    /** A pop whose reply never arrived: found by the harness itself (journal, step 6.3). */
+    @Test
+    void aPopWithoutAReplyIsNotCounted() {
+        Outcome outcome = explain(List.of(write(1, 1, "RPUSH l x y", new Result.Int(2))), List.of(unanswered(2, "LPOP l")), 2);
+        assertEquals(List.of(), outcome.problems());
+        assertEquals(1, outcome.found());
+        assertEquals(List.of(), HistoryChecker.check(outcome.ops(), 0));
+    }
+
     @Test
     void timesThatGoBackOrDifferFromTheLogAreFound() {
         TreeMap<Long, Long> times = new TreeMap<>(times(2));
