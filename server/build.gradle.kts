@@ -108,24 +108,11 @@ tasks.check {
     dependsOn(testEventLoop)
 }
 
-// scripts/crash.sh: many cycles of CrashHarnessTest. Not part of the build.
-tasks.register<JavaExec>("crash") {
-    group = "verification"
-    description = "Kills and restarts the server many times (see scripts/crash.sh)."
-    classpath = sourceSets["test"].runtimeClasspath
-    mainClass = "io.github.garima24112000.strata.server.CrashCycles"
-    args(
-        providers.gradleProperty("crashLevel").getOrElse("always"),
-        providers.gradleProperty("crashCycles").getOrElse("10"),
-        providers.gradleProperty("crashEach").getOrElse("50"),
-    )
-}
-
-// scripts/bench-fairness.sh: writes the test runtime classpath, so the benchmark's server and
-// clients run as separate JVMs without Gradle in between.
+// scripts/bench-fairness.sh and scripts/crash.sh: writes the test runtime classpath, so what they start
+// runs in JVMs of its own, without Gradle in between.
 tasks.register("benchClasspath") {
     group = "verification"
-    description = "Writes the classpath of LoopFairnessBench to build/bench-classpath.txt (scripts/bench-fairness.sh)."
+    description = "Writes the test runtime classpath to build/bench-classpath.txt (scripts/bench-fairness.sh, scripts/crash.sh)."
     val classpath = sourceSets["test"].runtimeClasspath
     val out = layout.buildDirectory.file("bench-classpath.txt")
     dependsOn(tasks.named("testClasses"))

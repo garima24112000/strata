@@ -5,6 +5,8 @@
 #   scripts/planted.sh P3 P10           check only the bugs named
 #   scripts/planted.sh --module engine  check only the bugs whose test task is in that module
 #                                       (combined with names: those bugs, which must be in it)
+#   scripts/planted.sh --jobs 3         the same bugs, shared among 3 runs side by side, each in its own worktree and with
+#                                       its own baseline; one table at the end. Without names it is a full run.
 #
 # What it does:
 #   1. Refuses to run if the working tree has any uncommitted or untracked change.
@@ -35,11 +37,13 @@ die() { printf 'planted: %s\n' "$*" >&2; exit 2; }
 
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 module=""
+jobs=1
 wanted=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --module) [ "$#" -ge 2 ] || die "--module needs a module name, for example --module engine"; module=$2; shift 2 ;;
+    --jobs) case "${2:-}" in [1-9]) jobs=$2; shift 2 ;; *) die "--jobs needs a number from 1 to 9" ;; esac ;;
     --module=*) module=${1#--module=}; shift ;;
     -*) die "unknown option: $1 (see --help)" ;;
     *) wanted+=("$1"); shift ;;
@@ -95,6 +99,34 @@ else
   label="all"
 fi
 out="$root/build/planted/$sha/$label"
+
+# ---- several runs of this script side by side, and one table
+if [ "$jobs" -gt 1 ]; then
+  rm -rf "${out:?}"
+  mkdir -p "$out"
+  part_pids=""
+  trap 'trap "" INT TERM; [ -z "$part_pids" ] || kill -TERM $part_pids 2>/dev/null; wait; exit 143' INT TERM
+  for job in $(seq 1 "$jobs"); do
+    part=$(printf '%s\n' "${ids[@]}" | awk -v j="$job" -v n="$jobs" 'NR % n == j % n')
+    [ -n "$part" ] || continue
+    # shellcheck disable=SC2086
+    "$root/scripts/planted.sh" $part >"$out/part-$job.txt" 2>&1 &
+    part_pids="$part_pids $!"
+  done
+  rc=0
+  for p in $part_pids; do wait "$p" || rc=1; done
+  grep -h -E "^planted: +(baseline|[A-Za-z-]+ +[0-9]+ tests)" "$out"/part-*.txt || true
+  echo
+  echo "Planted-bug check on $short, $jobs parts side by side"
+  cat "$out"/part-*.txt | grep -E "^[A-Z][0-9]+[a-zA-Z]* +(caught|MISSED|ERROR) " | sort -V | tee "$out/table.txt"
+  caught=$(grep -c -E "^[^ ]+ +caught " "$out/table.txt" || true)
+  if [ "$rc" -ne 0 ] || [ "$caught" -ne "${#ids[@]}" ]; then
+    say "FAIL: $caught of ${#ids[@]} planted bugs caught; see $out/part-*.txt"
+    exit 1
+  fi
+  say "PASS: all ${#ids[@]} planted bugs caught"
+  exit 0
+fi
 tmp=""
 wt=""
 run_pid=""
