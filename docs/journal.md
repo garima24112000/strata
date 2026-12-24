@@ -1283,3 +1283,19 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
   where a shorter record would end.
 - W21 fails as the change to the ADR feared: after an ordinary interrupted write the start is refused, because of bytes a client stored.
 - Planted or real: planted.
+
+### 2026-12-23 · Step 6.3 · The crash harness failed on a pop whose reply never arrived
+- Symptom: 1 of 8 runs of `CrashHarnessTest` ended with a `NullPointerException` in `HistoryChecker.checkPops`.
+- How found: running the harness 8 times, a new seed each (seed -1139153720727889421).
+- Minimal reproduction: a pop that is in the log although the kill came before its reply left, then the check of the whole history.
+- Root cause: the checker learned that a reply can be missing, but its count of popped elements did not. The server was right.
+- Fix commit: 38c4be5.
+- Regression test: `CrashHistoryTest.aPopWithoutAReplyIsNotCounted`.
+- Planted or real: real (in a test tool; no bug in the server).
+
+### 2026-12-23 · Step 6.3 · PLANTED: W1, W2, W3, W7, W8, W9, W18
+- The step's bugs from [ADR-004](adr/004-write-ahead-log.md), section 11: all 7 caught by their named tests on their own checks (731582d). Results log, 2026-12-23.
+- The crash harness was also tried on three broken servers that are not in `bugs.tsv`: replies 20 ms before the write, an expiry 1 ms off in the log, and removed hash
+  fields forgotten on replay. It failed for each. The first version of the early reply made the server hang, so the harness ended on its time limit; made again, it was
+  caught by the check itself ("acknowledged, but the log ends at seq 31").
+- Planted or real: planted.
