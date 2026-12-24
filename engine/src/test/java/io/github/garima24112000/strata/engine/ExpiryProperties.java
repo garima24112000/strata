@@ -115,7 +115,7 @@ class ExpiryProperties {
                 Tuple.of(5, Arbitraries.integers().between(1, 3).map(n -> (Step) new Slices(n))));
         return Combinators.combine(
                 Arbitraries.integers().between(1, 4),
-                step.list().ofMinSize(1).ofMaxSize(50).withSizeDistribution(RandomDistribution.uniform()))
+                step.list().ofMinSize(1).ofMaxSize(65).withSizeDistribution(RandomDistribution.uniform()))
                 .as(Script::new).withoutEdgeCases();
     }
 

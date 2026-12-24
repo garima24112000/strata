@@ -5,7 +5,7 @@ what bounds every queue and buffer between them.
 
 - Status: Accepted (2026-12-18)
 - Date: 2026-12-17
-- Step: 2.1 (design only; built in steps 2.2 to 2.4, extended in Sections 3, 6, 8 and 9); 3.4 (known limit of the reply overhead, section 4); 4.1 (amended by [ADR-009](009-expiry-counters-mset.md), section 13: timed park, streamed arrays, write credit); 5.3 (the fixed charge per pending write, section 4)
+- Step: 2.1 (design only; built in steps 2.2 to 2.4, extended in Sections 3, 6, 8 and 9); 3.4 (known limit of the reply overhead, section 4); 4.1 (amended by [ADR-009](009-expiry-counters-mset.md), section 13: timed park, streamed arrays, write credit); 5.3 (the fixed charge per pending write, section 4); 6.2 (amended by [ADR-004](004-write-ahead-log.md): up to three log threads, section 1; the value of B, section 4)
 
 ## Context
 
@@ -108,10 +108,14 @@ the commit point, the failure point and every connection's reply gate (all defin
 | Connection writer (Section 2) | virtual, 1 per connection | its connection's outbound queue (take); reply encoding; its socket's output; its connection's credits (return) | touch store state; read the socket; enter `synchronized`; do file I/O |
 | Event loop (Section 3) | platform, 1 (more only if Day 3 data asks for it) | every connection's socket, buffers, parser, outbound queue and credits; the executor inbox (add) | block: no blocking credit take, no blocking socket call, no waiting on the executor; touch store state |
 | Executor | platform, 1 | all store state; the commit stage's `submit` (never blocks); connections' outbound queues (add, never blocks); its two inboxes | any I/O (socket or disk); any call that can block (a full queue, a lock held by another thread for longer than a few instructions, `Thread.sleep`); RESP encoding; waiting for the commit stage |
-| Commit stage | platform, 1 (Section 6: the WAL group-commit thread, which also fsyncs) | its own submission queue; WAL files (Section 6); the listener calls that post events to the executor's control inbox | touch store state; call executor code directly; wait for the executor or a connection |
+| Commit stage | platform, 1; with the log (Section 6) up to 3, amended below | its own submission queue; WAL files (Section 6); the listener calls that post events to the executor's control inbox | touch store state; call executor code directly; wait for the executor or a connection |
 | Read pool (Section 9) | platform, fixed size | pinned versions, SSTable files, block cache; posts results to the executor's control inbox | change any state; touch the overlay |
 | Background pool (Section 8) | platform, fixed size | flush and compaction on pinned versions; the manifest | touch the overlay or reply gates |
 | Control console (tests and the manual server only) | platform, 1 | the controllable commit stage's controls | exist in the production server |
+
+**Amended by ADR-004 (section 4):** the commit stage has up to three threads once the log exists. The **log thread** writes, and under `always` also syncs; only it reports
+commits. Under `everysec` a **sync thread** syncs, so that a slow sync does not hold up replies. A **watching thread** does no I/O and raises the alert when the disk stalls, because the
+other two may be stuck in it. The last two columns apply to all three.
 
 Rules that follow from the table:
 
@@ -234,7 +238,7 @@ configuration; they are revisited with Day 3's measurements.
 | Executor command inbox | 16,384 commands | admission → taken by the executor | readers wait for a slot | readers of every connection; freed by the executor |
 | Pending writes overall | 256 MiB (at least the 128 MiB request limit) | admission of a write-class command, by the larger of its request bytes and the most it can stage, the fixed charge included (amended below) → the write commits or fails. A read, or a write that turns out to change nothing, returns its credit at execution; a write returns the surplus over its staged size at execution | readers of write-class commands wait, **first come, first served**; reads and PING carry on | writers of every connection; freed by the commit stage |
 | Executor control inbox | not bounded by count; bounded by construction | — | — | nobody |
-| Unsynced bytes under `everysec` | B (ADR-004, Section 6) | — | — | — |
+| Unsynced bytes under `everysec` | B = 32 MiB of log bytes ([ADR-004](004-write-ahead-log.md), section 6) | acknowledged (`write` returned) → synced | the log thread writes no further record, so commits stop and the pending-write credit above fills | writers of every connection; freed by the next completed sync |
 
 There is no limit that disconnects a connection on output size alone: a connection that asks for
 several large values and reads them normally is never cut off.

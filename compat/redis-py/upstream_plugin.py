@@ -12,8 +12,10 @@ tests that pass there and send only commands Strata has: the selection (scripts/
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 
 import pytest
@@ -79,8 +81,11 @@ def pytest_runtest_setup(item):
     global _server
     if RECORD:
         return
+    global _data
+    _data = tempfile.mkdtemp(prefix="strata-upstream.")  # the log of this test's server
     _server = subprocess.Popen(
-        [os.environ["STRATA_SERVER"], "--port", "0", "--server", os.environ["STRATA_LAYER"]],
+        [os.environ["STRATA_SERVER"], "--port", "0", "--server", os.environ["STRATA_LAYER"],
+         "--dir", _data],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     timer = threading.Timer(20, _server.kill)
     timer.start()
@@ -104,6 +109,7 @@ def pytest_runtest_teardown(item):
         _server.terminate()
         _server.wait(20)
         _server = None
+        shutil.rmtree(_data)
 
 
 @pytest.hookimpl(hookwrapper=True)

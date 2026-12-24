@@ -7,8 +7,11 @@ client histories.
 
 ## Status
 
-Section 5, lists, hashes and the compatibility matrix, is built and waits for its merge
-([ADR-010](docs/adr/010-lists-hashes.md), accepted): lists, hashes, `INFO`, `DBSIZE` and the client suites are built, and the closing checks and speed measurements are done: no measured case became slower, and no large read or pop holds up another client longer than Redis does. [Week 1](docs/week-1.md) sums up Sections 1 to 5. Sections 1 to 4 are merged.
+Section 6 added the write-ahead log ([ADR-004](docs/adr/004-write-ahead-log.md)): every change is in a log on disk before it is answered, and the server recovers from the log when it starts.
+[Guarantees](docs/guarantees.md) says what holds after a crash of the process, a failed write or sync, a stalled disk and a damaged log, each with its test. A power failure is not claimed yet: Section 7
+tests it. [Section 6](docs/section-6.md) sums up what was built, checked and measured. Sections 1 to 5 are merged, and [Week 1](docs/week-1.md) sums them up.
+Section 5 added lists, hashes, `INFO`, `DBSIZE` and the client suites ([ADR-010](docs/adr/010-lists-hashes.md)). No measured case became slower, and no large
+read or pop holds up another client longer than Redis does.
 Section 4 added time and expiry, counters, `MGET`, and `MSET` as one write
 ([ADR-009](docs/adr/009-expiry-counters-mset.md)). The I/O model and the rules for ordering,
 visibility and commit are decided ([ADR-002](docs/adr/002-io-model.md),
@@ -23,16 +26,17 @@ server for `PING`, `ECHO`, `GET`, `SET` (with `NX`, `XX`, `EX`, `PX`), `DEL`, `E
 connection gets in each turn (64 commands, 256 replies, 16 KiB read, 64 KiB written), values chosen
 from measurements in the [results log](results/results-log.md). The default was chosen from
 `redis-benchmark` measurements of both, by a rule written before they were taken (ADR-001,
-section 6); the choice compares these two implementations only. Its commit stage commits at
-once and **persists nothing**: every write is lost when the server stops. It is tested with
+section 6); the choice compares these two implementations only. A write is answered once
+its log record is synced (`--durability always`, the default), or once it is written (`--durability everysec`). A test kills the server at both levels with `kill -9` again and again and checks that every
+answered write is still there (`CrashHarnessTest`). It is tested with
 `redis-cli`, Jedis and redis-py, and compared byte for byte with a real `redis-server` by `scripts/compat.sh`
 (below), against both connection layers; every difference found is fixed or listed in
 compatibility.md. Array replies are streamed element by element, so a reply larger than the heap
 (an `MGET` naming one 64 MiB value 40 times) is written without being held whole. An `MSET` is one
 write: no reader sees part of it, and a failed commit leaves none of it. A push or a pop stages only what it changes, whatever the list's length, and popped elements are
-sent only after the pop is committed. Planted bugs (96 so far)
+sent only after the pop is committed. Planted bugs (119 so far)
 are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
-about performance or durability.
+about performance, and about durability only what [guarantees.md](docs/guarantees.md) says.
 
 ## Run the server
 
@@ -40,12 +44,15 @@ about performance or durability.
 ./gradlew :server:run                          # 127.0.0.1:6380
 ./gradlew :server:run --args='--port 7000'     # another port
 ./gradlew :server:run --args='--server threads'      # the virtual-thread connection layer
+./gradlew :server:run --args='--dir /path/to/data'   # where the log goes (default: strata-data)
 redis-cli -p 6380                              # in another terminal
 ```
 
 It listens on `127.0.0.1:6380` by default, so it does not clash with a local Redis on 6379, and runs
-the event-loop connection layer unless `--server threads` is given; it logs which at start. It
-warns at start that nothing is persisted. `--bind ADDRESS` listens elsewhere and logs a warning:
+the event-loop connection layer unless `--server threads` is given; it logs which at start. The log is in the directory `--dir` names, by default `strata-data` in the working directory (with `./gradlew :server:run`, that is `server/`);
+the server creates it, recovers it before it listens, and refuses to start if another server uses it. `--durability everysec` answers a write once it is
+written to the log and syncs about once a second; a power failure can then lose acknowledged writes, and when the disk stalls new writes wait (ADR-004, section 6). `--durability none` saves nothing and warns
+about it. Nothing in the log is ever deleted yet: at `--max-log-bytes` (8 GiB) the server accepts no more writes. `--bind ADDRESS` listens elsewhere and logs a warning:
 there is no authentication and no TLS. Stop it with Ctrl-C; replies to commands already received
 are sent first.
 
@@ -63,7 +70,7 @@ $ redis-cli -p 6380 mget a b missing
 ```
 
 Bounds ([ADR-002](docs/adr/002-io-model.md), section 4, and [ADR-008](docs/adr/008-resp2-parser.md)),
-with their defaults. Only `--port`, `--bind` and `--server` can be set from the command line in this version.
+with their defaults. Of these, only `--port`, `--bind` and `--server` can be set from the command line in this version.
 
 | Bound | Default | When it is reached |
 |---|---|---|
@@ -72,7 +79,8 @@ with their defaults. Only `--port`, `--bind` and `--server` can be set from the 
 | Unread replies per connection | 16 MiB (payload plus 64 bytes per reply) | reading pauses; if the socket then accepts no released reply bytes in 60 s (with `--server threads`: less than 64 KiB), the connection is closed (the stall rule) |
 | Commands waiting for the executor | 16,384 | reading pauses |
 | Writes waiting for their commit | 256 MiB of request bytes | write commands wait, first come first served |
-| Shutdown | 10 s | connections still open are closed |
+| Acknowledged writes that are not synced, with `--durability everysec` | 32 MiB of log | new writes wait for the disk |
+| Shutdown | 10 s, of which 8 s for the log's disk | writes still waiting for the disk get `-UNCERTAIN`; connections still open are closed |
 | Bulk string / one request / inline line | 64 MiB / 128 MiB / 64 KiB | protocol error, then close |
 
 ## Manual test server
@@ -133,7 +141,8 @@ command that replays it, for example:
 `scripts/planted.sh` checks that the tests catch the bugs planted in `scripts/planted/`: each patch
 is applied alone to a copy of HEAD, and the test named for it in `bugs.tsv` must fail. It prints a
 table and exits non-zero if any bug is missed. It takes one Gradle run per bug, so it is not part
-of `scripts/ci.sh`; it must pass before a section closes. `scripts/planted.sh --module engine`
+of `scripts/ci.sh`; it must pass before a section closes. `scripts/planted.sh --jobs 3`
+shares the bugs among three copies side by side. `scripts/planted.sh --module engine`
 checks one module's bugs, and `scripts/planted.sh Q2 Q5` the bugs named.
 
 The `server` tests run the real `redis-cli` and fail if it is missing (install Redis's command-line
@@ -143,6 +152,9 @@ difference not listed in `scripts/compat/known-differences.tsv`. It runs against
 layers, and the two must answer every case the same (`scripts/compat.sh threads` runs one). It
 needs `redis-server` (`STRATA_REDIS_SERVER` or `PATH`), so it is not part of `scripts/ci.sh`; it
 must pass before a section closes.
+
+`scripts/crash.sh` kills the server with `kill -9` 1,000 times at each level while 8 clients write, starts it again each time, and checks that every reply and everything read afterwards fits one
+order of the writes. `scripts/ci.sh` runs 10 such kills for each level; the long run must pass before a section that changes the log closes.
 
 `scripts/clients.sh` tests the server with redis-py, a Python client library, on both connection layers. The
 packages are pinned with hashes and installed once into `build/clients/`. `scripts/clients.sh --upstream` runs
@@ -161,7 +173,7 @@ clients and one paced client (see the script's header). It measures, so it is no
 ## Benchmark the two servers
 
 `scripts/bench-servers.sh` runs `redis-benchmark` against both connection layers and, as a
-reference only, a real `redis-server` with persistence off (Strata saves nothing to disk yet):
+reference only, a real `redis-server` with persistence off (Strata runs with `--durability none`, unless `--durability always` is given):
 `SET` and `GET` with 50, 500 and 5,000 clients and pipelined (`-P 16`, 50 clients), 5 rounds, a
 fresh server process per server per round, plus memory (RSS, heap after a full GC, thread stacks) at
 start, with 5,000 idle connections and after the load, and each server's GC pauses. It takes about
@@ -215,6 +227,12 @@ ADR-001's rule needs at least 4.
 On another machine the numbers differ, but the event loop should be about a third faster than
 virtual threads with 50 clients. Pipelined, the two have been within about 10% of each other, except
 for `SET` on 8e26d0d, where the event loop was 16% faster.
+
+## Benchmark the log
+
+`scripts/bench-log.sh` measures `SET` with 1, 50 and 500 clients on both connection layers at `none`, `everysec` and `always`, and on a `redis-server` with its append-only file at `everysec` and
+`always`. `scripts/bench-log.sh --recovery` measures the start with 1 GiB of log, with the log in the system's file cache and without. Both refuse to start on a busy machine and leave out runs that
+another process disturbed. Results: [results log](results/results-log.md); output: `build/bench-log/`.
 
 ## Benchmark one command with a million keys
 
@@ -316,6 +334,7 @@ piece 2: 3 bytes 'K\x0d\x0a'
 ## Documents
 
 - [Week 1](docs/week-1.md): what Sections 1 to 5 built, what was measured, and what is missing
+- [Section 6](docs/section-6.md): the write-ahead log: what was built, checked and measured, and what is missing
 - [Guarantees](docs/guarantees.md): what holds after each failure type
 - [Compatibility](docs/compatibility.md): supported command subset
 - [Architecture decision records](docs/adr/README.md)

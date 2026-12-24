@@ -72,7 +72,7 @@ final class HistoryChecker {
      * @param client who sent it
      * @param index its place among that client's commands
      * @param command what was sent, decoded
-     * @param received the reply the client received
+     * @param received the reply the client received; null if its connection ended first, so that only the seq is known
      * @param seq the write's seq, or 0
      * @param position the command's position (ADR-003, section 1)
      * @param time the command's executor time (ADR-009, section 1)
@@ -106,24 +106,70 @@ final class HistoryChecker {
     private final List<Op> ops;
     private final long failure;
     private final List<String> problems = new ArrayList<>();
-    /** states.get(s) = the state after writes 1..s (expired entries kept: expiry is judged per read). */
+    /** The seq the history starts after, and the state there: 0 and nothing, unless it is a part of a longer one. */
+    private final State start;
+    /** states.get(s) = the state after writes 1..s, counted from the start (expired entries kept: expiry is judged per read). */
     private final List<Map<Key, Entry>> states = new ArrayList<>();
     /** Per key: the seqs of the writes that changed it, in order. */
     private final Map<Key, TreeMap<Long, Boolean>> writesTo = new HashMap<>();
 
-    private HistoryChecker(List<Op> ops, long failure) {
+    private HistoryChecker(State start, List<Op> ops, long failure) {
+        this.start = start;
         this.ops = ops;
         this.failure = failure;
     }
 
+    /** The state after the writes 1 to {@code seq}, expired entries included. */
+    record State(long seq, Map<Key, Entry> entries) {
+        static final State EMPTY = new State(0, Map.of());
+
+        /** Equal for two states exactly if no later command can tell them apart. */
+        String text() {
+            StringBuilder text = new StringBuilder();
+            new TreeMap<>(entries).forEach((key, e) -> {
+                text.append(key).append('@').append(e.at()).append('=');
+                if (e.value() != null) {
+                    text.append(Key.of(e.value()));
+                } else if (e.list() != null) {
+                    text.append(e.list().stream().map(Key::of).toList());
+                } else {
+                    e.hash().forEach((field, value) -> text.append('{').append(field).append(':').append(Key.of(value)).append('}'));
+                }
+                text.append(' ');
+            });
+            return text.toString();
+        }
+    }
+
+    /** What is wrong with a part of a history that starts in {@code start}; and the state after it. */
+    record Part(List<String> problems, State end) {
+    }
+
+    /**
+     * Checks a part of a history without a failure. Its first write has the seq after {@code start}'s, and no command in it
+     * has an earlier position. Pops are not compared with pushes, which may be in an earlier part.
+     */
+    static Part checkPart(State start, List<Op> ops) {
+        HistoryChecker c = new HistoryChecker(start, ops, 0);
+        c.run();
+        return new Part(c.problems, new State(start.seq() + c.states.size() - 1, c.states.getLast()));
+    }
+
+    private Map<Key, Entry> state(long seq) {
+        return states.get(Math.toIntExact(seq - start.seq()));
+    }
+
     /** The problems found; empty if the history is valid. {@code failure} is F, or 0 for none. */
     static List<String> check(List<Op> ops, long failure) {
-        HistoryChecker c = new HistoryChecker(ops, failure);
-        c.run();
+        HistoryChecker c = new HistoryChecker(State.EMPTY, ops, failure);
+        if (c.run()) {
+            c.checkPops();
+        }
         return c.problems;
     }
 
-    private void run() {
+    /** False if the seqs have gaps: then nothing else was checked. */
+    private boolean run() {
         TreeMap<Long, Op> writes = new TreeMap<>();
         for (Op op : ops) {
             if (op.seq() != 0) {
@@ -135,12 +181,12 @@ final class HistoryChecker {
                 }
             }
         }
-        long last = writes.isEmpty() ? 0 : writes.lastKey();
-        if (writes.size() != last) {
-            problems.add("seqs are not exactly 1.." + last + ": " + writes.keySet());
-            return; // without exact seqs there is no sequential execution to compare with
+        long last = writes.isEmpty() ? start.seq() : writes.lastKey();
+        if (writes.size() != last - start.seq() || !writes.isEmpty() && writes.firstKey() <= start.seq()) {
+            problems.add("seqs are not exactly " + (start.seq() + 1) + ".." + last + ": " + writes.keySet());
+            return false; // without exact seqs there is no sequential execution to compare with
         }
-        Map<Key, Entry> state = new HashMap<>();
+        Map<Key, Entry> state = new HashMap<>(start.entries());
         states.add(Map.copyOf(state));
         for (Op w : writes.values()) {
             String noChange = noChange(w, state);
@@ -164,9 +210,11 @@ final class HistoryChecker {
                 problems.add(op + ": position past the last seq " + last);
                 continue;
             }
-            check(op);
+            if (op.received() != null) {
+                check(op);
+            }
         }
-        checkPops();
+        return true;
     }
 
     /** No element comes out of more pops than pushes put it in; independent of the rebuilt states. */
@@ -180,7 +228,7 @@ final class HistoryChecker {
             }
         }
         for (Op op : ops) {
-            if (!(op.command() instanceof Command.Pop)) {
+            if (!(op.command() instanceof Command.Pop) || op.received() == null) {
                 continue;
             }
             byte[][] popped = switch (op.received()) {
@@ -242,7 +290,7 @@ final class HistoryChecker {
             case Command.Set s -> set(op, s, allowed);
             case Command.Del d -> {
                 if (op.seq() != 0) {
-                    Map<Key, Entry> before = states.get((int) op.seq() - 1);
+                    Map<Key, Entry> before = state(op.seq() - 1);
                     long present = new HashSet<>(d.keys()).stream().filter(k -> live(before, k, op.time()) != null).count();
                     allowed.addAll(write(op, new Result.Int(present)));
                 } else {
@@ -265,7 +313,7 @@ final class HistoryChecker {
             }
             case Command.Incr c -> {
                 if (op.seq() != 0) {
-                    allowed.addAll(write(op, incr(states.get((int) op.seq() - 1), c, op.time())));
+                    allowed.addAll(write(op, incr(state(op.seq() - 1), c, op.time())));
                 } else {
                     noSeq(op, allowed, List.of(c.key()), (state, t) -> {
                         Result r = incr(state, c, t);
@@ -275,14 +323,14 @@ final class HistoryChecker {
             }
             case Command.Push p -> {
                 if (op.seq() != 0) {
-                    allowed.addAll(write(op, push(states.get((int) op.seq() - 1), p, op.time())));
+                    allowed.addAll(write(op, push(state(op.seq() - 1), p, op.time())));
                 } else {
                     noSeq(op, allowed, List.of(p.key()), (state, t) -> push(state, p, t) instanceof Result.Err e ? e : null);
                 }
             }
             case Command.Pop p -> {
                 if (op.seq() != 0) {
-                    allowed.addAll(write(op, pop(states.get((int) op.seq() - 1), p, op.time())));
+                    allowed.addAll(write(op, pop(state(op.seq() - 1), p, op.time())));
                 } else {
                     noSeq(op, allowed, List.of(p.key()),
                             (state, t) -> popChangesNothing(state, p, t) ? pop(state, p, t) : null);
@@ -299,14 +347,14 @@ final class HistoryChecker {
             }));
             case Command.HashSet s -> {
                 if (op.seq() != 0) {
-                    allowed.addAll(write(op, hashSet(states.get((int) op.seq() - 1), s, op.time())));
+                    allowed.addAll(write(op, hashSet(state(op.seq() - 1), s, op.time())));
                 } else {
                     noSeq(op, allowed, List.of(s.key()), (state, t) -> hashSet(state, s, t) instanceof Result.Err e ? e : null);
                 }
             }
             case Command.HashDelete d -> {
                 if (op.seq() != 0) {
-                    allowed.addAll(write(op, hashDelete(states.get((int) op.seq() - 1), d, op.time())));
+                    allowed.addAll(write(op, hashDelete(state(op.seq() - 1), d, op.time())));
                 } else {
                     noSeq(op, allowed, List.of(d.key()), (state, t) -> {
                         Result r = hashDelete(state, d, t);
@@ -388,7 +436,7 @@ final class HistoryChecker {
 
     private void dbSize(Op op) {
         boolean afterFailure = failure != 0 && op.position() >= failure;
-        Map<Key, Entry> state = states.get((int) (afterFailure ? failure - 1 : op.position()));
+        Map<Key, Entry> state = state(afterFailure ? failure - 1 : op.position());
         Result uncertain = new Result.Err("UNCERTAIN persistence failed at seq " + failure
                 + "; this reply depended on a write at or after it");
         if (op.received() instanceof Result.Int(long n) && countsKeys(state, op.time(), n)
@@ -423,8 +471,8 @@ final class HistoryChecker {
         }
         String db0 = fields.getOrDefault("db0", "keys=0,expires=0"); // an empty database has no line
         long keys = Long.parseLong(db0.substring("keys=".length(), db0.indexOf(',')));
-        if (!countsKeys(states.get((int) commit), op.time(), keys)) {
-            problems.add(where + "it shows " + db0 + ", but " + states.get((int) commit).size()
+        if (!countsKeys(state(commit), op.time(), keys)) {
+            problems.add(where + "it shows " + db0 + ", but " + state(commit).size()
                     + " keys, live or expired, are in the state at its commit point " + commit);
         }
     }
@@ -506,10 +554,10 @@ final class HistoryChecker {
         if (failure != 0 && dependency >= failure) {
             r.add(new Result.Err("UNCERTAIN persistence failed at seq " + failure
                     + "; this reply depended on a write at or after it"));
-            r.add(eval.on(states.get((int) failure - 1), op.time())); // served in read-only mode
+            r.add(eval.on(state(failure - 1), op.time())); // served in read-only mode
             return r;
         }
-        r.add(eval.on(states.get((int) op.position()), op.time()));
+        r.add(eval.on(state(op.position()), op.time()));
         return r;
     }
 

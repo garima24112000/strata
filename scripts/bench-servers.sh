@@ -5,7 +5,7 @@
 #   scripts/bench-servers.sh [--rounds 5] [--servers "threads event-loop redis"]
 #                            [--clients "50 500 5000"] [--requests 200000]
 #                            [--pipeline-requests 1000000] [--no-idle] [--no-pipeline]
-#                            [--max-load 4] [--max-swap-mb 512] [--busy-pct 20]
+#                            [--max-load 4] [--max-swap-mb 512] [--busy-pct 20] [--durability none]
 #   scripts/bench-servers.sh --quick     the short check (README): 2 rounds, threads and event-loop,
 #                                        50 clients and the pipelined case, no idle step; under 5 min
 #
@@ -46,7 +46,8 @@
 # Output: build/bench-servers/<commit>-<time>/: session.txt (machine, OS, Java, redis, load, swap,
 # power, limits, flags), raw.tsv (one row per round, server, case and test), memory.tsv, gc.tsv,
 # summary.md (median and range over the clean rounds), and every tool's raw output per run.
-# Strata saves nothing to disk yet; redis-server runs with persistence off (its defaults are
+# Strata runs with --durability none unless --durability always is given (its log is then in the run's
+# directory, removed when the server stops); redis-server runs with persistence off (its defaults are
 # recorded first). redis-benchmark sends a client's next request only after the reply, so its
 # latencies understate waiting time (coordinated omission). Not part of ci.sh. Every number used
 # anywhere goes in results/results-log.md. Works with the bash 3.2 that ships with macOS.
@@ -62,6 +63,7 @@ pipeline=1
 max_load=4
 max_swap_mb=512
 busy_pct=20
+durability=none
 idle_clients=5000
 warmup_requests=300000
 while [ "$#" -gt 0 ]; do
@@ -76,6 +78,7 @@ while [ "$#" -gt 0 ]; do
     --max-load) max_load=$2; shift ;;
     --max-swap-mb) max_swap_mb=$2; shift ;;
     --busy-pct) busy_pct=$2; shift ;;
+    --durability) durability=$2; shift ;;
     --quick) rounds=2; servers="threads event-loop"; clients="50"; idle=0 ;;
     -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     *) echo "bench-servers: unknown argument: $1 (see --help)" >&2; exit 2 ;;
@@ -145,7 +148,7 @@ port_total=$((port_last - port_first + 1))
   echo "local ports: $port_first-$port_last ($port_total), TCP MSL $msl ms (TIME_WAIT $((2 * msl / 1000)) s)"
   echo "jvm flags (both Strata servers): $JVM_FLAGS -Xlog:gc:file=<run>/gc.log:time,uptime,level,tags"
   echo "rounds $rounds; servers $servers; clients $clients; requests $requests; pipelined: $([ "$pipeline" = 1 ] && echo "-P 16, 50 clients, $prequests requests" || echo no); idle step: $([ "$idle" = 1 ] && echo "$idle_clients connections" || echo no); warm-up $warmup_requests requests, 50 clients"
-  echo "Strata saves nothing to disk yet; redis-server runs with save \"\" and appendonly no."
+  echo "Strata runs with --durability $durability; redis-server runs with save \"\" and appendonly no."
 } >"$out/session.txt"
 cat "$out/session.txt"
 
@@ -273,7 +276,7 @@ start_server() { # SERVER RUNDIR
   else
     # shellcheck disable=SC2086
     java $JVM_FLAGS "-Xlog:gc:file=$dir/gc.log:time,uptime,level,tags" -cp "$lib/*" "$main" \
-      --port "$port" --server "$s" >"$dir/server.out" 2>"$dir/server.err" &
+      --port "$port" --server "$s" --durability "$durability" --dir "$dir/data" >"$dir/server.out" 2>"$dir/server.err" &
   fi
   server_pid=$!
   for _ in $(seq 1 100); do [ "$(redis-cli -p "$port" ping 2>/dev/null)" = PONG ] && return 0; sleep 0.1; done
@@ -284,6 +287,7 @@ stop_server() {
   kill "$server_pid" 2>/dev/null || true
   wait "$server_pid" 2>/dev/null || true
   server_pid=""
+  rm -rf "$out"/*/data # the log of the server that has just stopped
 }
 
 gc_row() { # ROUND SERVER RUNDIR: pauses, not counting the full GCs the memory steps ask for

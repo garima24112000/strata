@@ -1,0 +1,13 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/RealDirectory.java b/storage/src/main/java/io/github/garima24112000/strata/storage/RealDirectory.java
+index 9472154..6c46108 100644
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/RealDirectory.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/RealDirectory.java
+@@ -113,7 +113,7 @@ public final class RealDirectory implements Directory {
+             channel = FileChannel.open(path.resolve(LOCK_NAME), StandardOpenOption.CREATE, StandardOpenOption.READ,
+                     StandardOpenOption.WRITE);
+             FileLock lock = channel.tryLock();
+-            if (lock == null) {
++            if (lock == null && lockChannel != null) {
+                 throw inUse(readOwner(channel));
+             }
+             channel.truncate(0);

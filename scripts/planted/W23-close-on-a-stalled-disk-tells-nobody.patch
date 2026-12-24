@@ -1,0 +1,12 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java b/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
+index 86edfa4..2415eee 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
+@@ -457,7 +457,6 @@ final class LogCommitStage implements CommitStage {
+                 failed = true;
+                 long seq = unsynced.acknowledgedSeq() + 1;
+                 line += "; the outcome of the writes from seq " + seq + " on is unknown";
+-                listener.failedFrom(seq, new IOException("the disk did not answer while the server was stopping"));
+             }
+             if (!unsynced.isEmpty()) {
+                 line += "; the acknowledged writes from seq " + (unsynced.durableSeq() + 1) + " to " + unsynced.acknowledgedSeq()

@@ -1,0 +1,19 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java b/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
+@@ -168,6 +168,7 @@ final class LogCommitStage implements CommitStage {
+         }
+         writer.flush();
+         if (!everysec || largerThanTheGate) {
++            listener.committedThrough(writer.written().seq());
+             writer.sync();
+         }
+         return writer.written();
+@@ -225,7 +226,6 @@ final class LogCommitStage implements CommitStage {
+             if (first || moreThanHalf()) {
+                 syncDue.signal();
+             }
+-            listener.committedThrough(through.seq());
+             return true;
+         } finally {
+             lock.unlock();

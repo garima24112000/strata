@@ -5,9 +5,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 
 /**
- * The production commit stage of Sections 2 to 5: every submitted record is reported committed as
- * soon as the stage's thread wakes. It persists nothing, so a restart loses all data. Section 6
- * replaces it with the WAL.
+ * The commit stage of {@code --durability none}: every submitted record is reported committed as
+ * soon as the stage's thread wakes. It persists nothing, so a restart loses all data.
  */
 public final class ImmediateCommitStage implements CommitStage {
     private static final Duration CLOSE_LIMIT = Duration.ofSeconds(10);

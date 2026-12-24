@@ -1,0 +1,33 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java b/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
+@@ -53,6 +53,8 @@ final class LogCommitStage implements CommitStage {
+     private long lastSubmitted;
+     /** Log thread only. */
+     private boolean warnedHalfFull;
++    private long records;
++    private long last;
+ 
+     /** Guards everything below and orders the reports. Never held during a disk call. */
+     private final ReentrantLock lock = new ReentrantLock();
+@@ -162,7 +164,10 @@ final class LogCommitStage implements CommitStage {
+                 break;
+             }
+             checkLimit(size);
+-            writer.append(record);
++            for (Effect effect : next.effects()) {
++                writer.append(EffectCodec.toLog(new CommitRecord(++records, next.time(), java.util.List.of(effect), 1)));
++            }
++            last = next.seq();
+             queue.remove();
+             bytes += size;
+         }
+@@ -170,7 +175,7 @@ final class LogCommitStage implements CommitStage {
+         if (!everysec || largerThanTheGate) {
+             writer.sync();
+         }
+-        return writer.written();
++        return new LogPosition(last, writer.written().bytes());
+     }
+ 
+     /** Whether everything written and not synced stays within B with {@code size} bytes more. */

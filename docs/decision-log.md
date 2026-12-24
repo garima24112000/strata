@@ -702,3 +702,73 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Why: the failure always fell on an `MSET`, so no history held a pop whose own commit failed. The length is explained in
   the [journal](journal.md).
 - Alternatives considered: a random failure point (it would land on a pop in only some runs).
+
+### 2026-12-23 · Step 6.2 · ADR-004 accepted: the nine decisions
+- Decision (owner, 2026-12-23), as recommended in [ADR-004](adr/004-write-ahead-log.md):
+  1. The server runs at `always` unless told otherwise.
+  2. Under `everysec` at most 32 MiB of acknowledged log records are unsynced; a warning at 2 s, no new acknowledgements from 10 s.
+  3. When the disk stalls, new writes wait at the gate; they do not get an error.
+  4. `--durability none` stays, with a loud warning.
+  5. No way to start past damaged synced records.
+  6. The log stops at 8 GiB until Section 8 can shrink it; the server is then read-only.
+  7. The log may use up to three threads.
+  8. The 1,000 crash cycles are run by hand before the section closes.
+  9. The last log file is rewritten at every start.
+- Why: each reason is in ADR-004, "Decisions on the questions".
+- Alternatives considered: in the same place.
+
+### 2026-12-23 · Step 6.2 · The log id is part of every record's checksum, and is secret
+- Decision: a record's CRC32C covers the log id, the length and the body, and the log id is never shown. A record found by the search after a bad one must also have
+  a plausible seq, synced and time ([ADR-004](adr/004-write-ahead-log.md), section 8). The next record need not follow it in sequence.
+- Why: the search looks inside values, which clients choose. A forged record could make an ordinary interrupted write look like damage, and the server would
+  refuse to start.
+- Alternatives considered: also requiring the next record (real damage just before the last record would be cut silently, and a forger is not
+  stopped); a keyed 64-bit checksum (a cost for every record, against a chance that is already small).
+
+### 2026-12-23 · Step 6.3 · Every record has a keyed 64-bit tag
+- Decision (owner, 2026-12-23): each log record ends with a SipHash-2-4 tag of its fixed fields and its CRC32C. The 128-bit key is chosen with the directory and
+  stands in every file's header. The search after a bad record accepts a later record only if its tag is right ([ADR-004](adr/004-write-ahead-log.md), sections 1 and 8). The format is still version 1, because
+  nothing was released.
+- Why: with the log id in a CRC, a value full of guesses had a 1 in 1,260 chance of blocking a start after a crash. With the tag it is 1 in 6 × 10^12.
+- Alternatives considered: leaving it as it was; HMAC-SHA-256 (much dearer for each record); a key in a file of its own (one more file whose loss loses the log).
+- Consequence: the search no longer adds up the checksum of a candidate. A right tag proves its synced field even if its effects are damaged. The CRC
+  arithmetic that this needed (`Crc32cMath`) and its property test are gone.
+- Also decided: "a right checksum on an impossible record stops the start" holds only for records read in sequence. The search has always passed over a candidate that breaks a rule.
+
+### 2026-12-23 · Step 6.3 · The benchmarks of earlier sections run without the log
+- Decision: `scripts/bench-servers.sh` and `scripts/bench-multikey.sh` start Strata with `--durability none`. `bench-servers.sh --durability always` measures the log.
+- Why: their numbers are compared with earlier ones and with a `redis-server` that saves nothing. With the log, most of the time would be the drive's sync.
+- `scripts/compat.sh` and `scripts/clients.sh` use the default level in a temporary directory, so they test the server people will run.
+
+### 2026-12-23 · Step 6.3 · The tag stays, although it costs more than 3% on pipelined writes
+- Decision (owner, 2026-12-23): the keyed tag in every record stays. Its measured cost at `always` is accepted: none with 50 clients, 4.1% and 4.4% with pipelined `SET`s, and 3.1% to
+  5.8% in later sessions. That is below the 10% that ADR-001 counts as a real difference.
+- Why: without it a value full of guesses has a 1 in 1,260 chance of blocking a start after a crash; with it, 1 in 6 × 10^12.
+- Alternatives considered: a hash written out without loops, same format. It was faster than the present one in 8 of 8 rounds, but still cost 3.1%, and the rule set before the run asked
+  for less than 3%, so it was not adopted. Computing the tag on another thread would change ADR-004's threads.
+- Causes found and ruled out: [ADR-004](adr/004-write-ahead-log.md), section 8, "The cost of the tag".
+
+### 2026-12-23 · Step 6.4 · The hash without loops waits for Section 15
+- Decision (owner, 2026-12-23): the present SipHash code stays. The version written out without loops, with the same format, is a candidate for Section 15's profiled optimizations.
+- Why: it was faster in 8 of 8 rounds, but the pipelined `SET`s still cost 3.1% against no hash (5.8% as built), and it is more code to read. Measurements: [results log](../results/results-log.md), 2026-12-23,
+  "Hash without loops".
+
+### 2026-12-23 · Step 6.4 · The crash harness uses small log files
+- Decision (owner, 2026-12-23): the size at which a new log file starts can be set in code. The crash harness sets 500 bytes, so that kills also land while a file is being created. The production command line has no such option.
+- Why: with 64 MiB the harness never reached a second file, so only simulated stops covered that moment.
+- Alternatives considered: writing 64 MiB in each cycle (slow, and the kill would still rarely hit the change).
+
+### 2026-12-23 · Step 6.5 · Four points of `everysec` settled while building it
+- Decision (owner, 2026-12-23), all in [ADR-004](adr/004-write-ahead-log.md), section 6:
+  1. T_stop is checked before a write and again before its acknowledgement.
+  2. After a long stall the gate may need a second sync to open.
+  3. The alert also covers a write or a change of file that hangs, at both levels.
+  4. After a failure a second log line says whether everything acknowledged is synced, or which seqs a power failure can lose.
+- Why: a `write` can itself hang on a stalled disk and return after T_stop; the first sync covers only what was written before it began; under `always` nothing acknowledged is
+  unsynced, so an alert about ages alone would stay silent; and after a failure the operator needs to know what is at risk.
+- Alternatives considered: checking T_stop only before the write (it would acknowledge records whose write took longer than T_stop).
+
+### 2026-12-23 · Step 6.5 · The extra sync at a change of file waits for Section 15
+- Decision (owner, 2026-12-23): the old file is always synced before a new one starts, also under `always`, where it is already synced. Leaving that sync out is a candidate for Section 15's
+  profiled optimizations, beside the hash without loops.
+- Why: it is one sync for each 64 MiB of log, and the rule "only the last file can hold unsynced records" stays in one place, without a case for each level.

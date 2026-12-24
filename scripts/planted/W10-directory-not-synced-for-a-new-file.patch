@@ -1,0 +1,12 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java b/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
+index 118e21e..d61bfcd 100644
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
+@@ -54,7 +54,6 @@ public final class LogWriter implements Closeable {
+         try {
+             writeFully(file, header.encode(), 0);
+             file.force(true);
+-            directory.sync();
+             ready = true;
+             return file;
+         } finally {

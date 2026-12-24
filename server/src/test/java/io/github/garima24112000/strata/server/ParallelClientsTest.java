@@ -50,7 +50,7 @@ import org.junit.jupiter.api.Test;
 class ParallelClientsTest {
     private static final int CLIENTS = 8;
     private static final int COMMANDS = 1_600; // enough for every kind of command to take effect (journal, step 5.5)
-    private static final String[] KEYS = {"a", "b", "c", "d", "e"};
+    static final String[] KEYS = {"a", "b", "c", "d", "e"};
 
     /** Everything one connection's writer took, in order. */
     private final Map<Long, List<Object[]>> byConnection = new ConcurrentHashMap<>();
@@ -228,7 +228,8 @@ class ParallelClientsTest {
         return done;
     }
 
-    private static String[] randomCommand(Random r, int client, int i) {
+    /** Also the load of {@link CrashHarnessTest}. {@code client} and {@code i} make every value unique. */
+    static String[] randomCommand(Random r, int client, int i) {
         String k = KEYS[r.nextInt(KEYS.length)];
         String v = client + "." + i;
         return switch (r.nextInt(39)) {

@@ -75,7 +75,7 @@ def main(out):
         print("```\n")
     print("Median (min–max) over the clean rounds; n = clean rounds. redis-benchmark sends a client's next")
     print("request only after the reply, so p99 and max understate waiting time (coordinated omission).")
-    print("redis-server is a reference, not a target; Strata saves nothing to disk yet.\n")
+    print("redis-server is a reference, not a target, and saves nothing; session.txt has Strata's --durability.\n")
 
     def cell(server, case, test, key):
         ok = [num(r[key]) for r in raw if r["server"] == server and r["case"] == case and r["test"] == test

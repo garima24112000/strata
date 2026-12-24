@@ -98,6 +98,7 @@ for target in strata-threads strata-event-loop redis; do
   case "$target" in
     strata-*)
       java -cp "$cp" io.github.garima24112000.strata.server.Main --port "$port" --server "${target#strata-}" \
+        --durability none \
         >"$dir/server.out" 2>"$dir/server.err" &
       ;;
     redis)

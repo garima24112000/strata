@@ -1,0 +1,23 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/RecordOutput.java b/storage/src/main/java/io/github/garima24112000/strata/storage/RecordOutput.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/RecordOutput.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/RecordOutput.java
+@@ -54,6 +54,7 @@ public final class RecordOutput {
+         start.putInt(bodyBytes).put(LogFormat.WRITE).putLong(seq).putLong(time).putLong(synced).putInt(count);
+         makeRoom(LogFormat.START_BYTES);
+         buffer.put(start.flip());
++        summedTo += LogFormat.LENGTH_BYTES;
+         bytes = LogFormat.BODY_FIXED_BYTES;
+     }
+ 
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java b/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
+@@ -158,7 +158,7 @@ final class SegmentReader {
+ 
+     private boolean checksumIsRight(LogIdentity log, byte[] bytes, int at, int body) {
+         log.restart(recordChecksum);
+-        recordChecksum.update(bytes, at, LogFormat.LENGTH_BYTES + body);
++        recordChecksum.update(bytes, at + LogFormat.LENGTH_BYTES, body);
+         return (int) recordChecksum.getValue() == ByteBuffer.wrap(bytes).getInt(at + LogFormat.LENGTH_BYTES + body);
+     }
+ 

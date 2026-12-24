@@ -6,7 +6,7 @@ exists.
 
 - Status: Accepted (2026-12-21, approved by the owner with the index-reuse rules added in section 1)
 - Date: 2026-12-21
-- Step: 5.1 (design); 5.2 (index reuse added, accepted); built in steps 5.2 to 5.5 (section 10)
+- Step: 5.1 (design); 5.2 (index reuse added, accepted); built in steps 5.2 to 5.5 (section 10); 6.2 (amended by [ADR-004](004-write-ahead-log.md): `INFO`, section 7)
 - Issues: none new. Builds on B1 and B2 (ADR-003).
 
 ## Context
@@ -498,7 +498,7 @@ stalled, and it never shows a pending write. An unknown section gives an empty s
 | Server | `server_name:strata`, `strata_version`, `java_version`, `os`, `arch_bits`, `process_id`, `tcp_port`, `uptime_in_seconds`, `connection_layer` |
 | Clients | `connected_clients`, `maxclients` |
 | Memory | `jvm_heap_used_bytes`, `jvm_heap_max_bytes` |
-| Persistence | `persistence:none`, `last_assigned_seq`, `commit_point`, `pending_writes`, `read_only`, `failed_from_seq` |
+| Persistence | `persistence` (`wal`, or `none` with `--durability none`; amended in step 6.3), `durability`, `last_assigned_seq`, `commit_point`, `pending_writes`, `read_only`, `failed_from_seq`; with a log also the fields below (step 6.4) |
 | Stats | `total_connections_received`, `total_commands_processed`, `expired_keys` |
 | Keyspace | `db0:keys=N,expires=M` |
 
@@ -512,6 +512,10 @@ Left out, because Strata does not have them or does not measure them yet:
 `failed_from_seq` is 0 before a failure. `total_commands_processed` counts commands that were executed: not unknown
 commands, arity errors or writes refused after a failure, and an `INFO` does not count itself. What each field means is
 in [compatibility.md](../compatibility.md#info-and-dbsize-step-54-adr-010-section-7).
+
+**Amended by ADR-004 (section 6), built in steps 6.3 and 6.4:** the Persistence section gains `durability`, `durable_seq`, `unsynced_bytes`, `max_unsynced_bytes`,
+`oldest_unsynced_ms`, `max_oldest_unsynced_ms`, `log_stalled`, `log_bytes` and `log_segments`, and `persistence` no longer always says `none`. Without a log only `durability:none` is shown: the others describe a thing that is not there. The log id and the secret are never shown
+(ADR-004, section 1).
 
 **`DBSIZE`** counts keys in the state at its position, including the client's own pending writes, so
 `SET` then `DBSIZE` in one pipeline counts the new key. If anything is pending it depends on the last

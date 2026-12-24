@@ -1244,3 +1244,119 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix commit: none; no case is slower.
 - Regression test: none; a measurement.
 - Planted or real: real (a measurement; no bug).
+
+### 2026-12-23 · Step 6.1 · Java's force() on macOS flushes the drive, except on network volumes
+- Symptom: none; an answer the log's design depends on. It was not known whether `FileChannel.force` is a plain `fsync` on macOS, which can leave data
+  in the drive's cache.
+- How found: the JDK 21.0.13.1 source, the installed `libnio.dylib`, and timing. All three say `F_FULLFSYNC`: 2.93 ms for each sync, where a plain
+  `fsync` takes 0.03 ms.
+- The surprise: if `F_FULLFSYNC` fails on a volume that is not local, the JDK calls plain `fsync` and returns that result. It is a failed sync tried again, out of the
+  caller's sight, which ADR-003 forbids.
+- Consequence: [ADR-004](adr/004-write-ahead-log.md) (proposed) refuses network volumes.
+- Fix commit: none; design only.
+- Regression test: planned with the log's directory code in step 6.2.
+- Planted or real: real (a surprise; no bug in Strata).
+
+### 2026-12-23 · Step 6.2 · The search for a later record could have made a start take hours
+- Symptom: none in running code; found in the design before the search was written.
+- How found: working out the false-match estimate for [ADR-004](adr/004-write-ahead-log.md), section 8.
+- Minimal reproduction: a 136 MiB record whose value is full of forged records that each claim to reach to the end of the file, cut before its end. Adding up each
+  one's checksum on its own reads 242 TB (computed). Even random bytes give 2.4 million plausible lengths in 136 MiB if only the length is checked first.
+- Root cause: the design checked the length and then the checksum, so a client's value decided how much work a start does.
+- Fix commit: 64c98e4. The cheap rules come first, and a checksum is computed from notes taken every 256 bytes.
+- Regression test: `RecoveryTest.aValueFullOfForgedRecordsIsSearchedInBoundedWork`, which counts the bytes read.
+- Planted or real: real (a design gap, never released).
+
+### 2026-12-23 · Step 6.2 · A refused second open could give up the first one's lock
+- Symptom: none in running code; a known trap, avoided when the lock was written.
+- How found: the documentation of Java's `FileLock`: on some systems, closing any channel on a file gives up all locks that the process holds on it.
+- Minimal reproduction: in one process, lock `LOCK`, open a second channel on it, be refused, close that channel. Another process could then get the lock.
+- Root cause: such a lock belongs to the process, not to the channel.
+- Fix commit: the lock's first version. A directory already locked by this process is refused before `LOCK` is opened.
+- Regression test: `LogDirectoryTest.aRefusedAttemptInTheSameProcessDoesNotLoseTheLock`, with a second process.
+- Planted or real: real (a surprise; no bug in Strata).
+
+### 2026-12-23 · Step 6.2 · PLANTED: W4, W5, W6, W10, W11, W16, W17, W20, W21
+- The bugs of [ADR-004](adr/004-write-ahead-log.md), section 11, that need no engine, and W21 (the checksum without the log id), each applied alone by
+  `scripts/planted.sh --module storage` on fd2d593: all 9 caught by their named tests on their own checks. Results log, 2026-12-23.
+- W17 passes a loop over every changed byte: a changed length moves the place of the checksum, so chance finds it. It is caught by a value that holds the right checksum
+  where a shorter record would end.
+- W21 fails as the change to the ADR feared: after an ordinary interrupted write the start is refused, because of bytes a client stored.
+- Planted or real: planted.
+
+### 2026-12-23 · Step 6.3 · The crash harness failed on a pop whose reply never arrived
+- Symptom: 1 of 8 runs of `CrashHarnessTest` ended with a `NullPointerException` in `HistoryChecker.checkPops`.
+- How found: running the harness 8 times, a new seed each (seed -1139153720727889421).
+- Minimal reproduction: a pop that is in the log although the kill came before its reply left, then the check of the whole history.
+- Root cause: the checker learned that a reply can be missing, but its count of popped elements did not. The server was right.
+- Fix commit: 38c4be5.
+- Regression test: `CrashHistoryTest.aPopWithoutAReplyIsNotCounted`.
+- Planted or real: real (in a test tool; no bug in the server).
+
+### 2026-12-23 · Step 6.3 · PLANTED: W1, W2, W3, W7, W8, W9, W18
+- The step's bugs from [ADR-004](adr/004-write-ahead-log.md), section 11: all 7 caught by their named tests on their own checks (731582d). Results log, 2026-12-23.
+- The crash harness was also tried on three broken servers that are not in `bugs.tsv`: replies 20 ms before the write, an expiry 1 ms off in the log, and removed hash
+  fields forgotten on replay. It failed for each. The first version of the early reply made the server hang, so the harness ended on its time limit; made again, it was
+  caught by the check itself ("acknowledged, but the log ends at seq 31").
+- Planted or real: planted.
+
+### 2026-12-23 · Step 6.3 · 45 ns for each record cost 4% of the throughput
+- Symptom: the tag takes 45 ns for each record measured alone, which predicts a loss of 0.6%. The server lost 4.1% and 4.4% with pipelined `SET`s at `always`.
+- How found: `scripts/bench-servers.sh --quick --durability always` with and without the hash, then Java Flight Recorder and builds that differ in one thing each.
+- Minimal reproduction: time the hash in bursts of 400 with a sleep of 3 ms between them: 80 to 116 ns each, against 33 ns without the sleep.
+- Root cause, in part: work of the log thread stands between two syncs, so it delays the whole batch although the thread is only 13% busy; and the processor is slow
+  just after a sleep. This explains about half. The syncs were also about 0.06 ms longer with the hash; why is not known.
+- Ruled out: a second checksum pass, objects made for each record, the content of the tag bytes, the log's directory.
+- Consequence: a cost measured in a tight loop says little about a thread that sleeps between batches. The cost is accepted ([decision log](decision-log.md)).
+- Fix commit: none.
+- Regression test: none; a measurement.
+- Planted or real: real (a surprise; no bug).
+
+### 2026-12-23 · Step 6.3 · ExpiryProperties failed on its own coverage check
+- Symptom: `scripts/ci.sh` failed on c860fc9: "read of an expired pending entry" came up in 4.99% of the tries, and the test asks for 5%. All 10,000 tries
+  agreed with the model.
+- How found: the step's closing CI run.
+- Minimal reproduction: the share in the 14 kept reports lies between 4.99% and 8.20%; 3 more runs gave 5.20% to 5.81%.
+- Root cause: the test. Section 5 added lists, hashes and `DBSIZE` to the mix but not to the length of a script, so the share fell to about 5.5%, too close to the
+  limit for a random test. The same mistake as in step 5.5's parallel run.
+- Fix commit: this entry's commit: scripts of up to 65 steps instead of 50. No check was removed or loosened, and nothing is retried.
+- Regression test: the test itself: 3 runs gave 6.60% to 7.26% for this case, and the other cases came up more often too.
+- Planted or real: real (a bug in a test; Strata was correct).
+
+### 2026-12-23 · Step 6.4 · A failure test depended on which commands shared a batch
+- Symptom: `LogFailureEndToEndTest.aFailedSync` failed once, at the check after a simulated process crash: `GET k` gave `new`, not `newer`.
+- How found: the first run of the server's tests with the new commit stage.
+- Minimal reproduction: at 37f6ec9, send the test's `MSET` only after the `SET` before it is being synced. It then fails every time.
+- Root cause: the test, not the server. It sent `SET k new` and `MSET k newer m 1` in one pipeline and expected both in the batch whose sync fails. If the log thread wakes up after the first, the batch is the `SET` alone, the
+  `MSET` is never written, and a restart rightly shows `new`. Step 6.3's code had the same race and always won it.
+- Fix: another client's write keeps the log in a sync until everything is executed, so both commands are one batch; the second sync fails. The expected values are unchanged.
+- Regression test: `LogFailureEndToEndTest.aFailedSync` itself, now without the race.
+- Planted or real: real (a test).
+
+### 2026-12-23 · Step 6.4 · The crash harness never killed the server while it created a file
+- Symptom: with small log files the harness started about 60 files in 10 kills, and not one kill found a file without a record.
+- How found: the harness now counts such kills.
+- Root cause: the kill followed a reply at once. Replies leave when a batch is reported, so every kill hit the same point of the log's work, just after a report.
+- Fix: a random wait of up to 20 ms before the kill, and files of 500 bytes. The next two runs had 14 such kills out of 40.
+- Regression test: none; the harness prints the count.
+- Planted or real: real (a gap in a test).
+
+### 2026-12-23 · Step 6.4 · Planted bug W19 was missed, because its delay did not happen
+- Symptom: `scripts/planted.sh` reported W19 (`everysec` acknowledges a write 5 ms before it is written) as MISSED: 10 kills lost nothing.
+- How found: the first run of the step's planted bugs.
+- Root cause: the patch. It waited with one `LockSupport.parkNanos`, which returns at once if the thread has a permit, and every `submit` gives the log thread one. So the write followed the report almost immediately, and
+  no kill fell between them.
+- Fix: the patch waits in a loop until the 5 ms have passed. The harness is unchanged.
+- Regression test: W19 itself.
+- Planted or real: a mistake in a planted bug.
+
+### 2026-12-23 · Step 6.5 · Stopping on a stalled disk was reported as a bug, and waiting clients heard nothing
+- Symptom: the server is stopped while the disk does not answer. At `always` its log says "fatal error; the server stops: commit stage contract broken: the stage closed with writes 2 to 2 neither committed nor failed". At both levels it
+  says "the executor did not stop cleanly". A client that waits for a write gets no reply, only a closed connection. No write was acknowledged wrongly, and nothing acknowledged was missing after the next start.
+- How found: the first run of a test for this case, which step 6.4 had left open.
+- Minimal reproduction: at cd46501, `LogOnTestDisk.create()` under a server; hold the disk's syncs, send `SET k 2`, wait until the sync is held, call `StrataServer.close()`.
+- Root cause: two. The commit stage has to commit or fail everything before its `close` returns; after its time limit the log threw an exception instead and left the writes open. And its limit was 10 s, the same as for the whole shutdown,
+  so even a report at that point would have come too late to be sent.
+- Fix: the commit after this entry. The log gives up after 8 s of the 10 s and reports the writes that are left as failed, so their clients get `-UNCERTAIN`. Its log line names the disk and what is at risk.
+- Regression test: `StalledShutdownTest` (server), `LogStalledCloseTest` (engine); planted W23.
+- Planted or real: real.

@@ -4,6 +4,7 @@ import io.github.garima24112000.strata.engine.CommandExecutor;
 import io.github.garima24112000.strata.engine.CommitStage;
 import io.github.garima24112000.strata.engine.EngineInfo;
 import io.github.garima24112000.strata.engine.ExecutorSettings;
+import io.github.garima24112000.strata.engine.StartState;
 import io.github.garima24112000.strata.engine.StoreView;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -50,19 +51,21 @@ public final class StrataServer implements AutoCloseable {
     private final CompletableFuture<Void> terminated = new CompletableFuture<>();
     private final long startedNanos = System.nanoTime();
     private final int port;
+    private final CommitStage stage;
     private volatile boolean shuttingDown;
     private volatile boolean executorStopped;
 
-    private StrataServer(ServerConfig config, CommitStage stage, ExecutorSettings settings, ServerLog log,
+    private StrataServer(ServerConfig config, CommitStage stage, StartState start, ExecutorSettings settings, ServerLog log,
             Consumer<Throwable> onFatal, ReplyObserver observer) throws IOException {
         this.config = config;
         this.log = log;
         this.onFatal = onFatal;
         this.observer = observer;
+        this.stage = stage;
         this.layer = config.connectionLayer() == ServerConfig.Layer.EVENT_LOOP ? new EventLoop(this) : ThreadConnection.LAYER;
         this.credits = new Credits(config.inboxSlots(), config.pendingWriteBytes(), config.maxConnections());
         this.executor = new CommandExecutor(stage, this::fatal, settings.withInfo(
-                (command, engine) -> InfoReport.render(command.sections(), facts(), engine)));
+                (command, engine) -> InfoReport.render(command.sections(), facts(), engine)), start);
         this.listener = ServerSocketChannel.open();
         try {
             listener.bind(new InetSocketAddress(config.bind(), config.port()), 511);
@@ -97,7 +100,13 @@ public final class StrataServer implements AutoCloseable {
      */
     public static StrataServer start(ServerConfig config, CommitStage stage, ExecutorSettings settings, ServerLog log,
             Consumer<Throwable> onFatal, ReplyObserver observer) throws IOException {
-        StrataServer server = new StrataServer(config, stage, settings, log, onFatal, observer);
+        return start(config, stage, StartState.empty(), settings, log, onFatal, observer);
+    }
+
+    /** As above, from recovered state: {@code stage} expects the record after {@code start.lastSeq()} first. */
+    public static StrataServer start(ServerConfig config, CommitStage stage, StartState start, ExecutorSettings settings,
+            ServerLog log, Consumer<Throwable> onFatal, ReplyObserver observer) throws IOException {
+        StrataServer server = new StrataServer(config, stage, start, settings, log, onFatal, observer);
         server.startAcceptor();
         return server;
     }
@@ -122,9 +131,9 @@ public final class StrataServer implements AutoCloseable {
         }
     }
 
-    /** The server's part of {@code INFO}. Called on the executor thread; {@code snapshot} only takes a short lock. */
+    /** The server's part of {@code INFO}. Called on the executor thread; {@code snapshot} and {@code logInfo} only take a short lock. */
     private InfoReport.ServerFacts facts() {
-        return new InfoReport.ServerFacts(config, port, (System.nanoTime() - startedNanos) / 1_000_000_000L,
+        return new InfoReport.ServerFacts(config, port, stage.logInfo(), (System.nanoTime() - startedNanos) / 1_000_000_000L,
                 credits.snapshot().connections(), connectionIds.get());
     }
 

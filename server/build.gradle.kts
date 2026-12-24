@@ -75,6 +75,7 @@ tasks.register<JavaExec>("compat") {
     val redisServer = providers.gradleProperty("redisServer")
     val known = rootProject.file("scripts/compat/known-differences.tsv")
     val server = providers.gradleProperty("compatServer")
+    val durability = providers.gradleProperty("compatDurability").orElse("always")
     val out = layout.buildDirectory.dir(server.map { "compat/$it" }.orElse("compat/unnamed"))
     inputs.files(production)
     argumentProviders += CommandLineArgumentProvider {
@@ -84,6 +85,7 @@ tasks.register<JavaExec>("compat") {
             "--known", known.absolutePath,
             "--out", out.get().asFile.absolutePath,
             "--server", server.orNull ?: throw GradleException("compat needs -PcompatServer=threads|event-loop"),
+            "--durability", durability.get(),
         )
     }
 }
@@ -106,11 +108,11 @@ tasks.check {
     dependsOn(testEventLoop)
 }
 
-// scripts/bench-fairness.sh: writes the test runtime classpath, so the benchmark's server and
-// clients run as separate JVMs without Gradle in between.
+// scripts/bench-fairness.sh and scripts/crash.sh: writes the test runtime classpath, so what they start
+// runs in JVMs of its own, without Gradle in between.
 tasks.register("benchClasspath") {
     group = "verification"
-    description = "Writes the classpath of LoopFairnessBench to build/bench-classpath.txt (scripts/bench-fairness.sh)."
+    description = "Writes the test runtime classpath to build/bench-classpath.txt (scripts/bench-fairness.sh, scripts/crash.sh)."
     val classpath = sourceSets["test"].runtimeClasspath
     val out = layout.buildDirectory.file("bench-classpath.txt")
     dependsOn(tasks.named("testClasses"))

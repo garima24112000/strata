@@ -6,6 +6,11 @@ plugins {
 }
 
 dependencies {
+    implementation(project(":storage"))
+
+    // The test disks of ADR-004, section 11. The fixtures pass them on to the server's tests, which may not use storage itself.
+    testFixturesImplementation(testFixtures(project(":storage")))
+    testImplementation(testFixtures(project(":storage")))
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.jqwik)

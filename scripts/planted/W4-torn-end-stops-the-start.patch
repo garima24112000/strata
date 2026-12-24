@@ -1,0 +1,13 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java b/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
+index 90e4fe7..10057e0 100644
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
+@@ -89,7 +89,7 @@ final class SegmentReader {
+                     + " at offset " + later.offset() + " says that everything up to seq " + later.synced()
+                     + " had been synced");
+         }
+-        return new LogCut(name, bad.offset(), seq, size - bad.offset(), bad.reason());
++        throw new DamagedLogException(name, bad.offset(), seq, bad.reason());
+     }
+ 
+     /** A file must start with the seq after the last one; otherwise records or whole files are missing. */

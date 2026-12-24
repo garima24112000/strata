@@ -3,6 +3,8 @@
 Purpose: what Sections 1 to 5 built, what was measured, why it is built this way, and what is missing.
 Written at the end of Section 5 (2026-12-23).
 
+Since then Section 6 has added a log on disk: see [section-6.md](section-6.md). What follows describes the state before it.
+
 **Strata does not save anything to disk yet.** Every key is lost when the server stops, for any reason. The log
 starts in Section 6. Until then nothing here is a claim about durability, and [guarantees.md](guarantees.md) is
 still empty.
