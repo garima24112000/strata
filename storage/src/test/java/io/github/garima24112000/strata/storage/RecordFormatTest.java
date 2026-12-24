@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.garima24112000.strata.faults.PowerLossDisk;
+import io.github.garima24112000.strata.faults.RecordingDisk;
 import io.github.garima24112000.strata.storage.TestLog.Rec;
 import io.github.garima24112000.strata.storage.TestLog.Started;
 import java.io.IOException;
@@ -49,11 +51,11 @@ class RecordFormatTest {
         List<Rec> expected = List.of(new Rec(1, 1000, 1, effectsOf(parts.get(1))),
                 new Rec(2, 1000, 2, effectsOf(parts.get(2))), new Rec(3, 1005, 1, effectsOf(parts.get(3))));
 
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         disk.put(FIRST, file);
         assertEquals(expected, TestLog.start(disk).records());
 
-        ForgetfulDisk written = new ForgetfulDisk();
+        PowerLossDisk written = new PowerLossDisk();
         try (LogWriter writer = new LogWriter(written, GOLDEN_HEADER, TestLog.SMALL,
                 LogWriter.createSegment(written, GOLDEN_HEADER), 1, 0, HEADER, 0, 0)) {
             writer.append(expected.get(0));
@@ -68,7 +70,7 @@ class RecordFormatTest {
 
     @Test
     void everyChangedByteIsDetected() throws IOException {
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         Started started = TestLog.start(disk);
         started.append(20, 3);
         byte[] good = disk.bytes(FIRST);
@@ -77,7 +79,7 @@ class RecordFormatTest {
             for (int flip = 1; flip < 256; flip++) {
                 byte[] changed = good.clone();
                 changed[at] ^= (byte) flip;
-                ForgetfulDisk other = new ForgetfulDisk();
+                PowerLossDisk other = new PowerLossDisk();
                 other.put(FIRST, changed);
                 // Records 2 and 3 were written without a sync, so nothing proves damage and all is cut.
                 Started next = TestLog.start(other);
@@ -102,7 +104,7 @@ class RecordFormatTest {
         ByteBuffer.wrap(value).putInt(30, sum).putLong(34, Long.reverseBytes(id.tag(tagged)));
         byte[] record = TestLog.raw(file, 1, 1, 1001, 0, 1, value);
         ByteBuffer.wrap(record).putInt(0, 29 + 30);
-        ForgetfulDisk other = new ForgetfulDisk();
+        PowerLossDisk other = new PowerLossDisk();
         other.put(FIRST, TestLog.join(Arrays.copyOf(good, HEADER), record));
         assertEquals(List.of(), TestLog.start(other).records(), "the length was changed");
     }
@@ -172,7 +174,7 @@ class RecordFormatTest {
 
     @Test
     void aRecordAboveTheLimitIsNeverWritten() throws IOException {
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         LogWriter writer = TestLog.start(disk).writer();
         Rec tooLarge = new Rec(1, 0, 1, new byte[LogFormat.MAX_BODY_BYTES - LogFormat.BODY_FIXED_BYTES + 1]);
         assertThrows(IllegalArgumentException.class, () -> writer.append(tooLarge));
@@ -181,7 +183,7 @@ class RecordFormatTest {
 
     @Test
     void recordsOutOfOrderAreNeverWritten() throws IOException {
-        LogWriter writer = TestLog.start(new ForgetfulDisk()).writer();
+        LogWriter writer = TestLog.start(new PowerLossDisk()).writer();
         writer.append(Rec.of(1, 5));
         for (Rec wrong : List.of(Rec.of(1, 5), Rec.of(3, 5), new Rec(2, 1000, 1, new byte[5]), new Rec(2, 2000, 0, new byte[5]),
                 new Rec(2, 2000, 1, new byte[4]))) {
@@ -194,11 +196,11 @@ class RecordFormatTest {
     @Test
     void aDamagedLengthIsFoundBeforeMemoryIsTaken() throws IOException {
         for (int length : new int[] {-1, 0, 33, LogFormat.MAX_BODY_BYTES, LogFormat.MAX_BODY_BYTES + 1, Integer.MAX_VALUE}) {
-            ForgetfulDisk disk = new ForgetfulDisk();
+            PowerLossDisk disk = new PowerLossDisk();
             TestLog.start(disk).append(50, 1);
             byte[] bytes = disk.bytes(FIRST);
             ByteBuffer.wrap(bytes).putInt(HEADER, length);
-            ForgetfulDisk damaged = new ForgetfulDisk();
+            PowerLossDisk damaged = new PowerLossDisk();
             damaged.put(FIRST, bytes);
             Started next = TestLog.start(damaged);
             assertEquals(List.of(), next.records());
@@ -213,7 +215,7 @@ class RecordFormatTest {
         for (int length : new int[] {HEADER, HEADER + 65}) {
             byte[] file = Arrays.copyOf(TestLog.join(golden().toArray(byte[][]::new)), length);
             ByteBuffer.wrap(file).putInt(8, 2);
-            ForgetfulDisk disk = new ForgetfulDisk();
+            PowerLossDisk disk = new PowerLossDisk();
             disk.put(FIRST, file);
             StartRefusedException refused = assertThrows(StartRefusedException.class, () -> TestLog.start(disk));
             assertTrue(refused.getMessage().startsWith(FIRST + " has format version 2; this server knows versions up to 1"),
@@ -225,7 +227,7 @@ class RecordFormatTest {
     @Test
     void anUnknownRecordTypeIsRefusedNotSkipped() throws IOException {
         byte[] unknown = TestLog.raw(GOLDEN_HEADER, 2, 1, 1000, 0, 1, new byte[5]);
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         disk.put(FIRST, TestLog.join(golden().get(0), unknown));
         StartRefusedException refused = assertThrows(StartRefusedException.class, () -> TestLog.start(disk));
         assertTrue(refused.getMessage().contains("unknown type 2"), refused.getMessage());
@@ -233,8 +235,8 @@ class RecordFormatTest {
 
     @Test
     void theLogIdAndTheSecretAreDifferentForEachLogAndNeverShown() throws IOException {
-        ForgetfulDisk one = new ForgetfulDisk();
-        ForgetfulDisk two = new ForgetfulDisk();
+        PowerLossDisk one = new PowerLossDisk();
+        PowerLossDisk two = new PowerLossDisk();
         Started first = TestLog.start(one);
         first.append(400, 4);
         TestLog.start(two).append(400, 4);
@@ -248,12 +250,12 @@ class RecordFormatTest {
         List<String> shown = new ArrayList<>(List.of(id.toString(), first.log().toString(),
                 SegmentHeader.decode(Arrays.copyOf(one.bytes(FIRST), HEADER)).toString()));
         String second = TestLog.logFiles(one).get(1);
-        ForgetfulDisk mixed = one.afterProcessCrash();
+        PowerLossDisk mixed = one.afterProcessCrash();
         mixed.put(second, two.bytes(second));
         DamagedLogException other = assertThrows(DamagedLogException.class, () -> TestLog.start(mixed));
         assertTrue(other.getMessage().contains("belongs to another log"), other.getMessage());
         shown.add(other.toString());
-        ForgetfulDisk damaged = one.afterProcessCrash();
+        PowerLossDisk damaged = one.afterProcessCrash();
         byte[] bytes = one.bytes(FIRST);
         bytes[100]++;
         damaged.put(FIRST, bytes);

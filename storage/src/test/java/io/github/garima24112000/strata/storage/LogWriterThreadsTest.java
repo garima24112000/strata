@@ -5,8 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.garima24112000.strata.storage.RecordingDisk.Call;
-import io.github.garima24112000.strata.storage.RecordingDisk.Kind;
+import io.github.garima24112000.strata.faults.GatedDisk;
+import io.github.garima24112000.strata.faults.PowerLossDisk;
+import io.github.garima24112000.strata.faults.RecordingDisk;
+import io.github.garima24112000.strata.faults.RecordingDisk.Call;
+import io.github.garima24112000.strata.faults.RecordingDisk.Kind;
 import io.github.garima24112000.strata.storage.TestLog.Rec;
 import io.github.garima24112000.strata.storage.TestLog.Started;
 import java.io.IOException;
@@ -20,7 +23,7 @@ import org.junit.jupiter.api.Test;
  * other thread's step matters, so the interleaving is the same in every run.
  */
 class LogWriterThreadsTest {
-    private final ForgetfulDisk disk = new ForgetfulDisk();
+    private final PowerLossDisk disk = new PowerLossDisk();
     private final GatedDisk gate = new GatedDisk(disk);
     private final RecordingDisk calls = new RecordingDisk(gate);
     private final LogWriter writer = start();

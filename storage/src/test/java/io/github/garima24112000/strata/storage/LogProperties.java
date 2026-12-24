@@ -3,6 +3,7 @@ package io.github.garima24112000.strata.storage;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.garima24112000.strata.faults.PowerLossDisk;
 import io.github.garima24112000.strata.storage.TestLog.Rec;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -17,7 +18,7 @@ import net.jqwik.api.constraints.Size;
 /** The log against random records, cuts and changes. A new seed on every run. */
 class LogProperties {
     /** A log written in batches, some of them synced; returns its records, and in {@code synced} the last synced seq. */
-    private static List<Rec> write(ForgetfulDisk disk, List<Integer> sizes, long seed, long[] synced) throws IOException {
+    private static List<Rec> write(PowerLossDisk disk, List<Integer> sizes, long seed, long[] synced) throws IOException {
         Random random = new Random(seed);
         LogWriter writer = TestLog.start(disk).writer();
         List<Rec> records = new ArrayList<>();
@@ -44,9 +45,9 @@ class LogProperties {
     @Property
     void whatIsWrittenIsReadBack(@ForAll @Size(max = 12) List<@IntRange(min = 5, max = 3000) Integer> sizes, @ForAll long seed) {
         TryTimeLimit.run(() -> {
-            ForgetfulDisk disk = new ForgetfulDisk();
+            PowerLossDisk disk = new PowerLossDisk();
             List<Rec> records = write(disk, sizes, seed, new long[1]);
-            ForgetfulDisk next = disk.afterProcessCrash();
+            PowerLossDisk next = disk.afterProcessCrash();
             assertEquals(records, TestLog.start(next).records());
             assertEquals(records, TestLog.start(next.afterPowerLoss()).records(), "after the rewrite");
             return null;
@@ -57,7 +58,7 @@ class LogProperties {
     void afterAPowerLossEverySyncedRecordIsThere(@ForAll @Size(max = 12) List<@IntRange(min = 5, max = 3000) Integer> sizes,
             @ForAll long seed) {
         TryTimeLimit.run(() -> {
-            ForgetfulDisk disk = new ForgetfulDisk();
+            PowerLossDisk disk = new PowerLossDisk();
             long[] synced = {0};
             List<Rec> records = write(disk, sizes, seed, synced);
             assertEquals(records.subList(0, (int) synced[0]), TestLog.start(disk.afterPowerLoss()).records());
@@ -71,7 +72,7 @@ class LogProperties {
             @ForAll @Size(min = 1, max = 12) List<@IntRange(min = 5, max = 1500) Integer> sizes, @ForAll long seed) {
         TryTimeLimit.run(() -> {
             Random random = new Random(~seed);
-            ForgetfulDisk disk = new ForgetfulDisk();
+            PowerLossDisk disk = new PowerLossDisk();
             List<Rec> records = write(disk, sizes, seed, new long[1]);
             List<String> files = TestLog.logFiles(disk);
             String name = files.get(random.nextInt(files.size()));
@@ -82,7 +83,7 @@ class LogProperties {
             } else {
                 bytes[at] ^= (byte) (1 + random.nextInt(255));
             }
-            ForgetfulDisk damaged = disk.afterProcessCrash();
+            PowerLossDisk damaged = disk.afterProcessCrash();
             damaged.put(name, bytes);
             List<Rec> found;
             try {
@@ -106,7 +107,7 @@ class LogProperties {
         TryTimeLimit.run(() -> {
             Random random = new Random(seed);
             LogSettings oneFile = new LogSettings(1L << 30, 1024);
-            ForgetfulDisk disk = new ForgetfulDisk();
+            PowerLossDisk disk = new PowerLossDisk();
             TestLog.start(disk, oneFile).append(20, 2);
             String file = TestLog.lastFile(disk);
             SegmentHeader header = TestLog.headerOf(disk.bytes(file));
@@ -119,7 +120,7 @@ class LogProperties {
                         random.nextLong(), random.nextBoolean() ? 2 : -Math.abs(random.nextLong()), random.nextInt(), effects));
             }
             byte[] torn = TestLog.raw(header, 1, 3, 1003, 2, 1, TestLog.join(value.toArray(byte[][]::new)));
-            ForgetfulDisk crashed = new ForgetfulDisk();
+            PowerLossDisk crashed = new PowerLossDisk();
             crashed.put(file, TestLog.join(disk.bytes(file), Arrays.copyOf(torn, torn.length - 1)));
             TestLog.Started started = TestLog.start(crashed, oneFile);
             assertEquals(TestLog.records(20, 2), started.records());

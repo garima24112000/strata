@@ -7,10 +7,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.garima24112000.strata.engine.CommitStageContract.Recorder;
-import io.github.garima24112000.strata.storage.FailingDisk;
-import io.github.garima24112000.strata.storage.FailingDisk.Fault;
-import io.github.garima24112000.strata.storage.ForgetfulDisk;
-import io.github.garima24112000.strata.storage.RecordingDisk.Kind;
+import io.github.garima24112000.strata.faults.FailingDisk;
+import io.github.garima24112000.strata.faults.FailingDisk.Fault;
+import io.github.garima24112000.strata.faults.PowerLossDisk;
+import io.github.garima24112000.strata.faults.RecordingDisk.Kind;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -47,7 +47,7 @@ class LogFailureTest {
         int failures = 0;
         for (int call = firstStart + 1; call <= 40; call++) {
             int failAt = call;
-            LogOnTestDisk log = new LogOnTestDisk(new ForgetfulDisk(), LogOnTestDisk.SMALL, LogOnTestDisk.NO_LIMIT,
+            LogOnTestDisk log = new LogOnTestDisk(new PowerLossDisk(), LogOnTestDisk.SMALL, LogOnTestDisk.NO_LIMIT,
                     below -> new FailingDisk(below, failAt, Fault.ERROR));
             Recorder recorder = new Recorder();
             log.log.stage().start(recorder);
@@ -193,7 +193,7 @@ class LogFailureTest {
         int failures = 0;
         for (int call = 5; call <= 60; call++) {
             int failAt = call;
-            LogOnTestDisk log = new LogOnTestDisk(new ForgetfulDisk(), LogOnTestDisk.SMALL,
+            LogOnTestDisk log = new LogOnTestDisk(new PowerLossDisk(), LogOnTestDisk.SMALL,
                     LogLimits.of(LogLevel.EVERYSEC, LogOnTestDisk.NO_LIMIT).withMaxUnsyncedBytes(700),
                     below -> new FailingDisk(below, failAt, Fault.ERROR));
             Recorder recorder = new Recorder();

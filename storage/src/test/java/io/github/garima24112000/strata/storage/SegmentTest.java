@@ -5,9 +5,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.garima24112000.strata.storage.FailingDisk.Fault;
-import io.github.garima24112000.strata.storage.RecordingDisk.Call;
-import io.github.garima24112000.strata.storage.RecordingDisk.Kind;
+import io.github.garima24112000.strata.faults.FailingDisk;
+import io.github.garima24112000.strata.faults.FailingDisk.Fault;
+import io.github.garima24112000.strata.faults.PowerLossDisk;
+import io.github.garima24112000.strata.faults.RecordingDisk;
+import io.github.garima24112000.strata.faults.RecordingDisk.Call;
+import io.github.garima24112000.strata.faults.RecordingDisk.Kind;
 import io.github.garima24112000.strata.storage.TestLog.Rec;
 import io.github.garima24112000.strata.storage.TestLog.Started;
 import java.io.IOException;
@@ -24,7 +27,7 @@ import org.junit.jupiter.api.Test;
 class SegmentTest {
     /** Ten records of 445 bytes in files of at most 1,000: two in each. */
     private static RecordingDisk fiveFiles() throws IOException {
-        RecordingDisk disk = new RecordingDisk(new ForgetfulDisk());
+        RecordingDisk disk = new RecordingDisk(new PowerLossDisk());
         TestLog.start(disk).append(400, 10);
         return disk;
     }
@@ -47,7 +50,7 @@ class SegmentTest {
 
     @Test
     void aRecordLargerThanTheTargetHasAFileOfItsOwn() throws IOException {
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         LogWriter writer = TestLog.start(disk).writer();
         List<Rec> records = List.of(Rec.of(1, 10), Rec.of(2, 5000), Rec.of(3, 10));
         for (Rec record : records) {
@@ -58,7 +61,7 @@ class SegmentTest {
         assertEquals(records, TestLog.start(disk.afterProcessCrash()).records());
 
         // The first record of the log may be the large one; the empty file takes it.
-        ForgetfulDisk other = new ForgetfulDisk();
+        PowerLossDisk other = new PowerLossDisk();
         TestLog.start(other).append(5000, 1);
         assertEquals(1, TestLog.logFiles(other).size());
     }
@@ -109,7 +112,7 @@ class SegmentTest {
 
     @Test
     void aRecordSaysWhatWasSyncedWhenItWasEncoded() throws IOException {
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         LogWriter writer = TestLog.start(disk).writer();
         writer.append(Rec.of(1, 10));
         writer.flush();
@@ -134,7 +137,7 @@ class SegmentTest {
     @Test
     void aShortWriteIsCompleted() throws IOException {
         for (int call = 1; call <= 40; call++) {
-            ForgetfulDisk disk = new ForgetfulDisk();
+            PowerLossDisk disk = new PowerLossDisk();
             TestLog.start(new FailingDisk(disk, call, Fault.SHORT_WRITE)).append(400, 10);
             assertEquals(TestLog.records(400, 10), TestLog.start(disk.afterProcessCrash()).records(), "short write at call " + call);
         }
@@ -145,7 +148,7 @@ class SegmentTest {
         int calls = callsForFiveFiles();
         int firstStart = 4; // create, write the header, sync the file, sync the directory
         for (int call = firstStart + 1; call <= calls; call++) {
-            ForgetfulDisk disk = new ForgetfulDisk();
+            PowerLossDisk disk = new PowerLossDisk();
             FailingDisk failing = new FailingDisk(disk, call, Fault.ERROR);
             Started started = TestLog.start(failing);
             LogWriter failed = started.writer();
@@ -163,7 +166,7 @@ class SegmentTest {
     }
 
     private static int callsForFiveFiles() throws IOException {
-        FailingDisk counting = new FailingDisk(new ForgetfulDisk(), 0, Fault.ERROR);
+        FailingDisk counting = new FailingDisk(new PowerLossDisk(), 0, Fault.ERROR);
         Started started = TestLog.start(counting);
         started.append(400, 10);
         started.writer().sync();
@@ -172,7 +175,7 @@ class SegmentTest {
 
     @Test
     void nothingCountsAsSyncedWhileTheSyncIsStillRunning() throws Exception {
-        FailingDisk disk = new FailingDisk(new ForgetfulDisk(), 6, Fault.STALL); // 4 for the first start, 1 write
+        FailingDisk disk = new FailingDisk(new PowerLossDisk(), 6, Fault.STALL); // 4 for the first start, 1 write
         Started started = TestLog.start(disk);
         started.append(10, 1);
         CompletableFuture<Void> sync = CompletableFuture.runAsync(() -> {

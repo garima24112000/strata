@@ -6,7 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.garima24112000.strata.storage.ForgetfulDisk;
+import io.github.garima24112000.strata.faults.PowerLossDisk;
 import io.github.garima24112000.strata.storage.LogRecord;
 import io.github.garima24112000.strata.storage.LogWriter;
 import io.github.garima24112000.strata.storage.RecordOutput;
@@ -48,13 +48,13 @@ class RecoveryTest {
     void aLogCutAnywhereInsideAnMsetLeavesNoneOfIt() throws Exception {
         List<CommitRecord> before = LogKit.records(Cmd.mset("a", "old", "x", "1"));
         List<CommitRecord> all = LogKit.records(Cmd.mset("a", "old", "x", "1"), Cmd.mset("a", "new", "b", "2", "c", "3"));
-        ForgetfulDisk whole = LogKit.disk(all);
+        PowerLossDisk whole = LogKit.disk(all);
         String name = LogKit.firstFile(whole);
         byte[] bytes = whole.bytes(name);
         int start = LogKit.disk(before).bytes(name).length;
         Map<String, String> without = LogKit.content(LogKit.apply(before));
         for (int length = start; length <= bytes.length; length++) {
-            ForgetfulDisk cut = new ForgetfulDisk();
+            PowerLossDisk cut = new PowerLossDisk();
             cut.put(name, Arrays.copyOf(bytes, length));
             assertEquals(length == bytes.length ? LogKit.content(LogKit.apply(all)) : without,
                     LogKit.content(LogKit.recover(cut).state().store()), "cut to " + length + " of " + bytes.length + " bytes");
@@ -69,7 +69,7 @@ class RecoveryTest {
     @Test
     void replayOverAStoreThatHasTheRecordsChangesNothing() throws Exception {
         List<CommitRecord> records = everyKind();
-        ForgetfulDisk disk = LogKit.disk(records);
+        PowerLossDisk disk = LogKit.disk(records);
         for (int has = 0; has <= records.size(); has++) {
             CommittedStore store = LogKit.apply(records.subList(0, has));
             boolean removed = has >= 2;
@@ -90,7 +90,7 @@ class RecoveryTest {
     @Test
     void aLogThatEndsBeforeTheStoreDoesIsRefused() throws Exception {
         List<CommitRecord> records = everyKind();
-        ForgetfulDisk disk = LogKit.disk(records.subList(0, 5));
+        PowerLossDisk disk = LogKit.disk(records.subList(0, 5));
         StartState later = new StartState(LogKit.apply(records), 22, records.getLast().time());
         assertThrows(StartRefusedException.class, () -> LogKit.recover(disk, later));
         disk.lock(); // the refused start gave the directory back
@@ -118,8 +118,8 @@ class RecoveryTest {
 
     // ---- records that are intact and still make no sense
 
-    private static ForgetfulDisk with(int count, byte... effects) throws IOException {
-        ForgetfulDisk disk = new ForgetfulDisk();
+    private static PowerLossDisk with(int count, byte... effects) throws IOException {
+        PowerLossDisk disk = new PowerLossDisk();
         try (LogWriter writer = WriteAheadLog.open(disk, LogKit.ONE_FILE, (seq, time, n, in) -> { }).writer()) {
             writer.append(new LogRecord() {
                 @Override
@@ -153,7 +153,7 @@ class RecoveryTest {
         return disk.afterProcessCrash();
     }
 
-    private static void assertRefused(String reason, ForgetfulDisk disk) {
+    private static void assertRefused(String reason, PowerLossDisk disk) {
         String name = LogKit.firstFile(disk);
         byte[] before = disk.bytes(name);
         String message = assertThrows(StartRefusedException.class, () -> LogKit.recover(disk)).getMessage();

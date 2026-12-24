@@ -4,11 +4,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.garima24112000.strata.storage.FailingDisk;
-import io.github.garima24112000.strata.storage.FailingDisk.Fault;
-import io.github.garima24112000.strata.storage.ForgetfulDisk;
-import io.github.garima24112000.strata.storage.RecordingDisk;
-import io.github.garima24112000.strata.storage.RecordingDisk.Kind;
+import io.github.garima24112000.strata.faults.FailingDisk;
+import io.github.garima24112000.strata.faults.FailingDisk.Fault;
+import io.github.garima24112000.strata.faults.PowerLossDisk;
+import io.github.garima24112000.strata.faults.RecordingDisk;
+import io.github.garima24112000.strata.faults.RecordingDisk.Kind;
 import io.github.garima24112000.strata.storage.StartRefusedException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -87,7 +87,7 @@ class LogStageTest extends CommitStageContract {
 
     @Test
     void whatArrivesDuringASyncIsOneBatch() throws Exception {
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         List<RecordingDisk> calls = new ArrayList<>();
         LogOnTestDisk log = new LogOnTestDisk(disk, LogKit.ONE_FILE, LogOnTestDisk.NO_LIMIT, below -> {
             calls.add(new RecordingDisk(below));
@@ -148,7 +148,7 @@ class LogStageTest extends CommitStageContract {
         Map<String, String> expected = LogKit.content(LogKit.apply(records));
         for (int call = 1; call <= 40; call++) {
             int shortAt = call;
-            LogOnTestDisk log = new LogOnTestDisk(new ForgetfulDisk(), LogOnTestDisk.SMALL, LogOnTestDisk.NO_LIMIT,
+            LogOnTestDisk log = new LogOnTestDisk(new PowerLossDisk(), LogOnTestDisk.SMALL, LogOnTestDisk.NO_LIMIT,
                     below -> new FailingDisk(below, shortAt, Fault.SHORT_WRITE));
             LogKit.append(log, records);
             assertEquals(expected, LogKit.content(LogKit.recover(log.disk.afterProcessCrash()).state().store()),
@@ -162,7 +162,7 @@ class LogStageTest extends CommitStageContract {
     void atItsLimitTheLogFailsAndSaysWhichSettingItIs() throws Exception {
         long record = 45 + 1 + 4 + 2 + 8 + 4 + 100;
         long limit = LogKit.HEADER + 5 * record;
-        LogOnTestDisk log = new LogOnTestDisk(new ForgetfulDisk(), LogKit.ONE_FILE, limit, UnaryOperator.identity());
+        LogOnTestDisk log = new LogOnTestDisk(new PowerLossDisk(), LogKit.ONE_FILE, limit, UnaryOperator.identity());
         Recorder recorder = new Recorder();
         log.log.stage().start(recorder);
         for (long seq = 1; seq <= 5; seq++) {

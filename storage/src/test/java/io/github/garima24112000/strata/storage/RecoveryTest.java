@@ -7,8 +7,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.garima24112000.strata.storage.FailingDisk.Fault;
-import io.github.garima24112000.strata.storage.FailingDisk.ProcessStopped;
+import io.github.garima24112000.strata.faults.FailingDisk;
+import io.github.garima24112000.strata.faults.FailingDisk.Fault;
+import io.github.garima24112000.strata.faults.FailingDisk.ProcessStopped;
+import io.github.garima24112000.strata.faults.PowerLossDisk;
+import io.github.garima24112000.strata.faults.RecordingDisk;
 import io.github.garima24112000.strata.storage.TestLog.Rec;
 import io.github.garima24112000.strata.storage.TestLog.Started;
 import java.io.IOException;
@@ -28,14 +31,14 @@ class RecoveryTest {
     private static final LogSettings ONE_FILE = new LogSettings(1L << 30, 1024);
 
     /** A synced disk that holds one file with these bytes. */
-    private static ForgetfulDisk disk(byte[]... parts) {
-        ForgetfulDisk disk = new ForgetfulDisk();
+    private static PowerLossDisk disk(byte[]... parts) {
+        PowerLossDisk disk = new PowerLossDisk();
         disk.put(FIRST, TestLog.join(parts));
         return disk;
     }
 
     /** The start must refuse, name the place, and change nothing. */
-    private static DamagedLogException assertStops(ForgetfulDisk disk, String file, long offset, long seq) throws IOException {
+    private static DamagedLogException assertStops(PowerLossDisk disk, String file, long offset, long seq) throws IOException {
         RecordingDisk recording = new RecordingDisk(disk);
         DamagedLogException stop = assertThrows(DamagedLogException.class, () -> TestLog.start(recording, ONE_FILE));
         assertEquals(List.of(file, offset, seq), List.of(stop.file(), stop.offset(), stop.expectedSeq()), stop.getMessage());
@@ -45,27 +48,27 @@ class RecoveryTest {
 
     @Test
     void aNewDirectoryGetsAnEmptyLog() throws IOException {
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         Started first = TestLog.start(disk);
         assertEquals(List.of(), first.records());
         assertEquals(0, first.log().lastSeq());
         assertNull(first.log().cut());
         assertEquals(List.of(FIRST), disk.list());
         // An empty log is a log: the next start keeps it.
-        ForgetfulDisk next = disk.afterPowerLoss();
+        PowerLossDisk next = disk.afterPowerLoss();
         TestLog.start(next).append(10, 1);
         assertEquals(TestLog.identityOf(disk.bytes(FIRST)), TestLog.identityOf(next.bytes(FIRST)));
     }
 
     @Test
     void aTornEndIsCutAndReported() throws IOException {
-        ForgetfulDisk whole = new ForgetfulDisk();
+        PowerLossDisk whole = new PowerLossDisk();
         TestLog.start(whole).append(20, 3);
         byte[] bytes = whole.bytes(FIRST);
         int third = HEADER + 2 * 65;
         assertEquals(third + 65, bytes.length);
         for (int length = third + 1; length < bytes.length; length++) {
-            ForgetfulDisk disk = disk(Arrays.copyOf(bytes, length));
+            PowerLossDisk disk = disk(Arrays.copyOf(bytes, length));
             Started started = TestLog.start(disk);
             assertEquals(TestLog.records(20, 2), started.records(), "cut at " + length);
             LogCut cut = started.log().cut();
@@ -86,7 +89,7 @@ class RecoveryTest {
 
     @Test
     void anEndOfOtherBytesIsCut() throws IOException {
-        ForgetfulDisk whole = new ForgetfulDisk();
+        PowerLossDisk whole = new PowerLossDisk();
         TestLog.start(whole).append(20, 2);
         for (byte[] end : List.of(new byte[1], new byte[3], new byte[4], new byte[5000], "garbage".getBytes())) {
             Started started = TestLog.start(disk(whole.bytes(FIRST), end));
@@ -97,27 +100,27 @@ class RecoveryTest {
 
     @Test
     void damageInAnEarlierFileStopsTheStart() throws IOException {
-        ForgetfulDisk whole = new ForgetfulDisk();
+        PowerLossDisk whole = new PowerLossDisk();
         TestLog.start(whole).append(400, 5); // files with seqs 1-2, 3-4 and 5
         String second = LogFormat.logName(3);
         // The last record of the file, with nothing behind it in the file, and the one before it.
         for (int record = 0; record < 2; record++) {
             int offset = HEADER + record * 445;
-            ForgetfulDisk disk = whole.afterProcessCrash();
+            PowerLossDisk disk = whole.afterProcessCrash();
             byte[] bytes = whole.bytes(second);
             bytes[offset + 200]++;
             disk.put(second, bytes);
             assertStops(disk, second, offset, 3 + record);
         }
         // Cut inside a record, and exactly between two: then the next file starts too late.
-        ForgetfulDisk torn = whole.afterProcessCrash();
+        PowerLossDisk torn = whole.afterProcessCrash();
         torn.put(second, Arrays.copyOf(whole.bytes(second), HEADER + 445 + 100));
         assertStops(torn, second, HEADER + 445, 4);
-        ForgetfulDisk shorter = whole.afterProcessCrash();
+        PowerLossDisk shorter = whole.afterProcessCrash();
         shorter.put(second, Arrays.copyOf(whole.bytes(second), HEADER + 445));
         assertStops(shorter, LogFormat.logName(5), 0, 4);
         // Its header.
-        ForgetfulDisk header = whole.afterProcessCrash();
+        PowerLossDisk header = whole.afterProcessCrash();
         byte[] bytes = whole.bytes(second);
         bytes[30]++;
         header.put(second, bytes);
@@ -126,7 +129,7 @@ class RecoveryTest {
 
     @Test
     void aFileBeforeAnUnfinishedOneIsAnEarlierFile() throws IOException {
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         TestLog.start(disk).append(20, 2);
         disk.put(LogFormat.logName(3), new byte[10]); // its creation was interrupted
         byte[] good = disk.bytes(FIRST);
@@ -143,22 +146,22 @@ class RecoveryTest {
 
     @Test
     void aMissingFileStopsTheStart() throws IOException {
-        ForgetfulDisk whole = new ForgetfulDisk();
+        PowerLossDisk whole = new PowerLossDisk();
         TestLog.start(whole).append(400, 6);
-        ForgetfulDisk noFirst = whole.afterProcessCrash();
+        PowerLossDisk noFirst = whole.afterProcessCrash();
         noFirst.delete(FIRST);
         assertStops(noFirst, LogFormat.logName(3), 0, 1);
-        ForgetfulDisk noSecond = whole.afterProcessCrash();
+        PowerLossDisk noSecond = whole.afterProcessCrash();
         noSecond.delete(LogFormat.logName(3));
         assertStops(noSecond, LogFormat.logName(5), 0, 3);
-        ForgetfulDisk renamed = whole.afterProcessCrash();
+        PowerLossDisk renamed = whole.afterProcessCrash();
         renamed.rename(LogFormat.logName(5), LogFormat.logName(7));
         assertStops(renamed, LogFormat.logName(7), 0, 7);
     }
 
     /** Records 1 and 2 were synced before 3 was encoded, and 3 says so. */
     private static byte[] twoSyncedAndAThird() throws IOException {
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         Started started = TestLog.start(disk, ONE_FILE);
         started.append(20, 2);
         started.writer().sync();
@@ -182,7 +185,7 @@ class RecoveryTest {
     /** A power failure can lose one page of a batch and keep the next: a valid record behind a bad one proves nothing. */
     @Test
     void aHoleInABatchThatWasNeverSyncedIsCut() throws IOException {
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         Started started = TestLog.start(disk, ONE_FILE);
         started.append(20, 2);
         started.writer().sync();
@@ -217,7 +220,7 @@ class RecoveryTest {
      * @param value makes the value, for the header of the file it will stand in
      */
     private static byte[] interruptedWriteOf(byte[] synced, Function<SegmentHeader, byte[]> value, int missing) throws IOException {
-        ForgetfulDisk disk = disk(synced);
+        PowerLossDisk disk = disk(synced);
         LogWriter writer = TestLog.start(disk, ONE_FILE).writer();
         writer.append(new Rec(3, 1003, 1, value.apply(TestLog.headerOf(disk.bytes(FIRST)))));
         writer.flush();
@@ -322,12 +325,12 @@ class RecoveryTest {
      * @param later how much later than the old records the new ones are
      */
     private static byte[] oldThirdRecordBehindTheNewSecond(long later, long synced) throws IOException {
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         TestLog.start(disk, ONE_FILE).append(20, 1);
         byte[] first = disk.bytes(FIRST);
         byte[] oldThird = TestLog.raw(TestLog.headerOf(first), 1, 3, 1003, synced, 1, new byte[20]);
 
-        ForgetfulDisk next = disk.afterProcessCrash();
+        PowerLossDisk next = disk.afterProcessCrash();
         LogWriter writer = TestLog.start(next, ONE_FILE).writer();
         writer.append(new Rec(2, 1003 + later, 1, new byte[20]));
         writer.flush();
@@ -355,7 +358,7 @@ class RecoveryTest {
 
     @Test
     void everyFileHasAValueOfItsOwn() throws IOException {
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         Set<Long> values = new HashSet<>();
         int files = 0;
         for (int start = 0; start < 4; start++) {
@@ -373,14 +376,14 @@ class RecoveryTest {
     /** A new file whose header was not synced can show the block of a deleted log file, which begins with a whole header. */
     @Test
     void theHeaderOfADeletedFileInANewOneIsAnInterruptedCreation() throws IOException {
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         TestLog.start(disk).append(400, 2);
         SegmentHeader first = TestLog.headerOf(disk.bytes(FIRST));
         LogIdentity other = new LogIdentity(1, 2, 3);
         for (SegmentHeader left : List.of(first, // of a file with another first seq
                 new SegmentHeader(3, 500, first.log(), 9), // of the same name, from before a cut
                 new SegmentHeader(3, 1002, other, 9))) { // of another log
-            ForgetfulDisk next = disk.afterProcessCrash();
+            PowerLossDisk next = disk.afterProcessCrash();
             next.put(LogFormat.logName(3), left.encode().array());
             Started started = TestLog.start(next);
             assertEquals(TestLog.records(400, 2), started.records());
@@ -388,7 +391,7 @@ class RecoveryTest {
             assertEquals(TestLog.records(400, 4), TestLog.start(next.afterProcessCrash()).records());
         }
         // As the only file: the log begins again.
-        ForgetfulDisk alone = disk(new SegmentHeader(7, 1000, other, 9).encode().array());
+        PowerLossDisk alone = disk(new SegmentHeader(7, 1000, other, 9).encode().array());
         TestLog.start(alone).append(400, 1);
         assertEquals(TestLog.records(400, 1), TestLog.start(alone.afterProcessCrash()).records());
     }
@@ -397,7 +400,7 @@ class RecoveryTest {
 
     @Test
     void recordsThatNeverReachedTheDiskAreWrittenAgain() throws IOException {
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         Started started = TestLog.start(disk, ONE_FILE);
         started.append(10_000, 2);
         started.writer().sync();
@@ -406,7 +409,7 @@ class RecoveryTest {
         assertThrows(IOException.class, started.writer()::sync);
 
         // Only the process restarts: 3 and 4 can be read, but they are in the system's memory only, and it thinks they are written.
-        ForgetfulDisk restarted = disk.afterProcessCrash();
+        PowerLossDisk restarted = disk.afterProcessCrash();
         Started second = TestLog.start(restarted, ONE_FILE);
         assertEquals(TestLog.records(10_000, 4), second.records());
         second.append(10_000, 1);
@@ -418,11 +421,11 @@ class RecoveryTest {
 
     @Test
     void whatAnInterruptedRewriteLeftIsRemoved() throws IOException {
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         TestLog.start(disk).append(20, 2);
         disk.put(LogFormat.temporaryName(FIRST), new byte[70]);
         disk.put("notes.tmp", new byte[7]); // not ours
-        ForgetfulDisk next = disk.afterProcessCrash();
+        PowerLossDisk next = disk.afterProcessCrash();
         next.usableBytes(HEADER + 2 * 65 - 70); // enough once the old copy is gone
         assertEquals(TestLog.records(20, 2), TestLog.start(next).records());
         assertEquals(List.of("notes.tmp", FIRST), next.list());
@@ -430,9 +433,9 @@ class RecoveryTest {
 
     @Test
     void withoutRoomForTheCopyTheStartIsRefused() throws IOException {
-        ForgetfulDisk disk = new ForgetfulDisk();
+        PowerLossDisk disk = new PowerLossDisk();
         TestLog.start(disk).append(20, 2);
-        ForgetfulDisk full = disk.afterProcessCrash();
+        PowerLossDisk full = disk.afterProcessCrash();
         full.usableBytes(100);
         RecordingDisk recording = new RecordingDisk(full);
         StartRefusedException refused = assertThrows(StartRefusedException.class, () -> TestLog.start(recording));
@@ -459,16 +462,16 @@ class RecoveryTest {
 
     @Test
     void theNextStartIsRightAfterAStopAtAnyCall() throws IOException {
-        FailingDisk counting = new FailingDisk(new ForgetfulDisk(), 0, Fault.STOP);
+        FailingDisk counting = new FailingDisk(new PowerLossDisk(), 0, Fault.STOP);
         assertEquals(13, run(counting, new long[1]));
         for (Fault fault : List.of(Fault.STOP, Fault.STOP_HALF_WAY)) {
             for (int call = 1; call <= counting.calls(); call++) {
                 String where = fault + " at call " + call;
-                ForgetfulDisk disk = new ForgetfulDisk();
+                PowerLossDisk disk = new PowerLossDisk();
                 FailingDisk stopping = new FailingDisk(disk, call, fault);
                 long[] synced = {0};
                 assertThrows(ProcessStopped.class, () -> run(stopping, synced), where);
-                for (ForgetfulDisk next : List.of(disk.afterProcessCrash(), disk.afterPowerLoss())) {
+                for (PowerLossDisk next : List.of(disk.afterProcessCrash(), disk.afterPowerLoss())) {
                     Started started = TestLog.start(next);
                     int found = started.records().size();
                     assertEquals(TestLog.records(400, found), started.records(), where);
@@ -485,7 +488,7 @@ class RecoveryTest {
     /** The system may put a renamed or deleted name on the disk without being asked, so both must be fine. */
     @Test
     void aStoppedStartCanBeRepeatedAtAnyCall() throws IOException {
-        ForgetfulDisk before = new ForgetfulDisk();
+        PowerLossDisk before = new PowerLossDisk();
         TestLog.start(before).append(400, 5);
         byte[] last = before.bytes(LogFormat.logName(5));
         before.put(LogFormat.logName(5), Arrays.copyOf(last, last.length - 1)); // seq 5 is torn
@@ -494,10 +497,10 @@ class RecoveryTest {
         TestLog.start(counting);
         assertTrue(counting.calls() >= 6, "calls: " + counting.calls());
         for (int call = 1; call <= counting.calls(); call++) {
-            ForgetfulDisk disk = before.afterProcessCrash();
+            PowerLossDisk disk = before.afterProcessCrash();
             FailingDisk stopping = new FailingDisk(disk, call, Fault.STOP_HALF_WAY);
             assertThrows(ProcessStopped.class, () -> TestLog.start(stopping));
-            for (ForgetfulDisk next : List.of(disk.afterProcessCrash(), disk.afterPowerLoss())) {
+            for (PowerLossDisk next : List.of(disk.afterProcessCrash(), disk.afterPowerLoss())) {
                 assertEquals(TestLog.records(400, 4), TestLog.start(next).records(), "stopped at call " + call);
             }
         }

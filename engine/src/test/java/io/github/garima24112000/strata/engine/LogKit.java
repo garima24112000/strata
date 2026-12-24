@@ -3,7 +3,7 @@ package io.github.garima24112000.strata.engine;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.garima24112000.strata.storage.ForgetfulDisk;
+import io.github.garima24112000.strata.faults.PowerLossDisk;
 import io.github.garima24112000.strata.storage.LogSettings;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -35,8 +35,8 @@ final class LogKit {
     }
 
     /** A disk with a log of these records in one file. */
-    static ForgetfulDisk disk(List<CommitRecord> records) throws IOException {
-        LogOnTestDisk log = new LogOnTestDisk(new ForgetfulDisk(), ONE_FILE, LogOnTestDisk.NO_LIMIT, UnaryOperator.identity());
+    static PowerLossDisk disk(List<CommitRecord> records) throws IOException {
+        LogOnTestDisk log = new LogOnTestDisk(new PowerLossDisk(), ONE_FILE, LogOnTestDisk.NO_LIMIT, UnaryOperator.identity());
         append(log, records);
         return log.disk.afterProcessCrash();
     }
@@ -53,17 +53,17 @@ final class LogKit {
         assertTrue(records.isEmpty() || recorder.lastCommitted == records.getLast().seq(), () -> recorder.reports.toString());
     }
 
-    static String firstFile(ForgetfulDisk disk) {
+    static String firstFile(PowerLossDisk disk) {
         return disk.list().stream().filter(name -> name.endsWith(".log")).findFirst().orElseThrow();
     }
 
-    static DurableLog recover(ForgetfulDisk disk, StartState base) throws IOException {
+    static DurableLog recover(PowerLossDisk disk, StartState base) throws IOException {
         DurableLog log = DurableLog.openIn(disk, ONE_FILE, LogLimits.of(LogLevel.ALWAYS, LogOnTestDisk.NO_LIMIT), LogClock.SYSTEM, base, warning -> { });
         assertEquals("", log.state().store().check());
         return log;
     }
 
-    static DurableLog recover(ForgetfulDisk disk) throws IOException {
+    static DurableLog recover(PowerLossDisk disk) throws IOException {
         return recover(disk, StartState.empty());
     }
 

@@ -788,3 +788,10 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - The header grows from 64 to 72 bytes. Its 4 reserved bytes would have held only 32 bits.
 - An empty last file whose header does not fit its place counts as an interrupted creation: a freed block of a log file begins with a whole header ([journal](journal.md), step 7.2).
 - Alternatives considered: one value for each start (two files of one start would share it, and Section 8 deletes files while the server runs); mixing the value into the key of the tag (free, but not how SipHash is meant to be used).
+
+### 2026-12-24 · Step 7.2 · The module faults may depend on storage
+- Decision: the table of permitted dependencies (step 1.1) now has faults → storage. All test disks live in `faults`; the tests of `storage` and `engine`, and `engine`'s fixtures, use it. `verifyModuleGraph` still refuses
+  `faults` on a production runtime classpath.
+- `SecretForms` stays in `storage`'s test fixtures: it reads a file's header, which only the package `storage` can.
+- Why: planned in step 1.1 and accepted with ADR-005: one place for test disks, and one idea of what a power failure is.
+- Alternatives considered: keeping the disks in `storage`'s fixtures (ADR-004's first plan).
