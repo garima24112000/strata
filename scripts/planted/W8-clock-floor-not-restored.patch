@@ -1,12 +1,12 @@
 diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java b/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
 --- a/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
 +++ b/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
-@@ -60,7 +60,7 @@ public record DurableLog(StartState state, CommitStage stage, long records) {
+@@ -64,7 +64,7 @@ public record DurableLog(StartState state, CommitStage stage, long records) {
                          + cut.offset() + ", from seq " + cut.seq() + " on): " + cut.reason()
                          + ". A write that was interrupted leaves this");
              }
 -            StartState state = new StartState(base.store(), opened.lastSeq(), Math.max(base.lastTime(), opened.lastTime()));
 +            StartState state = new StartState(base.store(), opened.lastSeq(), base.lastTime());
              ready = true;
-             return new DurableLog(state, new LogCommitStage(opened.writer(), directory, maxLogBytes, warnings), opened.records());
-         } finally {
+             return new DurableLog(state, new LogCommitStage(opened.writer(), directory, limits, clock, warnings),
+                     opened.records());

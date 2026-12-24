@@ -1,0 +1,20 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java b/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
+@@ -203,7 +203,6 @@ public final class LogWriter implements Closeable {
+ 
+     private void startNextFile() throws IOException {
+         drain();
+-        syncing.lock(); // a sync that is running uses the old file
+         try {
+             forceWritten();
+             boolean ready = false;
+@@ -222,7 +221,7 @@ public final class LogWriter implements Closeable {
+                 }
+             }
+         } finally {
+-            syncing.unlock();
++            // nothing to give back
+         }
+     }
+ 

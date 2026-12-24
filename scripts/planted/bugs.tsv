@@ -115,3 +115,9 @@ W7	W7-replay-applies-what-the-store-has.patch	:engine:test	RecoveryTest.replayOv
 W8	W8-clock-floor-not-restored.patch	:engine:test	RecoveryExpiryTest.recordTimesNeverDecreaseAcrossRestart	fail	The clock floor is not restored after a restart
 W9	W9-replay-skips-an-expired-put.patch	:engine:test	RecoveryExpiryTest.replayAppliesAnExpiredPut	fail	Replay skips a Put whose expiry has passed
 W18	W18-short-write-taken-as-complete.patch	:engine:test	LogStageTest.aShortWriteIsCompleted	fail	A short write is taken as complete
+W12	W12-gate-does-not-check-the-bytes.patch	:engine:test	EverysecLimitTest.unsyncedBytesNeverExceedTheLimitOnAStalledDisk	fail	The gate does not check how many acknowledged bytes are not synced
+W13	W13-gate-does-not-check-the-age.patch	:engine:test	EverysecLimitTest.newWritesStopAtTStop	fail	The gate does not check how old the oldest unsynced write is
+W14	W14-durable-point-read-after-the-sync.patch	:engine:test	EverysecLimitTest.aRecordWrittenDuringASyncIsNotCountedAsSynced	fail	What was written during a sync counts as synced by it
+W15	W15-failed-sync-under-everysec-only-logged.patch	:engine:test	LogFailureTest.aFailedSyncUnderEverysecStopsTheNode	fail	Under everysec a failed sync is only logged
+W19	W19-everysec-reports-before-the-write.patch	:server:test	CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill	fail	Under everysec a write is acknowledged 5 ms before it is written
+W22	W22-new-file-does-not-wait-for-a-sync.patch	:storage:test	LogWriterThreadsTest.aNewFileWaitsForARunningSync	fail	A new log file is started while the other thread syncs the old one

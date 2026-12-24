@@ -1,27 +1,19 @@
 diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java b/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
 --- a/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
 +++ b/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
-@@ -86,14 +86,12 @@ final class LogCommitStage implements CommitStage {
-                 LockSupport.park(this);
-                 continue;
-             }
--            long last;
-             try {
--                last = writeBatch();
-+                writeBatch();
-             } catch (Throwable e) { // also a bug: the thread must not end without a report
-                 fail(first.seq(), e);
-                 return;
-             }
--            listener.committedThrough(last);
-         }
-     }
- 
-@@ -115,6 +113,7 @@ final class LogCommitStage implements CommitStage {
-             bytes += size;
+@@ -168,6 +168,7 @@ final class LogCommitStage implements CommitStage {
          }
          writer.flush();
-+        listener.committedThrough(last);
-         writer.sync();
-         return last;
-     }
+         if (!everysec || largerThanTheGate) {
++            listener.committedThrough(writer.written().seq());
+             writer.sync();
+         }
+         return writer.written();
+@@ -225,7 +226,6 @@ final class LogCommitStage implements CommitStage {
+             if (first || moreThanHalf()) {
+                 syncDue.signal();
+             }
+-            listener.committedThrough(through.seq());
+             return true;
+         } finally {
+             lock.unlock();

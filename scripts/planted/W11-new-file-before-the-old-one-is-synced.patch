@@ -1,11 +1,11 @@
 diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java b/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
 --- a/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
 +++ b/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
-@@ -143,7 +143,6 @@ public final class LogWriter implements Closeable {
- 
-     private void startNextFile() throws IOException {
+@@ -205,7 +205,6 @@ public final class LogWriter implements Closeable {
          drain();
--        syncWritten();
-         StorageFile next = createSegment(directory, new SegmentHeader(lastSeq + 1, lastTime, log));
-         StorageFile previous = file;
-         file = next;
+         syncing.lock(); // a sync that is running uses the old file
+         try {
+-            forceWritten();
+             boolean ready = false;
+             try {
+                 StorageFile next = createSegment(directory, new SegmentHeader(lastSeq + 1, lastTime, log));

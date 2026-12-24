@@ -8,5 +8,5 @@ diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/Write
 -            file = rewrite(last.name(), goodBytes, reader.fileChecksum());
 +            file = directory.open(last.name());
          }
+         int files = Math.max(1, segments.size() - (unfinished == null ? 0 : 1));
          LogWriter writer =
-                 new LogWriter(directory, log, settings, file, earlierBytes, goodBytes, reader.lastSeq(), reader.lastTime());

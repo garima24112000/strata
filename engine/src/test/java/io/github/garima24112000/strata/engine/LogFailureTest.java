@@ -125,7 +125,7 @@ class LogFailureTest {
             log.advance(Duration.ofSeconds(1));
             await("the sync fails", () -> log.gate.calls() == before + 1);
             await("the executor hears of it, or the log says that it goes on", () -> h.failurePoint() != 0 || log.info().durableSeq() != 0
-                    || log.gate.calls() > before + 1 || log.warnings.size() > 1);
+                    || log.gate.calls() > before + 1 || log.warnings.stream().anyMatch(line -> !line.contains("no writes are accepted")));
             assertEquals(3, h.failurePoint(), log.warnings.toString());
             c.send(set("c", "3"), get("a"), get("b"));
             c.awaitReplies(5, Harness.LIMIT);

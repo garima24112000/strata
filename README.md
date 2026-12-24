@@ -27,14 +27,14 @@ connection gets in each turn (64 commands, 256 replies, 16 KiB read, 64 KiB writ
 from measurements in the [results log](results/results-log.md). The default was chosen from
 `redis-benchmark` measurements of both, by a rule written before they were taken (ADR-001,
 section 6); the choice compares these two implementations only. A write is answered once
-its log record is synced (`--durability always`, the default). A test kills the server with `kill -9` again and again and checks that every
+its log record is synced (`--durability always`, the default), or once it is written (`--durability everysec`). A test kills the server at both levels with `kill -9` again and again and checks that every
 answered write is still there (`CrashHarnessTest`). It is tested with
 `redis-cli`, Jedis and redis-py, and compared byte for byte with a real `redis-server` by `scripts/compat.sh`
 (below), against both connection layers; every difference found is fixed or listed in
 compatibility.md. Array replies are streamed element by element, so a reply larger than the heap
 (an `MGET` naming one 64 MiB value 40 times) is written without being held whole. An `MSET` is one
 write: no reader sees part of it, and a failed commit leaves none of it. A push or a pop stages only what it changes, whatever the list's length, and popped elements are
-sent only after the pop is committed. Planted bugs (112 so far)
+sent only after the pop is committed. Planted bugs (118 so far)
 are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
 about performance or durability.
 
@@ -50,7 +50,8 @@ redis-cli -p 6380                              # in another terminal
 
 It listens on `127.0.0.1:6380` by default, so it does not clash with a local Redis on 6379, and runs
 the event-loop connection layer unless `--server threads` is given; it logs which at start. The log is in the directory `--dir` names, by default `strata-data` in the working directory (with `./gradlew :server:run`, that is `server/`);
-the server creates it, recovers it before it listens, and refuses to start if another server uses it. `--durability none` saves nothing and warns
+the server creates it, recovers it before it listens, and refuses to start if another server uses it. `--durability everysec` answers a write once it is
+written to the log and syncs about once a second; a power failure can then lose acknowledged writes, and when the disk stalls new writes wait (ADR-004, section 6). `--durability none` saves nothing and warns
 about it. Nothing in the log is ever deleted yet: at `--max-log-bytes` (8 GiB) the server accepts no more writes. `--bind ADDRESS` listens elsewhere and logs a warning:
 there is no authentication and no TLS. Stop it with Ctrl-C; replies to commands already received
 are sent first.

@@ -150,12 +150,14 @@ final class LogCommitStage implements CommitStage {
     /** Writes what is queued, up to the size of a batch or of the gate, and syncs it if its report has to wait for that. */
     private LogPosition writeBatch() throws IOException {
         long bytes = 0;
+        boolean largerThanTheGate = false;
         CommitRecord next;
         while ((next = queue.peek()) != null) {
             LogRecord record = EffectCodec.toLog(next);
             long size = LogWriter.bytesOf(record);
             if (bytes == 0) {
                 awaitGate(size);
+                largerThanTheGate = size > limits.maxUnsyncedBytes();
             } else if (bytes + size > BATCH_BYTES || !fits(size)) {
                 break;
             }
@@ -165,7 +167,7 @@ final class LogCommitStage implements CommitStage {
             bytes += size;
         }
         writer.flush();
-        if (!everysec || bytes > limits.maxUnsyncedBytes()) {
+        if (!everysec || largerThanTheGate) {
             writer.sync();
         }
         return writer.written();

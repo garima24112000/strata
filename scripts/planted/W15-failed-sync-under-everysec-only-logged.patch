@@ -1,0 +1,14 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java b/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
+@@ -252,8 +252,8 @@ final class LogCommitStage implements CommitStage {
+             try {
+                 writer.syncWritten();
+             } catch (Throwable e) {
+-                fail(0, "syncing", e);
+-                break;
++                warnings.accept("syncing the log failed: " + e);
++                return;
+             }
+             locked(() -> {
+                 noteStall();

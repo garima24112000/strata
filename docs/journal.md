@@ -1322,3 +1322,21 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix commit: this entry's commit: scripts of up to 65 steps instead of 50. No check was removed or loosened, and nothing is retried.
 - Regression test: the test itself: 3 runs gave 6.60% to 7.26% for this case, and the other cases came up more often too.
 - Planted or real: real (a bug in a test; Strata was correct).
+
+### 2026-12-23 · Step 6.4 · A failure test depended on which commands shared a batch
+- Symptom: `LogFailureEndToEndTest.aFailedSync` failed once, at the check after a simulated process crash: `GET k` gave `new`, not `newer`.
+- How found: the first run of the server's tests with the new commit stage.
+- Minimal reproduction: at 37f6ec9, send the test's `MSET` only after the `SET` before it is being synced. It then fails every time.
+- Root cause: the test, not the server. It sent `SET k new` and `MSET k newer m 1` in one pipeline and expected both in the batch whose sync fails. If the log thread wakes up after the first, the batch is the `SET` alone, the
+  `MSET` is never written, and a restart rightly shows `new`. Step 6.3's code had the same race and always won it.
+- Fix: another client's write keeps the log in a sync until everything is executed, so both commands are one batch; the second sync fails. The expected values are unchanged.
+- Regression test: `LogFailureEndToEndTest.aFailedSync` itself, now without the race.
+- Planted or real: real (a test).
+
+### 2026-12-23 · Step 6.4 · The crash harness never killed the server while it created a file
+- Symptom: with small log files the harness started about 60 files in 10 kills, and not one kill found a file without a record.
+- How found: the harness now counts such kills.
+- Root cause: the kill followed a reply at once. Replies leave when a batch is reported, so every kill hit the same point of the log's work, just after a report.
+- Fix: a random wait of up to 20 ms before the kill, and files of 500 bytes. The next two runs had 14 such kills out of 40.
+- Regression test: none; the harness prints the count.
+- Planted or real: real (a gap in a test).

@@ -1,0 +1,20 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java b/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
+@@ -188,7 +188,6 @@ public final class LogWriter implements Closeable {
+         if (syncFailed) {
+             throw new IllegalStateException("a sync of the log has failed; none is tried again until a restart");
+         }
+-        LogPosition through = written; // before the sync: what is written while it runs may not be covered
+         boolean ready = false;
+         try {
+             file.force(false);
+@@ -198,7 +197,7 @@ public final class LogWriter implements Closeable {
+                 syncFailed = true;
+             }
+         }
+-        synced = through;
++        synced = written;
+     }
+ 
+     private void startNextFile() throws IOException {

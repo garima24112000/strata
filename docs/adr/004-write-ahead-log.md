@@ -292,7 +292,7 @@ A `kill -9` after step 3 may leave 11 in the log although A got no answer. A pow
 - **Any error ends the log**, also one that is a bug and not the disk's: the batch in hand fails, and the thread reports it before it ends.
 - **After a failure** the stage drops what is submitted until the executor has heard of it. Those writes are behind F, so they fail with it.
 - **Closing** writes and syncs everything submitted, with a limit of 10 s. Then the directory is given up.
-- **`INFO`** shows `persistence:wal`, or `none` with `--durability none`. The other new fields come in step 6.4.
+- **`INFO`** shows `persistence:wal`, or `none` with `--durability none`. The other new fields came in step 6.4; without a log only `durability:none` is shown.
 
 **In one line each**
 
@@ -564,7 +564,8 @@ The manifest will store the highest record time (ADR-009, section 1), because af
 **One cycle:** start the server on a directory, run a mixed load from several connections, `kill -9` it at a random moment, start it again, read every key back, and check. The next cycle goes on in the same directory.
 
 - **Load:** 8 connections over few keys: `SET` with and without expiry, `MSET`, `DEL`, counters, `EXPIRE`, `PERSIST`, pushes, pops, `HSET`, `HDEL`, and reads. Every value is a unique id.
-- **The kill** comes after a random number of replies, not after a random time, so a slow machine does not change what is tested.
+- **The kill** comes after a random number of replies, not after a random time, so a slow machine does not change what is tested. Since step 6.4 a random wait of up to 20 ms follows: a reply
+  leaves at a fixed point of the log's work, and without the wait nearly every kill hit the point just after it and none hit the creation of a file.
 - **What is checked**
   1. Every write a client got OK for is present: P is at least the highest OK seq, where P is `last_assigned_seq` after the restart.
   2. The state equals the model after exactly the writes up to P. It is a seq prefix, and no `MSET` is half there.
@@ -619,6 +620,7 @@ There is no hosted CI, so "nightly" means that script, started by hand or by a l
 | W19 | `everysec` reports before the write, with a delay between them | `CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill` |
 | W20 | A second server may open the same directory | `LogDirectoryTest.aSecondServerIsRefused` |
 | W21 | The tag is not checked | `RecoveryTest.aForgedRecordInsideAValueIsCutNotDamage` |
+| W22 | A new file does not wait for the other thread's sync of the old one (added in step 6.4) | `LogWriterThreadsTest.aNewFileWaitsForARunningSync` |
 
 W19 checks the harness itself. More tests, by layer:
 
