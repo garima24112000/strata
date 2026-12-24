@@ -16,7 +16,7 @@ def test_info(r, key):
     r.set(key(), 1, ex=100)
     info = r.info()
     assert info["server_name"] == "strata"
-    assert info["persistence"] == "none"
+    assert info["persistence"] == "wal"  # the default level keeps every write in the log
     assert info["read_only"] == 0
     assert "redis_version" not in info
     assert info["db0"]["keys"] == r.dbsize()
