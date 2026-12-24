@@ -6,7 +6,7 @@ restart rebuilds the state.
 - Status: Accepted (2026-12-23, approved by the owner with one change: the log id in every record's checksum, sections 1 and 8; the
   keyed tag was added the same day by the owner's decision)
 - Date: 2026-12-23
-- Step: 6.1 (design); 6.2 (log id in the checksum, accepted); 6.3 (keyed tag in every record); 6.4 (threads of `everysec`, section 6); built in steps 6.2 to 6.5. The flush checkpoint (B4) is added here in Section 8
+- Step: 6.1 (design); 6.2 (log id in the checksum, accepted); 6.3 (keyed tag in every record); 6.4 (threads of `everysec`, section 6; four points accepted by the owner, step 6.5); built in steps 6.2 to 6.5. The flush checkpoint (B4) is added here in Section 8
 - Issues: B3 (byte limit and time target). Builds on B2 (ADR-003). B4 stays open for Section 8
 
 ## Context
@@ -393,6 +393,9 @@ After a failure there are no more alerts: `read_only` says it.
 
 **Settled while building (step 6.4)**
 
+- **Accepted by the owner (step 6.5):** T_stop is checked twice, before the write and before the report; after a long stall a second sync may be needed to open the gate; the alert also covers
+  a hanging write or change of file, at both levels; and the line after a failure, below.
+- **A change of file syncs the old file once more,** also under `always`, where it is already synced: one extra sync for each 64 MiB of log. Leaving it out is a candidate for Section 15 (owner, step 6.5).
 - **After a failure under `everysec`** a second line in the server log says whether everything acknowledged is synced, or from which seq to which it may be lost in a power failure.
 - **Under `always`** the byte counts and ages in `INFO` are 0, because they are about acknowledged writes. `log_stalled` works at both levels.
 - **`max_unsynced_bytes`** is the highest value seen since the start, not the limit.

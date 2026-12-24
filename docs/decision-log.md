@@ -757,3 +757,18 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Decision (owner, 2026-12-23): the size at which a new log file starts can be set in code. The crash harness sets 500 bytes, so that kills also land while a file is being created. The production command line has no such option.
 - Why: with 64 MiB the harness never reached a second file, so only simulated stops covered that moment.
 - Alternatives considered: writing 64 MiB in each cycle (slow, and the kill would still rarely hit the change).
+
+### 2026-12-23 · Step 6.5 · Four points of `everysec` settled while building it
+- Decision (owner, 2026-12-23), all in [ADR-004](adr/004-write-ahead-log.md), section 6:
+  1. T_stop is checked before a write and again before its acknowledgement.
+  2. After a long stall the gate may need a second sync to open.
+  3. The alert also covers a write or a change of file that hangs, at both levels.
+  4. After a failure a second log line says whether everything acknowledged is synced, or which seqs a power failure can lose.
+- Why: a `write` can itself hang on a stalled disk and return after T_stop; the first sync covers only what was written before it began; under `always` nothing acknowledged is
+  unsynced, so an alert about ages alone would stay silent; and after a failure the operator needs to know what is at risk.
+- Alternatives considered: checking T_stop only before the write (it would acknowledge records whose write took longer than T_stop).
+
+### 2026-12-23 · Step 6.5 · The extra sync at a change of file waits for Section 15
+- Decision (owner, 2026-12-23): the old file is always synced before a new one starts, also under `always`, where it is already synced. Leaving that sync out is a candidate for Section 15's
+  profiled optimizations, beside the hash without loops.
+- Why: it is one sync for each 64 MiB of log, and the rule "only the last file can hold unsynced records" stays in one place, without a case for each level.
