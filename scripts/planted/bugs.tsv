@@ -121,3 +121,4 @@ W14	W14-durable-point-read-after-the-sync.patch	:engine:test	EverysecLimitTest.a
 W15	W15-failed-sync-under-everysec-only-logged.patch	:engine:test	LogFailureTest.aFailedSyncUnderEverysecStopsTheNode	fail	Under everysec a failed sync is only logged
 W19	W19-everysec-reports-before-the-write.patch	:server:test	CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill	fail	Under everysec a write is acknowledged 5 ms before it is written
 W22	W22-new-file-does-not-wait-for-a-sync.patch	:storage:test	LogWriterThreadsTest.aNewFileWaitsForARunningSync	fail	A new log file is started while the other thread syncs the old one
+W23	W23-close-on-a-stalled-disk-tells-nobody.patch	:server:test	StalledShutdownTest.waitingClientsAreToldAndTheNextStartIsRight	fail	Stopping on a stalled disk gives up without failing the writes that are left
