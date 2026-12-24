@@ -1,12 +1,12 @@
 diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java b/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
 --- a/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
 +++ b/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
-@@ -74,14 +74,18 @@ final class SegmentReader {
+@@ -73,14 +73,18 @@ final class SegmentReader {
          fileChecksum.reset();
          fileChecksum.update(header.encode());
  
--        Bad bad = readRecords(name, file, size, header.log());
-+        Bad bad = readRecords(name, file, size, header.log(), LogFormat.HEADER_BYTES);
+-        Bad bad = readRecords(name, file, size, header);
++        Bad bad = readRecords(name, file, size, header, LogFormat.HEADER_BYTES);
          if (bad == null) {
              return null;
          }
@@ -18,18 +18,19 @@ diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/Segme
 +            readFully(file, length, bad.offset());
 +            long next = bad.offset() + LogFormat.LENGTH_BYTES + length.getInt(0) + LogFormat.END_BYTES;
 +            lastSeq++;
-+            readRecords(name, file, size, header.log(), next);
++            readRecords(name, file, size, header, next);
 +            return null;
          }
          LaterRecordSearch.Found later =
-                 new LaterRecordSearch(file, size, bad.offset(), seq, lastTime, header.log(), buffer).find();
-@@ -102,10 +106,10 @@ final class SegmentReader {
+                 new LaterRecordSearch(file, size, bad.offset(), seq, lastTime, header, buffer).find();
+@@ -101,11 +105,11 @@ final class SegmentReader {
      }
  
      /** Returns null at a clean end of the file. */
--    private Bad readRecords(String name, StorageFile file, long size, LogIdentity log) throws IOException {
+-    private Bad readRecords(String name, StorageFile file, long size, SegmentHeader header) throws IOException {
++    private Bad readRecords(String name, StorageFile file, long size, SegmentHeader header, long from) throws IOException {
+         RecordTag tag = new RecordTag(header);
 -        long bufferAt = LogFormat.HEADER_BYTES; // the file offset of the buffer's first byte
-+    private Bad readRecords(String name, StorageFile file, long size, LogIdentity log, long from) throws IOException {
 +        long bufferAt = from; // the file offset of the buffer's first byte
          int filled = 0;
 -        long offset = LogFormat.HEADER_BYTES;

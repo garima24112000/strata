@@ -126,7 +126,7 @@ class SegmentTest {
         ByteBuffer bytes = ByteBuffer.wrap(disk.bytes(LogFormat.logName(1)));
         long[] synced = new long[4];
         for (int i = 0; i < 4; i++) {
-            synced[i] = bytes.getLong(64 + i * 55 + 4 + 17);
+            synced[i] = bytes.getLong(TestLog.HEADER + i * 55 + 4 + 17);
         }
         assertEquals(List.of(0L, 0L, 1L, 3L), Arrays.stream(synced).boxed().toList());
     }

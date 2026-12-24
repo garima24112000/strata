@@ -8,10 +8,26 @@ import java.util.zip.CRC32C;
 
 /** Opens the log of a directory: reads it, repairs its end, and gives the place to go on writing (ADR-004, section 8). */
 public final class WriteAheadLog {
-    /** A log file and its header; the header is null if the file's creation was interrupted. */
+    /** A log file and its header; the header is null if it is not a whole one, which only an empty last file may have. */
     private record Segment(String name, long size, SegmentHeader header) {
         long firstSeq() {
             return LogFormat.firstSeqOf(name);
+        }
+
+        boolean isEmpty() {
+            return size <= LogFormat.HEADER_BYTES;
+        }
+
+        /**
+         * For the last file: false if it is empty and does not have the header it was created with, because its creation was
+         * interrupted. A whole header may be there all the same: a power failure can leave the freed block of a deleted
+         * log file in a new one (ADR-005, section 1). Such a file has never held a record.
+         *
+         * @param before the file before it, or null
+         */
+        boolean canBeUsed(Segment before, long lastTime) {
+            return !isEmpty() || header != null && header.firstSeq() == firstSeq() && header.timeFloor() == lastTime
+                    && (before == null || header.log().equals(before.header().log()));
         }
     }
 
@@ -46,7 +62,7 @@ public final class WriteAheadLog {
         Segment unfinished = null;
         for (int i = 0; i < segments.size(); i++) {
             Segment segment = segments.get(i);
-            if (segment.header() == null) {
+            if (i == segments.size() - 1 && !segment.canBeUsed(last, reader.lastTime())) {
                 reader.checkStart(segment.name(), segment.firstSeq());
                 unfinished = segment;
             } else {
@@ -69,19 +85,19 @@ public final class WriteAheadLog {
         if (unfinished != null) {
             directory.delete(unfinished.name());
         }
-        LogIdentity log;
+        SegmentHeader header;
         StorageFile file;
         if (last == null) {
-            log = LogIdentity.random();
-            file = LogWriter.createSegment(directory, new SegmentHeader(1, 0, log));
+            header = SegmentHeader.forNewFile(1, 0, LogIdentity.random());
+            file = LogWriter.createSegment(directory, header);
             goodBytes = LogFormat.HEADER_BYTES;
         } else {
-            log = last.header().log();
-            file = rewrite(last.name(), goodBytes, reader.fileChecksum());
+            header = SegmentHeader.forNewFile(last.firstSeq(), last.header().timeFloor(), last.header().log());
+            file = rewrite(last.name(), header, goodBytes, reader.fileChecksum());
         }
         int files = Math.max(1, segments.size() - (unfinished == null ? 0 : 1));
         LogWriter writer =
-                new LogWriter(directory, log, settings, file, files, earlierBytes, goodBytes, reader.lastSeq(), reader.lastTime());
+                new LogWriter(directory, header, settings, file, files, earlierBytes, goodBytes, reader.lastSeq(), reader.lastTime());
         return new OpenedLog(writer, reader.lastSeq(), reader.lastTime(), reader.records(), cut);
     }
 
@@ -91,7 +107,7 @@ public final class WriteAheadLog {
         for (int i = 0; i < names.size(); i++) {
             Segment segment = readHeader(names.get(i), i == names.size() - 1);
             SegmentHeader header = segment.header();
-            if (header != null) {
+            if (i < names.size() - 1 || !segment.isEmpty()) { // an empty last one is looked at in canBeUsed
                 if (header.firstSeq() != segment.firstSeq()) {
                     throw new DamagedLogException(segment.name(), 0, segment.firstSeq(),
                             "its header says that it starts at seq " + header.firstSeq());
@@ -146,18 +162,25 @@ public final class WriteAheadLog {
      * Copies the good bytes of the last file into a new file that takes its place. This cuts an interrupted write, and it
      * puts records on the disk that so far could only be read from the system's memory: after a failed sync the system
      * may count them as written (ADR-004, section 7).
+     *
+     * <p>The copy is another file, so it has a value of its own in its header, and its records get new tags. The blocks of the
+     * original are free afterwards, and nothing in them can be taken for a record of the copy.
      */
-    private StorageFile rewrite(String name, long goodBytes, long expectedChecksum) throws IOException {
+    private StorageFile rewrite(String name, SegmentHeader header, long goodBytes, long expectedChecksum) throws IOException {
         String temporary = LogFormat.temporaryName(name);
         StorageFile copy = directory.create(temporary);
         boolean ready = false;
         try (StorageFile original = directory.open(name)) {
             CRC32C checksum = new CRC32C();
+            RecordRetagger records = new RecordRetagger(header);
             byte[] buffer = new byte[settings.bufferBytes()];
-            for (long at = 0; at < goodBytes; ) {
+            SegmentReader.readFully(original, ByteBuffer.wrap(buffer, 0, LogFormat.HEADER_BYTES), 0);
+            checksum.update(buffer, 0, LogFormat.HEADER_BYTES);
+            for (long at = LogWriter.writeFully(copy, header.encode(), 0); at < goodBytes; ) {
                 int length = (int) Math.min(buffer.length, goodBytes - at);
                 SegmentReader.readFully(original, ByteBuffer.wrap(buffer, 0, length), at);
                 checksum.update(buffer, 0, length);
+                records.retag(buffer, 0, length);
                 at = LogWriter.writeFully(copy, ByteBuffer.wrap(buffer, 0, length), at);
             }
             if (checksum.getValue() != expectedChecksum) {

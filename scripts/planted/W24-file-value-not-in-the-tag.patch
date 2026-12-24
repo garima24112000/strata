@@ -1,0 +1,11 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/RecordTag.java b/storage/src/main/java/io/github/garima24112000/strata/storage/RecordTag.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/RecordTag.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/RecordTag.java
+@@ -16,7 +16,6 @@ final class RecordTag {
+     /** @param file the header of the file the records are in */
+     RecordTag(SegmentHeader file) {
+         this.log = file.log();
+-        ByteBuffer.wrap(covered).putLong(file.fileValue());
+     }
+ 
+     /** Takes the first {@link LogFormat#START_BYTES} bytes of the next record. */

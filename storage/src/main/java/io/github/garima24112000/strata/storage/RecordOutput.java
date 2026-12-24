@@ -17,17 +17,25 @@ public final class RecordOutput {
     private final ByteBuffer buffer;
     private final Drain drain;
     private final LogIdentity log;
+    /** Of the file the records go to. */
+    private RecordTag tag;
     private final CRC32C checksum = new CRC32C();
-    /** The bytes that the tag covers: the record's start and its checksum. */
-    private final ByteBuffer start = ByteBuffer.allocate(LogFormat.START_BYTES + LogFormat.CHECKSUM_BYTES);
+    private final ByteBuffer start = ByteBuffer.allocate(LogFormat.START_BYTES);
     /** The part of the buffer before this position is already in the checksum, or belongs to an earlier record. */
     private int summedTo;
     private long bytes;
 
-    RecordOutput(int bufferBytes, LogIdentity log, Drain drain) {
+    /** @param file the header of the file the records go to */
+    RecordOutput(int bufferBytes, SegmentHeader file, Drain drain) {
         this.buffer = ByteBuffer.allocateDirect(bufferBytes);
-        this.log = log;
+        this.log = file.log();
+        this.tag = new RecordTag(file);
         this.drain = drain;
+    }
+
+    /** From now on the records go to another file of the same log. Between records only, with nothing buffered. */
+    void startFile(SegmentHeader file) {
+        tag = new RecordTag(file);
     }
 
     /** Bytes that are encoded but not yet written to the file. */
@@ -52,6 +60,7 @@ public final class RecordOutput {
         summedTo = buffer.position();
         start.clear();
         start.putInt(bodyBytes).put(LogFormat.WRITE).putLong(seq).putLong(time).putLong(synced).putInt(count);
+        tag.start(start.array(), 0);
         makeRoom(LogFormat.START_BYTES);
         buffer.put(start.flip());
         bytes = LogFormat.BODY_FIXED_BYTES;
@@ -62,9 +71,8 @@ public final class RecordOutput {
         long body = bytes;
         sumUpToHere();
         int sum = (int) checksum.getValue();
-        start.clear().putInt(LogFormat.START_BYTES, sum);
         putInt(sum);
-        putLong(Long.reverseBytes(log.tag(start.array())));
+        putLong(tag.of(sum));
         summedTo = buffer.position();
         return body;
     }

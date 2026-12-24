@@ -22,19 +22,18 @@ final class LaterRecordSearch {
     private final long size;
     private final long badSeq;
     private final long lastTime;
-    private final LogIdentity log;
+    private final RecordTag tag;
     private final byte[] buffer;
     private final ByteBuffer end = ByteBuffer.allocate(LogFormat.END_BYTES);
-    private final byte[] tagged = new byte[LogFormat.START_BYTES + LogFormat.CHECKSUM_BYTES];
 
-    LaterRecordSearch(StorageFile file, long size, long badOffset, long badSeq, long lastTime, LogIdentity log,
+    LaterRecordSearch(StorageFile file, long size, long badOffset, long badSeq, long lastTime, SegmentHeader header,
             byte[] buffer) {
         this.file = file;
         this.size = size;
         this.badOffset = badOffset;
         this.badSeq = badSeq;
         this.lastTime = lastTime;
-        this.log = log;
+        this.tag = new RecordTag(header);
         this.buffer = buffer;
     }
 
@@ -73,8 +72,7 @@ final class LaterRecordSearch {
     /** @param endOffset where the record's checksum should be, and its tag behind it */
     private boolean tagIsRight(int at, long endOffset) throws IOException {
         SegmentReader.readFully(file, end.clear(), endOffset);
-        System.arraycopy(buffer, at, tagged, 0, LogFormat.START_BYTES);
-        end.get(0, tagged, LogFormat.START_BYTES, LogFormat.CHECKSUM_BYTES);
-        return Long.reverseBytes(end.getLong(LogFormat.CHECKSUM_BYTES)) == log.tag(tagged);
+        tag.start(buffer, at);
+        return tag.of(end.getInt(0)) == end.getLong(LogFormat.CHECKSUM_BYTES);
     }
 }

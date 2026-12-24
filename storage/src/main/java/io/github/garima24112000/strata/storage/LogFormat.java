@@ -6,7 +6,7 @@ import java.util.regex.Pattern;
 /** Names and sizes of the write-ahead log, format version 1 (ADR-004, sections 1 and 2). */
 final class LogFormat {
     static final int VERSION = 1;
-    static final int HEADER_BYTES = 64;
+    static final int HEADER_BYTES = 72;
 
     /** The only record type so far. */
     static final byte WRITE = 1;

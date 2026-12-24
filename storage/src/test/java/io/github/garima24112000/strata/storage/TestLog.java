@@ -12,6 +12,8 @@ import java.util.zip.CRC32C;
 final class TestLog {
     /** Small files and buffers, so that a few records reach every edge. */
     static final LogSettings SMALL = new LogSettings(1000, 1024);
+    /** The size of a file's header, by the table of ADR-004. */
+    static final int HEADER = 72;
 
     private TestLog() {
     }
@@ -133,8 +135,20 @@ final class TestLog {
         return new LogIdentity(header.getLong(32), Long.reverseBytes(header.getLong(40)), Long.reverseBytes(header.getLong(48)));
     }
 
-    /** A record of the log {@code log}, put together by hand from the tables of ADR-004. */
-    static byte[] raw(LogIdentity log, int type, long seq, long time, long synced, int count, byte[] effects) {
+    /** The value in a file's header that is its own. */
+    static long fileValueOf(byte[] file) {
+        return ByteBuffer.wrap(file).getLong(56);
+    }
+
+    /** The header of a file, taken apart by hand. */
+    static SegmentHeader headerOf(byte[] file) {
+        ByteBuffer header = ByteBuffer.wrap(file);
+        return new SegmentHeader(header.getLong(16), header.getLong(24), identityOf(file), fileValueOf(file));
+    }
+
+    /** A record of the file with the header {@code file}, put together by hand from the tables of ADR-004. */
+    static byte[] raw(SegmentHeader file, int type, long seq, long time, long synced, int count, byte[] effects) {
+        LogIdentity log = file.log();
         ByteBuffer out = ByteBuffer.allocate(4 + 29 + effects.length + 4 + 8);
         out.putInt(29 + effects.length).put((byte) type).putLong(seq).putLong(time).putLong(synced).putInt(count);
         out.put(effects);
@@ -142,8 +156,20 @@ final class TestLog {
         checksum.update(ByteBuffer.allocate(8).putLong(0, log.logId()));
         checksum.update(out.array(), 0, out.position());
         out.putInt((int) checksum.getValue());
-        byte[] tagged = ByteBuffer.allocate(37).put(out.array(), 0, 33).putInt((int) checksum.getValue()).array();
+        byte[] tagged = ByteBuffer.allocate(45).putLong(file.fileValue()).put(out.array(), 0, 33).putInt((int) checksum.getValue()).array();
         return out.putLong(Long.reverseBytes(SipHash.hash(log.secret0(), log.secret1(), tagged))).array();
+    }
+
+    /** What a copy of the records in {@code file} must look like in a file with the header {@code target}, put together by hand. */
+    static byte[] copiedTo(SegmentHeader target, byte[] file) {
+        List<byte[]> parts = new ArrayList<>(List.of(target.encode().array()));
+        ByteBuffer in = ByteBuffer.wrap(file);
+        for (int at = HEADER; at < file.length; at += 4 + in.getInt(at) + 12) {
+            byte[] effects = Arrays.copyOfRange(file, at + 33, at + 4 + in.getInt(at));
+            parts.add(raw(target, in.get(at + 4), in.getLong(at + 5), in.getLong(at + 13), in.getLong(at + 21), in.getInt(at + 29),
+                    effects));
+        }
+        return join(parts.toArray(byte[][]::new));
     }
 
     static byte[] join(byte[]... parts) {

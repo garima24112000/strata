@@ -19,7 +19,7 @@ final class LogKit {
 
     /** One file, whatever is written. */
     static final LogSettings ONE_FILE = new LogSettings(1L << 40, 1 << 16);
-    static final int HEADER = 64;
+    static final int HEADER = 72;
 
     /** The records the executor makes of these commands, each executed 1 ms after the one before it. */
     static List<CommitRecord> records(Command... commands) {

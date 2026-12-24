@@ -109,16 +109,16 @@ class LogProperties {
             ForgetfulDisk disk = new ForgetfulDisk();
             TestLog.start(disk, oneFile).append(20, 2);
             String file = TestLog.lastFile(disk);
-            LogIdentity log = TestLog.identityOf(disk.bytes(file));
+            SegmentHeader header = TestLog.headerOf(disk.bytes(file));
             List<byte[]> value = new ArrayList<>(List.of(new byte[60]));
             for (int i = 0; i < matches; i++) {
                 byte[] effects = new byte[5 + random.nextInt(100)];
                 random.nextBytes(effects);
                 // Now and then a field that is right, so that the later rules are reached as well.
-                value.add(TestLog.raw(log, random.nextBoolean() ? 1 : random.nextInt(), random.nextBoolean() ? 4 : random.nextLong(),
+                value.add(TestLog.raw(header, random.nextBoolean() ? 1 : random.nextInt(), random.nextBoolean() ? 4 : random.nextLong(),
                         random.nextLong(), random.nextBoolean() ? 2 : -Math.abs(random.nextLong()), random.nextInt(), effects));
             }
-            byte[] torn = TestLog.raw(log, 1, 3, 1003, 2, 1, TestLog.join(value.toArray(byte[][]::new)));
+            byte[] torn = TestLog.raw(header, 1, 3, 1003, 2, 1, TestLog.join(value.toArray(byte[][]::new)));
             ForgetfulDisk crashed = new ForgetfulDisk();
             crashed.put(file, TestLog.join(disk.bytes(file), Arrays.copyOf(torn, torn.length - 1)));
             TestLog.Started started = TestLog.start(crashed, oneFile);

@@ -162,7 +162,7 @@ class InfoTest {
                 expected.put("oldest_unsynced_ms", always ? "0" : "700");
                 expected.put("max_oldest_unsynced_ms", always ? "0" : "700");
                 expected.put("log_stalled", "0");
-                expected.put("log_bytes", Integer.toString(64 + 64));
+                expected.put("log_bytes", Integer.toString(72 + 64));
                 expected.put("log_segments", "1");
                 Map<String, String> shown = fields(info(c, "persistence"));
                 assertEquals(List.copyOf(expected.entrySet()), List.copyOf(shown.entrySet()));

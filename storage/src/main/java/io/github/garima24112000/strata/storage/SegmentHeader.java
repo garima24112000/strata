@@ -3,25 +3,33 @@ package io.github.garima24112000.strata.storage;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.zip.CRC32C;
 
 /**
- * The first 64 bytes of a log file.
+ * The first {@value LogFormat#HEADER_BYTES} bytes of a log file.
  *
  * @param firstSeq the seq of the first record this file will hold
  * @param timeFloor the highest record time before this file, 0 if none
+ * @param fileValue random, new for every file that is created, also for the copy a start makes of the last one. It is part of
+ *     every record's tag, so a record of another file of this log, in a disk block that was freed and used again, is junk here
  */
-record SegmentHeader(long firstSeq, long timeFloor, LogIdentity log) {
+record SegmentHeader(long firstSeq, long timeFloor, LogIdentity log, long fileValue) {
     private static final byte[] MAGIC = "STRATAWL".getBytes(StandardCharsets.US_ASCII);
     private static final int CHECKSUM_AT = LogFormat.HEADER_BYTES - LogFormat.CHECKSUM_BYTES;
+
+    /** The header of a file that is about to be created. */
+    static SegmentHeader forNewFile(long firstSeq, long timeFloor, LogIdentity log) {
+        return new SegmentHeader(firstSeq, timeFloor, log, new SecureRandom().nextLong());
+    }
 
     ByteBuffer encode() {
         ByteBuffer out = ByteBuffer.allocate(LogFormat.HEADER_BYTES);
         out.put(MAGIC).putInt(LogFormat.VERSION).putInt(LogFormat.HEADER_BYTES);
         out.putLong(firstSeq).putLong(timeFloor).putLong(log.logId());
         out.order(ByteOrder.LITTLE_ENDIAN).putLong(log.secret0()).putLong(log.secret1()).order(ByteOrder.BIG_ENDIAN);
-        out.putInt(0);
+        out.putLong(fileValue).putInt(0);
         out.putInt(checksum(out.array()));
         return out.flip();
     }
@@ -48,8 +56,9 @@ record SegmentHeader(long firstSeq, long timeFloor, LogIdentity log) {
         long firstSeq = in.getLong(16);
         long timeFloor = in.getLong(24);
         long logId = in.getLong(32);
+        long fileValue = in.getLong(56);
         in.order(ByteOrder.LITTLE_ENDIAN);
-        return new SegmentHeader(firstSeq, timeFloor, new LogIdentity(logId, in.getLong(40), in.getLong(48)));
+        return new SegmentHeader(firstSeq, timeFloor, new LogIdentity(logId, in.getLong(40), in.getLong(48)), fileValue);
     }
 
     private static int checksum(byte[] header) {

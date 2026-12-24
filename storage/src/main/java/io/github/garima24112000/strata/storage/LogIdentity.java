@@ -30,7 +30,7 @@ record LogIdentity(long logId, long secret0, long secret1) {
     /**
      * A record's tag.
      *
-     * @param tagged the record's first {@link LogFormat#START_BYTES} bytes and its checksum
+     * @param tagged what the tag covers, as {@link RecordTag} puts it together
      */
     long tag(byte[] tagged) {
         return SipHash.hash(secret0, secret1, tagged);
