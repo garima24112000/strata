@@ -1299,3 +1299,15 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
   fields forgotten on replay. It failed for each. The first version of the early reply made the server hang, so the harness ended on its time limit; made again, it was
   caught by the check itself ("acknowledged, but the log ends at seq 31").
 - Planted or real: planted.
+
+### 2026-12-23 · Step 6.3 · 45 ns for each record cost 4% of the throughput
+- Symptom: the tag takes 45 ns for each record measured alone, which predicts a loss of 0.6%. The server lost 4.1% and 4.4% with pipelined `SET`s at `always`.
+- How found: `scripts/bench-servers.sh --quick --durability always` with and without the hash, then Java Flight Recorder and builds that differ in one thing each.
+- Minimal reproduction: time the hash in bursts of 400 with a sleep of 3 ms between them: 80 to 116 ns each, against 33 ns without the sleep.
+- Root cause, in part: work of the log thread stands between two syncs, so it delays the whole batch although the thread is only 13% busy; and the processor is slow
+  just after a sleep. This explains about half. The syncs were also about 0.06 ms longer with the hash; why is not known.
+- Ruled out: a second checksum pass, objects made for each record, the content of the tag bytes, the log's directory.
+- Consequence: a cost measured in a tight loop says little about a thread that sleeps between batches. The cost is accepted ([decision log](decision-log.md)).
+- Fix commit: none.
+- Regression test: none; a measurement.
+- Planted or real: real (a surprise; no bug).

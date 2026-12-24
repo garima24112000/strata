@@ -739,3 +739,11 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Decision: `scripts/bench-servers.sh` and `scripts/bench-multikey.sh` start Strata with `--durability none`. `bench-servers.sh --durability always` measures the log.
 - Why: their numbers are compared with earlier ones and with a `redis-server` that saves nothing. With the log, most of the time would be the drive's sync.
 - `scripts/compat.sh` and `scripts/clients.sh` use the default level in a temporary directory, so they test the server people will run.
+
+### 2026-12-23 · Step 6.3 · The tag stays, although it costs more than 3% on pipelined writes
+- Decision (owner, 2026-12-23): the keyed tag in every record stays. Its measured cost at `always` is accepted: none with 50 clients, 4.1% and 4.4% with pipelined `SET`s, and 3.1% to
+  5.8% in later sessions. That is below the 10% that ADR-001 counts as a real difference.
+- Why: without it a value full of guesses has a 1 in 1,260 chance of blocking a start after a crash; with it, 1 in 6 × 10^12.
+- Alternatives considered: a hash written out without loops, same format. It was faster than the present one in 8 of 8 rounds, but still cost 3.1%, and the rule set before the run asked
+  for less than 3%, so it was not adopted. Computing the tag on another thread would change ADR-004's threads.
+- Causes found and ruled out: [ADR-004](adr/004-write-ahead-log.md), section 8, "The cost of the tag".
