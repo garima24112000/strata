@@ -1,0 +1,322 @@
+package io.github.garima24112000.strata.server;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.github.garima24112000.strata.engine.Command;
+import io.github.garima24112000.strata.engine.LogTimes;
+import io.github.garima24112000.strata.engine.Result;
+import io.github.garima24112000.strata.protocol.ArrayValue;
+import io.github.garima24112000.strata.protocol.BulkString;
+import io.github.garima24112000.strata.protocol.RespValue;
+import io.github.garima24112000.strata.server.CrashHistory.Outcome;
+import io.github.garima24112000.strata.server.CrashHistory.Unanswered;
+import io.github.garima24112000.strata.server.CrashServer.Replied;
+import io.github.garima24112000.strata.server.HistoryChecker.Op;
+import io.github.garima24112000.strata.server.HistoryChecker.State;
+import java.io.File;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/**
+ * The crash harness at the level {@code always} (ADR-004, section 10): a server process is killed with {@code kill -9} while
+ * clients write, started again on the same directory, and everything in it is read back and explained ({@link CrashHistory}).
+ *
+ * <p>It cannot find a missing sync: after {@code kill -9} the system still has every written byte. {@code LogStageTest} does that.
+ *
+ * <p>A failure prints its seed and keeps the directory with the log, both servers' output and the history.
+ */
+@Tag("layer-independent") // the cycles take turns between both layers: runs once, in :server:test
+@Timeout(value = 60, unit = TimeUnit.SECONDS)
+class CrashHarnessTest {
+    private static final int CYCLES = 10;
+    private static final int CLIENTS = 8;
+    /** The kill comes after 1 to this many replies: after so many, not after a time, so a slow machine tests the same. */
+    private static final int MOST_REPLIES = 1_200;
+    /** Two clients send up to this many commands at once, the others one: more would leave too much unknown after the kill. */
+    private static final int MOST_AT_ONCE = 4;
+
+    @Test
+    void everyAcknowledgedWriteSurvivesAKill() throws Exception {
+        long seed = new Random().nextLong();
+        Path directory = directory("cycles", seed);
+        Random random = new Random(seed);
+        List<Op> history = new ArrayList<>();
+        State state = State.EMPTY;
+        int found = 0;
+        int answered = 0;
+        try {
+            for (int cycle = 0; cycle < CYCLES; cycle++) {
+                String context = "seed " + seed + ", cycle " + cycle + ", kept in " + directory + ": ";
+                ServerConfig.Layer layer = ServerConfig.Layer.values()[cycle % 2];
+                Run run = run(directory, cycle, layer, random);
+                Path copy = directory.resolve("copy-" + cycle);
+                copyLog(directory.resolve("data"), copy);
+                Map<Long, Long> times = LogTimes.of(copy);
+
+                List<Op> after = new ArrayList<>();
+                long through = readBack(directory, cycle, layer, after);
+                Outcome outcome = CrashHistory.explain(state, run.answered, run.unanswered, through, times, after);
+                Files.write(directory.resolve("history-" + cycle + ".txt"), Stream.concat(outcome.problems().stream(),
+                        Stream.of(outcome.ops(), run.answered, run.unanswered, after).flatMap(List::stream).map(Object::toString)).toList());
+                assertEquals(List.of(), outcome.problems(), context);
+                assertEquals(times.size(), through, context + "one record in the log for each seq");
+                history.addAll(outcome.ops());
+                state = outcome.end();
+                found += outcome.found();
+                answered += run.answered.size();
+            }
+            assertEquals(List.of(), HistoryChecker.check(history, 0), "seed " + seed + ", all cycles as one history, kept in " + directory);
+        } catch (Throwable e) {
+            System.err.println("crash harness: failed with seed " + seed + "; kept in " + directory.toAbsolutePath());
+            throw e;
+        }
+        System.out.println("crash harness: seed " + seed + ", " + CYCLES + " kills, " + state.seq() + " writes, " + answered
+                + " replies, " + found + " writes found without a reply");
+        long persisted = history.stream().filter(op -> op.command() instanceof Command.Ttl && op.received() instanceof Result.Int(long ms)
+                && ms > 0).count();
+        assertTrue(state.seq() > 50 && persisted > 0, "seed " + seed + ": the run wrote enough (" + state.seq()
+                + " writes) and read keys with an expiry (" + persisted + ")");
+        delete(directory);
+    }
+
+    /** The commands of one server's life, up to the kill. */
+    private static final class Run {
+        final List<Op> answered = new ArrayList<>();
+        final List<List<Unanswered>> unanswered = new ArrayList<>();
+    }
+
+    /** What one client sent and what it received; the replies are the first ones' of the commands. */
+    private static final class Sent {
+        final List<String[]> commands = new ArrayList<>();
+        final List<Result> replies = new ArrayList<>();
+    }
+
+    private static Run run(Path directory, int cycle, ServerConfig.Layer layer, Random random) throws Exception {
+        Path replies = directory.resolve("replies-" + cycle);
+        Process server = start(directory, "load-" + cycle, replies, layer);
+        int kill = 1 + random.nextInt(MOST_REPLIES);
+        long seed = random.nextLong();
+        AtomicInteger received = new AtomicInteger();
+        List<Future<Sent>> clients = new ArrayList<>();
+        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            InetSocketAddress address = address(server, directory.resolve("load-" + cycle + ".log"));
+            for (int i = 0; i < CLIENTS; i++) {
+                int client = number(cycle, i);
+                int atOnce = i < 2 ? MOST_AT_ONCE : 1;
+                clients.add(pool.submit(() -> load(address, client, atOnce, new Random(seed + client), () -> {
+                    if (received.incrementAndGet() == kill) {
+                        server.destroyForcibly(); // SIGKILL
+                    }
+                })));
+            }
+            for (Future<Sent> client : clients) {
+                client.get();
+            }
+        } finally {
+            server.destroyForcibly();
+        }
+        assertEquals(128 + 9, server.waitFor(), "the server was killed, and did not end by itself");
+
+        Run run = new Run();
+        Map<Integer, List<Replied>> released = CrashServer.read(replies);
+        for (int i = 0; i < CLIENTS; i++) {
+            Sent sent = clients.get(i).get();
+            List<Replied> known = released.getOrDefault(number(cycle, i), List.of());
+            assertTrue(known.size() >= sent.replies.size(), "every reply a client received was recorded before it left");
+            List<Unanswered> rest = new ArrayList<>();
+            for (int k = 0; k < sent.commands.size(); k++) {
+                Command command = decode(sent.commands.get(k));
+                if (k < known.size()) {
+                    Replied r = known.get(k);
+                    run.answered.add(new Op(number(cycle, i), k, command, k < sent.replies.size() ? sent.replies.get(k) : null,
+                            r.seq(), r.position(), r.time()));
+                } else {
+                    rest.add(new Unanswered(number(cycle, i), k, command));
+                }
+            }
+            run.unanswered.add(rest);
+        }
+        return run;
+    }
+
+    /** Sends commands until the connection ends. */
+    private static Sent load(InetSocketAddress address, int client, int atOnce, Random random, Runnable onReply) {
+        Sent sent = new Sent();
+        try (RespClient c = new RespClient(address)) {
+            c.send("ECHO", Integer.toString(client));
+            c.read();
+            while (true) {
+                String[][] batch = new String[1 + random.nextInt(atOnce)][];
+                for (int i = 0; i < batch.length; i++) {
+                    batch[i] = command(random, client, sent.commands.size());
+                    sent.commands.add(batch[i]);
+                }
+                c.send(batch);
+                for (int i = 0; i < batch.length; i++) {
+                    sent.replies.add(HistoryChecker.toResult(c.read()));
+                    onReply.run();
+                }
+            }
+        } catch (IOException killed) {
+            return sent;
+        }
+    }
+
+    private static String[] command(Random random, int client, int i) {
+        String key = ParallelClientsTest.KEYS[random.nextInt(ParallelClientsTest.KEYS.length)];
+        if (random.nextInt(15) == 0) { // an expiry that outlives the restart
+            return random.nextBoolean() ? new String[] {"SET", key, client + "." + i, "EX", "1000"} : new String[] {"EXPIRE", key, "1000"};
+        }
+        while (true) {
+            String[] command = ParallelClientsTest.randomCommand(random, client, i);
+            if (!command[0].equals("INFO")) { // it shows the commit point, which may lie before its position
+                return command;
+            }
+        }
+    }
+
+    /** Starts the server again, reads every key, and stops it with another kill. Returns the last seq it recovered. */
+    private static long readBack(Path directory, int cycle, ServerConfig.Layer layer, List<Op> after) throws Exception {
+        Path replies = directory.resolve("replies-after-" + cycle);
+        Process server = start(directory, "after-" + cycle, replies, layer);
+        int client = number(cycle, CLIENTS);
+        List<String[]> commands = new ArrayList<>();
+        for (String key : ParallelClientsTest.KEYS) {
+            commands.addAll(List.of(new String[] {"GET", key}, new String[] {"LRANGE", key, "0", "-1"}, new String[] {"HGETALL", key},
+                    new String[] {"PTTL", key}));
+        }
+        commands.add(new String[] {"DBSIZE"});
+        List<Result> results = new ArrayList<>();
+        long through;
+        try (RespClient c = new RespClient(address(server, directory.resolve("after-" + cycle + ".log")))) {
+            c.send("ECHO", Integer.toString(client));
+            c.read();
+            c.send(commands.toArray(String[][]::new));
+            for (int i = 0; i < commands.size(); i++) {
+                results.add(HistoryChecker.toResult(c.read()));
+            }
+            c.send("INFO", "persistence");
+            String info = new String(((BulkString) c.read()).toByteArray(), StandardCharsets.UTF_8);
+            through = info.lines().filter(l -> l.startsWith("last_assigned_seq:")).mapToLong(l -> Long.parseLong(l.substring(18))).sum();
+        } finally {
+            server.destroyForcibly().waitFor();
+        }
+        List<Replied> known = CrashServer.read(replies).get(client);
+        for (int i = 0; i < commands.size(); i++) {
+            Replied r = known.get(i);
+            after.add(new Op(client, i, decode(commands.get(i)), results.get(i), r.seq(), r.position(), r.time()));
+        }
+        return through;
+    }
+
+    /** A connection's number, different in every cycle. */
+    private static int number(int cycle, int client) {
+        return cycle * 100 + client;
+    }
+
+    private static Command decode(String[] args) {
+        return CommandCodec.decode(ArrayValue.of(Stream.of(args).map(a -> (RespValue) BulkString.ofAscii(a)).toList()));
+    }
+
+    // ---- processes and files
+
+    private static Process start(Path directory, String name, Path replies, ServerConfig.Layer layer) throws IOException {
+        return new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx256m",
+                "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-cp", System.getProperty("java.class.path"), CrashServer.class.getName(),
+                replies.toString(), "--port", "0", "--server", Main.layerName(layer), "--dir", directory.resolve("data").toString())
+                .redirectErrorStream(true).redirectOutput(directory.resolve(name + ".log").toFile()).start();
+    }
+
+    private static InetSocketAddress address(Process server, Path output) {
+        return new InetSocketAddress(InetAddress.getLoopbackAddress(), OutOfMemoryExitTest.awaitPort(server, output));
+    }
+
+    /** Under the module's build directory, where a failed run stays and ci.sh saves it with the reports. */
+    private static Path directory(String name, long seed) throws IOException {
+        return Files.createDirectories(Path.of("build", "reports", "crash", name + "-" + Long.toHexString(seed)));
+    }
+
+    private static void copyLog(Path from, Path to) throws IOException {
+        Files.createDirectories(to);
+        try (Stream<Path> files = Files.list(from)) {
+            for (Path file : files.filter(f -> !f.getFileName().toString().equals("LOCK")).toList()) {
+                Files.copy(file, to.resolve(file.getFileName()));
+            }
+        }
+    }
+
+    private static void delete(Path directory) throws IOException {
+        try (Stream<Path> files = Files.walk(directory)) {
+            files.sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(File::delete);
+        }
+    }
+
+    // ---- the server people run
+
+    /** The production start script, on each layer: every value whose SET got an OK is there after the kill. */
+    @Test
+    void theInstalledServerKeepsAcknowledgedWrites() throws Exception {
+        long seed = new Random().nextLong();
+        Path directory = directory("installed", seed);
+        Random random = new Random(seed);
+        int kept = 0;
+        for (ServerConfig.Layer layer : ServerConfig.Layer.values()) {
+            Process server = startInstalled(directory, "load-" + layer, layer);
+            int kill = 1 + random.nextInt(150);
+            int acknowledged = 0;
+            try (RespClient c = new RespClient(address(server, directory.resolve("load-" + layer + ".log")))) {
+                while (true) {
+                    c.send("SET", layer + "." + acknowledged, "v" + acknowledged);
+                    if (acknowledged == kill) {
+                        server.toHandle().destroyForcibly();
+                    }
+                    assertEquals("+OK\r\n", c.readText());
+                    acknowledged++;
+                }
+            } catch (IOException killed) {
+                assertTrue(acknowledged >= kill, "seed " + seed + ": killed after " + kill + " replies, not before: " + acknowledged);
+            } finally {
+                server.destroyForcibly().waitFor();
+            }
+            Process again = startInstalled(directory, "after-" + layer, layer);
+            try (RespClient c = new RespClient(address(again, directory.resolve("after-" + layer + ".log")))) {
+                for (int i = 0; i < acknowledged; i++) {
+                    c.send("GET", layer + "." + i);
+                    String value = "v" + i;
+                    assertEquals("$" + value.length() + "\r\n" + value + "\r\n", c.readText(), "seed " + seed + ", kept in " + directory);
+                }
+            } finally {
+                again.destroyForcibly().waitFor();
+            }
+            kept += acknowledged;
+        }
+        System.out.println("crash harness: seed " + seed + ", the installed server kept all " + kept + " acknowledged writes over 2 kills");
+        delete(directory);
+    }
+
+    private static Process startInstalled(Path directory, String name, ServerConfig.Layer layer) throws IOException {
+        ProcessBuilder start = new ProcessBuilder(Path.of(System.getProperty("strata.production.install"), "bin", "server").toString(),
+                "--port", "0", "--server", Main.layerName(layer), "--dir", directory.resolve("data").toString());
+        start.environment().put("JAVA_HOME", System.getProperty("java.home"));
+        return start.redirectErrorStream(true).redirectOutput(directory.resolve(name + ".log").toFile()).start();
+    }
+}
