@@ -42,7 +42,8 @@ patch that no longer applies is an error.
 It prints a table of bug, caught or MISSED, and the test that caught it, and exits non-zero if any
 bug is missed. It is slow, so it is not part of `scripts/ci.sh`; it must pass before a section
 closes. A part of it can be run with `--module NAME` or with bug names, but only a full run counts
-for closing a section. Planted bugs are marked "planted" in the [journal](journal.md) and are never counted as
+for closing a section. `--jobs N` shares the same bugs among N runs side by side, each with its own
+worktree and baseline; without names or a module that is still a full run. Planted bugs are marked "planted" in the [journal](journal.md) and are never counted as
 real bugs.
 
 ## Design decisions
