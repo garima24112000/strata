@@ -2,7 +2,7 @@
 
 Purpose: how a power failure is simulated, what a recorded history holds, and the rules that decide whether what a restarted server shows is right.
 
-- Status: Proposed
+- Status: Accepted (2026-12-24, approved by the owner with two changes: torn sectors, and a value for each log file against old blocks; both in section 1)
 - Date: 2026-12-24
 - Step: 7.1 (design); to be built in steps 7.2 to 7.4. Sections 8, 10, 11, 17 and 18 extend the checker
 - Issues: B5 (history checker). Builds on ADR-003, ADR-004, ADR-009 and ADR-010
@@ -578,14 +578,16 @@ Sections 6 and 9.
 - **Plan, "double replay":** in its plain form harmless here; H2 plants the harmful one.
 - **B5** has two checks that belong to Sections 8 and 18, so it stays open after this section.
 
-## Questions for the owner
+## Decisions on the questions (owner, 2026-12-24)
 
-| # | Question | Recommendation |
+All seven recommendations were accepted, with the two changes to section 1 named at the top.
+
+| # | Question | Decision |
 |---|---|---|
-| 1 | Is the model right: 512-byte pieces, every name on its own, but a sector never half written? | **Yes.** It is harsher than your Mac's disk in all points but that last one, which nearly all databases assume too. |
-| 2 | Old records can come back on unusual Linux settings. Fix it now? | **No.** It cannot happen where we promise anything. Decide in Section 8, when log files start to be deleted. The fix changes the file format. |
+| 1 | Is the model right: 512-byte pieces, every name on its own, but a sector never half written? | **Yes, with torn sectors added** at a low rate. |
+| 2 | Old records can come back on unusual Linux settings. Fix it now? | **The case inside one log is fixed now,** with a value for each file in the tag, while the format is unreleased. The general question of old blocks, once log files are deleted and tables exist, stays with Section 8. |
 | 3 | Move all test disks to `faults`, and drop `ForgetfulDisk`? | **Yes.** One place, and one idea of what a power failure is. |
-| 4 | May CI take up to 30 s longer? | **Yes.** It buys about 60,000 simulated power failures at every push. |
-| 5 | May I build a Docker image and run a container that has extra rights for mounting (`SYS_ADMIN`, `/dev/fuse`)? | **Yes,** if you start Docker yourself at a time that suits your other project. The container has no network and touches nothing else. |
-| 6 | If LazyFS does not run here, may the section still close? | **Yes.** It is a second opinion. The guarantees would say that it was not run. |
-| 7 | May guarantees.md claim power loss although no real power was ever cut? | **Yes,** if the entry says "simulated" in plain words, as in section 8. |
+| 4 | May CI take up to 30 s longer? | **Yes.** |
+| 5 | A Docker image and a container with extra rights for mounting (`SYS_ADMIN`, `/dev/fuse`)? | **Yes,** only when the owner has started Docker, with a name of its own, `--rm` and no network, and never touching another container. |
+| 6 | If LazyFS does not run here, may the section still close? | **Yes.** [guarantees.md](../guarantees.md) then says that it was not run. |
+| 7 | May guarantees.md claim power loss although no real power was ever cut? | **Yes, from simulation only.** The entry says "simulated" and "if the disk honours fsync". |

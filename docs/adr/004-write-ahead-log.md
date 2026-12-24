@@ -536,6 +536,8 @@ of 12 bytes, however long it says it is. Measured: 2.3 s for that value ([result
 `always`: nothing measurable with 50 clients that send one `SET` at a time; with pipelined `SET`s (`-P 16`) 4.1% (event loop) and 4.4% (threads) fewer per second, and
 3.1% to 5.8% in three later sessions on the event loop. That is above the 3% aimed at and below the 10% that ADR-001, section 6, counts as a real difference. The owner accepted it: the tag stays.
 
+- **The file value** (step 7.2) makes the tag's input 45 bytes instead of 37, so one word more is hashed. Measured on the server at
+  `always`, pipelined `SET`s: +0.3% (event loop) and -1.4% (threads) per second, within the spread of the rounds and below the limit of 2% set before the run ([results log](../../results/results-log.md), 2026-12-24).
 - **Where it comes from.** The log thread is only 13% busy, but it works *between* two syncs, so all its work delays the whole batch. After each sleep of about 3 ms the
   processor runs the hash 2.5 to 3.5 times slower than in a tight loop: 80 to 116 ns, not 33. A cycle of write and sync took 3.65 ms with the hash and
   3.53 ms without. About half of the difference is encoding. The other half is a longer sync, which is not explained.

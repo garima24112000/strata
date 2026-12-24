@@ -1360,3 +1360,13 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: the commit after this entry. The log gives up after 8 s of the 10 s and reports the writes that are left as failed, so their clients get `-UNCERTAIN`. Its log line names the disk and what is at risk.
 - Regression test: `StalledShutdownTest` (server), `LogStalledCloseTest` (engine); planted W23.
 - Planted or real: real.
+
+### 2026-12-24 · Step 7.2 · A header from a deleted log file would have stopped the start
+- Symptom: a power failure while a log file is being created can make the next start refuse with "the log is damaged: ... its header says that it starts at seq 1", although nothing was lost.
+- How found: while designing the fix for old records in freed blocks, by asking what else a freed block of a log file holds. Before the fix was built; no run had shown it.
+- Minimal reproduction: at 819b4c3, a log with `wal-...1.log` (records 1 and 2) and a 64-byte `wal-...3.log` that holds a copy of the first file's header. On a disk: the new file's name is there by luck, its header is
+  not, and the file system shows the first block of a deleted log file instead of zeros.
+- Root cause: recovery expected an interrupted creation to leave no valid header. The first block of a log file *begins* with one, with a right checksum and the right log id.
+- Fix: in the commit that added the file value (6eb8ea1). A last file that holds no record is compared with what its header must say, and removed if it differs.
+- Regression test: `RecoveryTest.theHeaderOfADeletedFileInANewOneIsAnInterruptedCreation`; `PowerLossScenariosTest.aNewLogFile` on the simulated disk; planted W26.
+- Planted or real: real.

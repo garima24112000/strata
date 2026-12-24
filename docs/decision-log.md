@@ -772,3 +772,19 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Decision (owner, 2026-12-23): the old file is always synced before a new one starts, also under `always`, where it is already synced. Leaving that sync out is a candidate for Section 15's
   profiled optimizations, beside the hash without loops.
 - Why: it is one sync for each 64 MiB of log, and the rule "only the last file can hold unsynced records" stays in one place, without a case for each level.
+
+### 2026-12-24 · Step 7.2 · ADR-005 accepted, with torn sectors and old blocks in the model
+- Decision (owner, 2026-12-24): [ADR-005](adr/005-power-loss-history-checker.md) is accepted with its seven recommendations: the disk model; the general question of old blocks in Section 8; all test disks in `faults`, and
+  `ForgetfulDisk` dropped; up to 30 s more for CI; LazyFS in a container with `SYS_ADMIN` and `/dev/fuse`, only when the owner has started Docker; closing the section without LazyFS if it does not run, stated in guarantees.md;
+  power-loss claims from simulation only, with the words "simulated" and "if the disk honours fsync".
+- Two changes: the disk also leaves torn sectors, partly new data and partly garbage, at a low rate; and blocks of deleted or rewritten log files in unsynced regions.
+- Garbage over *synced* bytes in the sector being written is simulated too, but as a separate kind that no guarantee covers. Recovery must then follow ADR-004's rule for damage exactly.
+- Why: not every drive promises to write a sector whole, and some file systems can show freed blocks.
+
+### 2026-12-24 · Step 7.2 · A random value for each log file, in every tag
+- Decision (owner, 2026-12-24): each log file has a random 8-byte value in its header, and every record's tag covers it, so a record of another file is junk and not damage. The format stays version 1, because nothing has been
+  released; a log written before this step is refused.
+- A start gives the copy of the last file a new value and its records new tags. Otherwise the freed blocks of the original would still pass.
+- The header grows from 64 to 72 bytes. Its 4 reserved bytes would have held only 32 bits.
+- An empty last file whose header does not fit its place counts as an interrupted creation: a freed block of a log file begins with a whole header ([journal](journal.md), step 7.2).
+- Alternatives considered: one value for each start (two files of one start would share it, and Section 8 deletes files while the server runs); mixing the value into the key of the tag (free, but not how SipHash is meant to be used).
