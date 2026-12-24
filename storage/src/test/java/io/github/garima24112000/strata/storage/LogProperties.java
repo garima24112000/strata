@@ -3,6 +3,8 @@ package io.github.garima24112000.strata.storage;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.garima24112000.strata.faults.DiskState;
+import io.github.garima24112000.strata.faults.PowerCut;
 import io.github.garima24112000.strata.faults.PowerLossDisk;
 import io.github.garima24112000.strata.storage.TestLog.Rec;
 import java.io.IOException;
@@ -125,6 +127,45 @@ class LogProperties {
             TestLog.Started started = TestLog.start(crashed, oneFile);
             assertEquals(TestLog.records(20, 2), started.records());
             assertEquals(torn.length - 1, started.log().cut().bytes());
+            return null;
+        });
+    }
+
+    /**
+     * Several starts, each ended by the death of the process or by a power failure at any call, after which the run goes on from
+     * one of the states that may be left.
+     */
+    @Property(tries = 5000)
+    void everyPowerFailureLeavesWhatWasSynced(@ForAll @IntRange(min = 1, max = 5) int starts, @ForAll long seed) {
+        TryTimeLimit.run(() -> {
+            Random random = new Random(seed);
+            LogSettings settings = random.nextBoolean() ? TestLog.SMALL : new LogSettings(1L << 30, 1024);
+            PowerLossRun run = new PowerLossRun(new PowerLossDisk(), settings, List.of());
+            for (int start = 0; start < starts; start++) {
+                run.start();
+                for (int i = random.nextInt(8); i > 0; i--) {
+                    run.append(5 + random.nextInt(random.nextBoolean() ? 2000 : 100), random.nextInt(100));
+                    switch (random.nextInt(4)) {
+                        case 0 -> run.sync();
+                        case 1 -> run.flush();
+                        default -> { }
+                    }
+                }
+                run.flush();
+                if (random.nextInt(4) == 0) {
+                    run = run.crash();
+                    continue;
+                }
+                PowerCut cut = run.disk.cutAt(random.nextInt(run.disk.calls() + 1));
+                PowerLossRun.Expected expected = run.expectedAt(cut);
+                List<DiskState> states = cut.usual(random);
+                List<List<Rec>> found = new ArrayList<>();
+                for (DiskState state : states) {
+                    found.add(run.check(state, expected));
+                }
+                int next = random.nextInt(states.size());
+                run = new PowerLossRun(states.get(next).disk(), settings, found.get(next));
+            }
             return null;
         });
     }

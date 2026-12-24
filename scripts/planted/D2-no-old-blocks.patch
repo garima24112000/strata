@@ -1,0 +1,12 @@
+diff --git a/faults/src/main/java/io/github/garima24112000/strata/faults/PowerCut.java b/faults/src/main/java/io/github/garima24112000/strata/faults/PowerCut.java
+--- a/faults/src/main/java/io/github/garima24112000/strata/faults/PowerCut.java
++++ b/faults/src/main/java/io/github/garima24112000/strata/faults/PowerCut.java
+@@ -304,7 +304,7 @@ public final class PowerCut {
+     }
+ 
+     private boolean couldTurnUpIn(Sector sector, Freed old) {
+-        return sector.from() >= files.get(sector.file()).sure.length && old.since() < sector.writes().getFirst().at();
++        return false && sector.from() >= files.get(sector.file()).sure.length && old.since() < sector.writes().getFirst().at();
+     }
+ 
+     // ---- building a file

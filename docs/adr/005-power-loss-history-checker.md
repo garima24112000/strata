@@ -155,6 +155,16 @@ Measured with runs of about 1,000 commands from 8 clients:
 **Where they live.** All in the module `faults`, which depends on `storage` and is used by tests only; the build already refuses it in production. *Not chosen:* staying in `storage`'s test fixtures, as ADR-004, section 11, says.
 The plan names `faults`, and the decision log (step 1.1) expected this change. The server's tests still see no `storage`: they get the disk through `engine`'s fixtures, as today.
 
+### Settled while building (step 7.2)
+
+- **Sizes that are tried:** in "all states", the sizes the file has had since its last sync, and each sector's end between them. Any other byte comes from the tear and the random states.
+- **Old blocks in "all states":** each state twice, once with zeros and once with the old block in *every* missing sector. A mixture comes from the random states. They come from the last 6 files that are gone, and from data that was cut off by an
+  earlier power failure.
+- **Synced bytes harmed** is asked for on its own (`harmedSector`), never mixed into the other states, and each such state is marked.
+- **The disk is checked against a second version of the model** (`SlowModel`), written from section 1 in another way: a sector is as it was shown at some moment since the last sync began. Both must give exactly the same states for random calls.
+- **Found with it:** a torn header of an unfinished log file stopped the start ([journal](../journal.md), step 7.2). ADR-004, section 1, "Versions", has the rule now.
+- **Bugs planted in the disk:** D1 a sync covers what is written while it runs; D2 no old blocks; D3 the sync of a file saves its name. Caught by `PowerLossDiskTest`. H7 and H8 are caught by `PowerLossScenariosTest.theRewritingAtAStart`.
+
 ## 3. The history
 
 ### What is recorded
@@ -404,7 +414,7 @@ Added in step 7.4, each with its test. Nothing more than this:
 
 | Step | What | Tests |
 |---|---|---|
-| **7.2** The simulated disk | The file value in the tag (ADR-004, section 1). `faults` depends on `storage`; `PowerLossDisk`; the other test disks move there, `ForgetfulDisk` goes | The disk's own tests: one for each row of the model in section 1, and a property against a slow, simple version of the model. All Section 6 tests on the new disk. All states of the small scenarios. Planted H7, H8 (caught here by the scenarios; again by `PowerLossRestartTest` in step 7.3), W24 to W26, and bugs in the disk itself |
+| **7.2** The simulated disk | The file value in the tag (ADR-004, section 1). `faults` depends on `storage`; `PowerLossDisk`; the other test disks move there, `ForgetfulDisk` goes | The disk's own tests: one for each row of the model in section 1, and a property against a slow, simple version of the model. All Section 6 tests on the new disk. All states of the small scenarios. Planted H7, H8 (caught here by the scenarios; again by `PowerLossRestartTest` in step 7.3), W24 to W27, and D1 to D3 in the disk itself |
 | **7.3** The checker and the power-loss runs | History format; `HistoryChecker` with versions, starts and R3 to R7; the crash harness on the new format; `PowerLossTest`, `PowerLossRestartTest`; `scripts/power-loss.sh` | Wrong histories for each rule; format written and read back (property); old and new checker agree on random histories before the old way is removed; both levels, both connection layers; one run with the real B of 32 MiB. Planted H1 to H6, H9 to H16 |
 | **7.4** LazyFS and closing | `scripts/lazyfs.sh`; guarantees.md; README; section summary; manual test tried out | 1,000 cycles of `crash.sh` for each level, a long `power-loss.sh`, all planted bugs, `compat.sh`, `clients.sh --upstream`, LazyFS |
 

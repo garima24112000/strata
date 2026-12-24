@@ -396,6 +396,22 @@ class RecoveryTest {
         assertEquals(TestLog.records(400, 1), TestLog.start(alone.afterProcessCrash()).records());
     }
 
+    /** Found by {@code LogProperties.everyPowerFailureLeavesWhatWasSynced}: garbage in the place of the format version. */
+    @Test
+    void aTornHeaderOfAnUnfinishedFileIsRemoved() throws IOException {
+        PowerLossDisk disk = new PowerLossDisk();
+        TestLog.start(disk).append(400, 2);
+        byte[] header = SegmentHeader.forNewFile(3, 1002, TestLog.identityOf(disk.bytes(FIRST))).encode().array();
+        for (int right = 0; right < HEADER; right++) { // right up to here, then garbage: as a number, a very new version
+            byte[] torn = header.clone();
+            Arrays.fill(torn, right, HEADER, (byte) 0x6c);
+            PowerLossDisk next = disk.afterProcessCrash();
+            next.put(LogFormat.logName(3), torn);
+            assertEquals(TestLog.records(400, 2), TestLog.start(next).records(), "garbage from byte " + right);
+            assertEquals(List.of(FIRST), next.list());
+        }
+    }
+
     // ---- rewriting the last file
 
     @Test

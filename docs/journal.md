@@ -1370,3 +1370,12 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: in the commit that added the file value (6eb8ea1). A last file that holds no record is compared with what its header must say, and removed if it differs.
 - Regression test: `RecoveryTest.theHeaderOfADeletedFileInANewOneIsAnInterruptedCreation`; `PowerLossScenariosTest.aNewLogFile` on the simulated disk; planted W26.
 - Planted or real: real.
+
+### 2026-12-24 · Step 7.2 · Garbage in the header of an unfinished log file stopped the start
+- Symptom: after a simulated power failure while a log file is created, the start refuses: "wal-...2.log has format version 1819043176; this server knows versions up to 1". Nothing was lost: the file never held a record.
+- How found: `LogProperties.everyPowerFailureLeavesWhatWasSynced` and `PowerLossScenariosTest.tornSectors`, in their first runs on the simulated disk, as soon as it could tear sectors (jqwik seed 1690977357560227604).
+- Minimal reproduction: at 6eb8ea1, `RecoveryTest.aTornHeaderOfAnUnfinishedFileIsRemoved`: a log of two records, and a next file of 72 bytes whose header is right up to its 8th byte and random after it.
+- Root cause: the version is read before the header's checksum, because a newer version may change everything behind it. So any bytes there counted as a version, also in a file whose header had never been synced.
+- Fix: in an empty last file a newer version counts only if the header is plausible too: its size field must fit into the file. Garbage passes that by chance about once in 70 million. In every other file nothing changed.
+- Regression test: `RecoveryTest.aTornHeaderOfAnUnfinishedFileIsRemoved`, and the two above; planted W27.
+- Planted or real: real.

@@ -115,7 +115,7 @@ All integers are big-endian. A segment file is one header, then records with not
 
 | Situation | What the server does |
 |---|---|
-| A file has a newer version than the server knows | Refuses to start, names the file and both versions, changes nothing. |
+| A file has a newer version than the server knows | Refuses to start, names the file and both versions, changes nothing. In a last file without records, whose header may be torn, this needs a header size that fits into the file; otherwise it is an unfinished file (step 7.2). |
 | A file has an older version | Reads it with that version's rules. New files are written in the current version. |
 | An unknown record type or effect kind in a record whose checksum and tag are right | Refuses to start. It is never skipped: skipping would lose a write. |
 
@@ -638,7 +638,7 @@ There is no hosted CI, so "nightly" means that script, started by hand or by a l
 
 ## 11. Tests and planted bugs
 
-**The seam.** `storage` reaches the disk through two small interfaces, one for the directory (create, rename, list, sync, lock) and one for a file (write at a position, force, size, close). Test fixtures implement them three ways: a **recording** disk that keeps the order of all calls; a **failing** one that returns an error, a short write or a stall at a chosen call; and a **forgetful** one where a failed sync leaves the data readable but not on disk. Section 7's power-loss layer goes in the same place.
+**The seam.** `storage` reaches the disk through two small interfaces, one for the directory (create, rename, list, sync, lock) and one for a file (write at a position, force, size, close). The test module `faults` implements them (since step 7.2; before that, `storage`'s test fixtures): a **recording** disk that keeps the order of all calls; a **failing** one that returns an error, a short write or a stall at a chosen call; one that **holds** calls; and the **power-loss** disk of [ADR-005](005-power-loss-history-checker.md), section 2, where a failed sync leaves the data readable but not on disk. It replaced the forgetful disk of step 6.2.
 
 | Bug | What the patch does | Must be caught by |
 |---|---|---|
@@ -657,7 +657,7 @@ There is no hosted CI, so "nightly" means that script, started by hand or by a l
 | W13 | The gate does not check T_stop | `EverysecLimitTest.newWritesStopAtTStop` |
 | W14 | D is read after the sync instead of before | `EverysecLimitTest.aRecordWrittenDuringASyncIsNotCountedAsSynced` |
 | W15 | Under `everysec` a failed sync is only logged | `LogFailureTest.aFailedSyncUnderEverysecStopsTheNode` |
-| W16 | The last file is cut in place, not rewritten | `RecoveryTest.recordsThatNeverReachedTheDiskAreWrittenAgain` (the forgetful disk) |
+| W16 | The last file is cut in place, not rewritten | `RecoveryTest.recordsThatNeverReachedTheDiskAreWrittenAgain` |
 | W17 | The checksum leaves out the length | `RecordFormatTest.everyChangedByteIsDetected` |
 | W18 | A short `write` is taken as complete | `LogStageTest.aShortWriteIsCompleted` |
 | W19 | `everysec` reports before the write, with a delay between them | `CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill` |
@@ -665,9 +665,10 @@ There is no hosted CI, so "nightly" means that script, started by hand or by a l
 | W21 | The tag is not checked | `RecoveryTest.aForgedRecordInsideAValueIsCutNotDamage` |
 | W22 | A new file does not wait for the other thread's sync of the old one (added in step 6.4) | `LogWriterThreadsTest.aNewFileWaitsForARunningSync` |
 | W23 | Closing on a stalled disk gives up without failing the writes that are left (added in step 6.5) | `StalledShutdownTest.waitingClientsAreToldAndTheNextStartIsRight` |
-| W24 | The file value is not in the tag (added in step 7.2) | `RecoveryTest.anOldRecordInAFreedBlockIsJunk` |
-| W25 | The copy a start makes of the last file keeps the original's file value (added in step 7.2) | the same |
+| W24 | The file value is not in the tag (added in step 7.2) | `PowerLossScenariosTest.oldRecordsInFreedBlocksAreNeverTakenForNewOnes` |
+| W25 | The copy a start makes of the last file keeps the original's file value (added in step 7.2) | `RecoveryTest.anOldRecordInAFreedBlockIsJunk` |
 | W26 | An empty last file with the header of a deleted log file is not taken for an unfinished one (added in step 7.2) | `RecoveryTest.theHeaderOfADeletedFileInANewOneIsAnInterruptedCreation` |
+| W27 | Garbage in the place of the format version of an unfinished file stops the start (added in step 7.2) | `RecoveryTest.aTornHeaderOfAnUnfinishedFileIsRemoved` |
 
 W19 checks the harness itself. More tests, by layer:
 

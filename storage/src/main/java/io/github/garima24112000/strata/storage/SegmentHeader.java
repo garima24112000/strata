@@ -17,6 +17,7 @@ import java.util.zip.CRC32C;
  */
 record SegmentHeader(long firstSeq, long timeFloor, LogIdentity log, long fileValue) {
     private static final byte[] MAGIC = "STRATAWL".getBytes(StandardCharsets.US_ASCII);
+    private static final int SIZE_AT = MAGIC.length + Integer.BYTES;
     private static final int CHECKSUM_AT = LogFormat.HEADER_BYTES - LogFormat.CHECKSUM_BYTES;
 
     /** The header of a file that is about to be created. */
@@ -42,6 +43,15 @@ record SegmentHeader(long firstSeq, long timeFloor, LogIdentity log, long fileVa
         boolean ours = start.length >= MAGIC.length + Integer.BYTES
                 && Arrays.equals(start, 0, MAGIC.length, MAGIC, 0, MAGIC.length);
         return ours ? ByteBuffer.wrap(start).getInt(MAGIC.length) : 0;
+    }
+
+    /**
+     * Whether a file that may be unfinished really has a newer version, and not garbage from a torn sector in the version's
+     * place: then the size of its header, the next field, fits into the file.
+     */
+    static boolean isWholeInAnyVersion(byte[] start) {
+        int size = start.length < SIZE_AT + Integer.BYTES ? 0 : ByteBuffer.wrap(start).getInt(SIZE_AT);
+        return size > SIZE_AT && size <= start.length;
     }
 
     /** The header in these bytes, or null if they are not a whole, undamaged header of version 1. */

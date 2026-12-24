@@ -122,6 +122,12 @@ W15	W15-failed-sync-under-everysec-only-logged.patch	:engine:test	LogFailureTest
 W19	W19-everysec-reports-before-the-write.patch	:server:test	CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill	fail	Under everysec a write is acknowledged 5 ms before it is written
 W22	W22-new-file-does-not-wait-for-a-sync.patch	:storage:test	LogWriterThreadsTest.aNewFileWaitsForARunningSync	fail	A new log file is started while the other thread syncs the old one
 W23	W23-close-on-a-stalled-disk-tells-nobody.patch	:server:test	StalledShutdownTest.waitingClientsAreToldAndTheNextStartIsRight	fail	Stopping on a stalled disk gives up without failing the writes that are left
-W24	W24-file-value-not-in-the-tag.patch	:storage:test	RecoveryTest.anOldRecordInAFreedBlockIsJunk	fail	The value of the file is not in the tag, so a record of a deleted file is taken for a record of this one
+W24	W24-file-value-not-in-the-tag.patch	:storage:test	PowerLossScenariosTest.oldRecordsInFreedBlocksAreNeverTakenForNewOnes	fail	The value of the file is not in the tag, so a record of a deleted file is taken for a record of this one
 W25	W25-copy-keeps-the-old-file-value.patch	:storage:test	RecoveryTest.anOldRecordInAFreedBlockIsJunk	fail	The copy a start makes of the last file keeps the value of the original
 W26	W26-left-over-header-refused.patch	:storage:test	RecoveryTest.theHeaderOfADeletedFileInANewOneIsAnInterruptedCreation	fail	An empty last file with the header of a deleted log file is not taken for an unfinished one
+W27	W27-garbage-taken-for-a-newer-version.patch	:storage:test	RecoveryTest.aTornHeaderOfAnUnfinishedFileIsRemoved	fail	Garbage in the place of the format version of an unfinished log file stops the start
+H7	H7-directory-not-synced-after-the-rewrite.patch	:storage:test	PowerLossScenariosTest.theRewritingAtAStart	fail	The directory is not synced after a start has rewritten the last log file
+H8	H8-copy-renamed-before-its-sync.patch	:storage:test	PowerLossScenariosTest.theRewritingAtAStart	fail	The copy of the last log file takes its place before it is synced
+D1	D1-sync-covers-what-is-written-while-it-runs.patch	:faults:test	PowerLossDiskTest.whatIsWrittenDuringASyncIsNotCovered	fail	The simulated disk counts what is written during a sync as synced
+D2	D2-no-old-blocks.patch	:faults:test	PowerLossDiskTest.aMissingSectorCanShowABlockOfADeletedFile	fail	The simulated disk never shows a block of a deleted file
+D3	D3-sync-of-a-file-saves-its-name.patch	:faults:test	PowerLossDiskTest.aSyncOfANewFileDoesNotSaveItsName	fail	On the simulated disk the sync of a new file also saves its name

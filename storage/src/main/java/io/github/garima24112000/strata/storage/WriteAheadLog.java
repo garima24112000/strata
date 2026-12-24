@@ -129,14 +129,15 @@ public final class WriteAheadLog {
             byte[] start = new byte[(int) Math.min(size, LogFormat.HEADER_BYTES)];
             SegmentReader.readFully(file, ByteBuffer.wrap(start), 0);
             int version = SegmentHeader.versionOf(start);
-            if (version > LogFormat.VERSION) {
+            boolean mayBeUnfinished = isLast && size <= LogFormat.HEADER_BYTES;
+            if (version > LogFormat.VERSION && (!mayBeUnfinished || SegmentHeader.isWholeInAnyVersion(start))) {
                 throw new StartRefusedException(name + " has format version " + version + "; this server knows versions up to "
                         + LogFormat.VERSION + ". Nothing was changed.");
             }
             SegmentHeader header = SegmentHeader.decode(start);
             // No record goes into a file before its header is synced, so a last file without a good header and with
             // nothing after it has never held one.
-            if (header == null && !(isLast && size <= LogFormat.HEADER_BYTES)) {
+            if (header == null && !mayBeUnfinished) {
                 throw new DamagedLogException(name, 0, LogFormat.firstSeqOf(name), "the file's header is damaged");
             }
             return new Segment(name, size, header);

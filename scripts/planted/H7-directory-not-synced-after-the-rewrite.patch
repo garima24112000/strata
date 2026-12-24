@@ -1,0 +1,11 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
+@@ -189,7 +189,6 @@ public final class WriteAheadLog {
+             }
+             copy.force(true);
+             directory.rename(temporary, name);
+-            directory.sync();
+             ready = true;
+             return copy;
+         } finally {

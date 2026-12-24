@@ -1,0 +1,12 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
+@@ -130,7 +130,7 @@ public final class WriteAheadLog {
+             SegmentReader.readFully(file, ByteBuffer.wrap(start), 0);
+             int version = SegmentHeader.versionOf(start);
+             boolean mayBeUnfinished = isLast && size <= LogFormat.HEADER_BYTES;
+-            if (version > LogFormat.VERSION && (!mayBeUnfinished || SegmentHeader.isWholeInAnyVersion(start))) {
++            if (version > LogFormat.VERSION) {
+                 throw new StartRefusedException(name + " has format version " + version + "; this server knows versions up to "
+                         + LogFormat.VERSION + ". Nothing was changed.");
+             }
