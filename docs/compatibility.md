@@ -5,7 +5,8 @@ Purpose: the RESP2 command subset Strata supports, how each command differs from
 A command is supported only when it is listed here with a passing test. Behaviour described as
 Redis's below was compared with redis-server 8.12.2 by [scripts/compat.sh](#checked-against-redis-server-scriptscompatsh)
 unless it says otherwise; "unverified" marks what was not checked. Writes are
-kept in Strata's own log ([ADR-004](adr/004-write-ahead-log.md)), not in Redis's RDB or AOF format.
+kept in Strata's own log ([ADR-004](adr/004-write-ahead-log.md)), not in Redis's RDB or AOF format; it cannot read theirs. `--durability always` and `everysec` answer at the same points as Redis's
+`appendfsync always` and `everysec`, but Strata's default is `always`. When a write or sync fails, Strata stops accepting writes at both levels ([guarantees](guarantees.md)); there is no `CONFIG` to change the level while it runs.
 
 ## Commands
 
@@ -85,7 +86,7 @@ removed the key; how soon that is differs.
 | Unknown command | `-ERR unknown command '<name>'`; with arguments, followed by `, with args beginning with: '<arg>' ...`, arguments being added while that list is under 128 characters. The name and each argument are escaped and cut at 32 bytes (ADR-008, section 9) | Same for a name and arguments of printable ASCII up to 32 bytes each, other than `'`, `"` and `\`. Redis cuts the name at 128 bytes and the arguments at 128 characters in total, and prints client bytes raw, stopping at a NUL (compat.sh: `unknown-long-arg`, `unknown-long-name`, `unknown-binary-arg`) |
 | Wrong number of arguments | `-ERR wrong number of arguments for '<command>' command` | same |
 | A command for one type on a key that holds another | `-WRONGTYPE Operation against a key holding the wrong kind of value`: `GET` and the counters on a list or a hash, the list commands on a string or a hash, the hash commands on a string or a list. `MGET` gives nil for such a key; `SET` and `MSET` replace it; `DEL`, `EXISTS`, `EXPIRE`, `PEXPIRE`, `TTL`, `PTTL` and `PERSIST` work on every type. The error changes nothing, and it waits for the commit of the value it found ([WrongTypeTest](../engine/src/test/java/io/github/garima24112000/strata/engine/WrongTypeTest.java)) | same (compat.sh: `string-commands-on-a-list`, `list-commands-on-a-string`, `set-and-mset-replace-a-list`) |
-| The commit of a write, or of a write a reply depended on, failed | `-UNCERTAIN persistence failed at seq F; ...` | no equivalent |
+| The commit of a write, or of a write a reply depended on, failed, or was not finished when the server stopped because the disk did not answer | `-UNCERTAIN persistence failed at seq F; ...` | no equivalent |
 | A write after such a failure | `-READONLY persistence failed at seq F; no writes are accepted until restart` | `-READONLY` exists for replicas, with another text |
 | More than 10,000 connections | `-ERR max number of clients reached`, then close | same (compat.sh: `max-clients-reached`, against `redis-server --maxclients 1`) |
 

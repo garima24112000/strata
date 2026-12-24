@@ -7,9 +7,9 @@ client histories.
 
 ## Status
 
-Section 6, the write-ahead log, is being built ([ADR-004](docs/adr/004-write-ahead-log.md), accepted). The server now writes every change to a log and
-syncs it before it answers, and recovers from the log when it starts. The faster level `everysec` and the section's
-closing checks are still missing, so no guarantee is claimed yet. Sections 1 to 5 are merged, and [Week 1](docs/week-1.md) sums them up.
+Section 6 added the write-ahead log ([ADR-004](docs/adr/004-write-ahead-log.md)): every change is in a log on disk before it is answered, and the server recovers from the log when it starts.
+[Guarantees](docs/guarantees.md) says what holds after a crash of the process, a failed write or sync, a stalled disk and a damaged log, each with its test. A power failure is not claimed yet: Section 7
+tests it. [Section 6](docs/section-6.md) sums up what was built, checked and measured. Sections 1 to 5 are merged, and [Week 1](docs/week-1.md) sums them up.
 Section 5 added lists, hashes, `INFO`, `DBSIZE` and the client suites ([ADR-010](docs/adr/010-lists-hashes.md)). No measured case became slower, and no large
 read or pop holds up another client longer than Redis does.
 Section 4 added time and expiry, counters, `MGET`, and `MSET` as one write
@@ -34,9 +34,9 @@ answered write is still there (`CrashHarnessTest`). It is tested with
 compatibility.md. Array replies are streamed element by element, so a reply larger than the heap
 (an `MGET` naming one 64 MiB value 40 times) is written without being held whole. An `MSET` is one
 write: no reader sees part of it, and a failed commit leaves none of it. A push or a pop stages only what it changes, whatever the list's length, and popped elements are
-sent only after the pop is committed. Planted bugs (118 so far)
+sent only after the pop is committed. Planted bugs (119 so far)
 are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
-about performance or durability.
+about performance, and about durability only what [guarantees.md](docs/guarantees.md) says.
 
 ## Run the server
 
@@ -79,7 +79,8 @@ with their defaults. Of these, only `--port`, `--bind` and `--server` can be set
 | Unread replies per connection | 16 MiB (payload plus 64 bytes per reply) | reading pauses; if the socket then accepts no released reply bytes in 60 s (with `--server threads`: less than 64 KiB), the connection is closed (the stall rule) |
 | Commands waiting for the executor | 16,384 | reading pauses |
 | Writes waiting for their commit | 256 MiB of request bytes | write commands wait, first come first served |
-| Shutdown | 10 s | connections still open are closed |
+| Acknowledged writes that are not synced, with `--durability everysec` | 32 MiB of log | new writes wait for the disk |
+| Shutdown | 10 s, of which 8 s for the log's disk | writes still waiting for the disk get `-UNCERTAIN`; connections still open are closed |
 | Bulk string / one request / inline line | 64 MiB / 128 MiB / 64 KiB | protocol error, then close |
 
 ## Manual test server
@@ -140,7 +141,8 @@ command that replays it, for example:
 `scripts/planted.sh` checks that the tests catch the bugs planted in `scripts/planted/`: each patch
 is applied alone to a copy of HEAD, and the test named for it in `bugs.tsv` must fail. It prints a
 table and exits non-zero if any bug is missed. It takes one Gradle run per bug, so it is not part
-of `scripts/ci.sh`; it must pass before a section closes. `scripts/planted.sh --module engine`
+of `scripts/ci.sh`; it must pass before a section closes. `scripts/planted.sh --jobs 3`
+shares the bugs among three copies side by side. `scripts/planted.sh --module engine`
 checks one module's bugs, and `scripts/planted.sh Q2 Q5` the bugs named.
 
 The `server` tests run the real `redis-cli` and fail if it is missing (install Redis's command-line
@@ -150,6 +152,9 @@ difference not listed in `scripts/compat/known-differences.tsv`. It runs against
 layers, and the two must answer every case the same (`scripts/compat.sh threads` runs one). It
 needs `redis-server` (`STRATA_REDIS_SERVER` or `PATH`), so it is not part of `scripts/ci.sh`; it
 must pass before a section closes.
+
+`scripts/crash.sh` kills the server with `kill -9` 1,000 times at each level while 8 clients write, starts it again each time, and checks that every reply and everything read afterwards fits one
+order of the writes. `scripts/ci.sh` runs 10 such kills for each level; the long run must pass before a section that changes the log closes.
 
 `scripts/clients.sh` tests the server with redis-py, a Python client library, on both connection layers. The
 packages are pinned with hashes and installed once into `build/clients/`. `scripts/clients.sh --upstream` runs
@@ -222,6 +227,12 @@ ADR-001's rule needs at least 4.
 On another machine the numbers differ, but the event loop should be about a third faster than
 virtual threads with 50 clients. Pipelined, the two have been within about 10% of each other, except
 for `SET` on 8e26d0d, where the event loop was 16% faster.
+
+## Benchmark the log
+
+`scripts/bench-log.sh` measures `SET` with 1, 50 and 500 clients on both connection layers at `none`, `everysec` and `always`, and on a `redis-server` with its append-only file at `everysec` and
+`always`. `scripts/bench-log.sh --recovery` measures the start with 1 GiB of log, with the log in the system's file cache and without. Both refuse to start on a busy machine and leave out runs that
+another process disturbed. Results: [results log](results/results-log.md); output: `build/bench-log/`.
 
 ## Benchmark one command with a million keys
 
@@ -323,6 +334,7 @@ piece 2: 3 bytes 'K\x0d\x0a'
 ## Documents
 
 - [Week 1](docs/week-1.md): what Sections 1 to 5 built, what was measured, and what is missing
+- [Section 6](docs/section-6.md): the write-ahead log: what was built, checked and measured, and what is missing
 - [Guarantees](docs/guarantees.md): what holds after each failure type
 - [Compatibility](docs/compatibility.md): supported command subset
 - [Architecture decision records](docs/adr/README.md)
