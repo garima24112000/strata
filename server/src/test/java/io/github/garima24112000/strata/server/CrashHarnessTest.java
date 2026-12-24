@@ -64,11 +64,41 @@ class CrashHarnessTest {
     /** Two clients send up to this many commands at once, the others one: more would leave too much unknown after the kill. */
     private static final int MOST_AT_ONCE = 4;
 
-    /** Planted W19 at {@code everysec}. */
+    /** Planted W19 at {@code everysec}. {@link CrashCycles} runs many more of these. */
     @ParameterizedTest
     @EnumSource(names = {"ALWAYS", "EVERYSEC"})
     void everyAcknowledgedWriteSurvivesAKill(Persistence.Durability level) throws Exception {
         long seed = new Random().nextLong();
+        Tally tally = cycles(level, CYCLES, seed);
+        System.out.println("crash harness: " + option(level) + ", seed " + seed + ", " + tally);
+        assertTrue(tally.writes() > 50 && tally.expiriesRead() > 0, "seed " + seed + ": the run wrote enough and read keys with an expiry: " + tally);
+        assertTrue(tally.files() > CYCLES, "seed " + seed + ": new files were started: " + tally);
+    }
+
+    /**
+     * What the cycles on one directory did; every kill was explained and every acknowledged write kept, or there is no tally.
+     *
+     * @param acknowledged writes whose reply a client received before the kill
+     * @param found writes in the log whose reply had not been released
+     * @param newFiles kills while a new log file had no record yet
+     */
+    record Tally(int kills, long writes, long acknowledged, long replies, long found, long files, int newFiles, long expiriesRead) {
+        static final Tally NONE = new Tally(0, 0, 0, 0, 0, 0, 0, 0);
+
+        Tally plus(Tally t) {
+            return new Tally(kills + t.kills, writes + t.writes, acknowledged + t.acknowledged, replies + t.replies, found + t.found,
+                    files + t.files, newFiles + t.newFiles, expiriesRead + t.expiriesRead);
+        }
+
+        @Override
+        public String toString() {
+            return kills + " kills, " + writes + " writes, " + acknowledged + " of them acknowledged and all kept, " + replies + " replies, "
+                    + found + " writes found without a reply, " + files + " log files, " + newFiles + " kills while a new file had no record yet";
+        }
+    }
+
+    /** Kills and starts the server this many times on one directory, and checks each time and at the end. */
+    static Tally cycles(Persistence.Durability level, int cycles, long seed) throws Exception {
         Path directory = directory("cycles-" + option(level), seed);
         Random random = new Random(seed);
         List<Op> history = new ArrayList<>();
@@ -78,7 +108,7 @@ class CrashHarnessTest {
         int newFiles = 0;
         int files = 0;
         try {
-            for (int cycle = 0; cycle < CYCLES; cycle++) {
+            for (int cycle = 0; cycle < cycles; cycle++) {
                 String context = "seed " + seed + ", cycle " + cycle + ", kept in " + directory + ": ";
                 ServerConfig.Layer layer = ServerConfig.Layer.values()[cycle % 2];
                 Run run = run(directory, cycle, level, layer, random);
@@ -99,21 +129,18 @@ class CrashHarnessTest {
                 state = outcome.end();
                 found += outcome.found();
                 answered += run.answered.size();
+                delete(copy); // explained: the next copy has all of it and more
             }
             assertEquals(List.of(), HistoryChecker.check(history, 0), "seed " + seed + ", all cycles as one history, kept in " + directory);
         } catch (Throwable e) {
             System.err.println("crash harness: failed with seed " + seed + "; kept in " + directory.toAbsolutePath());
             throw e;
         }
-        System.out.println("crash harness: " + option(level) + ", seed " + seed + ", " + CYCLES + " kills, " + state.seq() + " writes, " + answered
-                + " replies, " + found + " writes found without a reply, " + files + " log files, " + newFiles
-                + " kills while a new file had no record yet");
-        long persisted = history.stream().filter(op -> op.command() instanceof Command.Ttl && op.received() instanceof Result.Int(long ms)
+        long expiriesRead = history.stream().filter(op -> op.command() instanceof Command.Ttl && op.received() instanceof Result.Int(long ms)
                 && ms > 0).count();
-        assertTrue(state.seq() > 50 && persisted > 0, "seed " + seed + ": the run wrote enough (" + state.seq()
-                + " writes) and read keys with an expiry (" + persisted + ")");
-        assertTrue(files > CYCLES, "seed " + seed + ": new files were started: " + files);
+        long acknowledged = history.stream().filter(op -> op.seq() != 0 && op.received() != null).count();
         delete(directory);
+        return new Tally(cycles, state.seq(), acknowledged, answered, found, files, newFiles, expiriesRead);
     }
 
     private static String option(Persistence.Durability level) {

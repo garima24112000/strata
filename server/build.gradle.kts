@@ -108,6 +108,19 @@ tasks.check {
     dependsOn(testEventLoop)
 }
 
+// scripts/crash.sh: many cycles of CrashHarnessTest. Not part of the build.
+tasks.register<JavaExec>("crash") {
+    group = "verification"
+    description = "Kills and restarts the server many times (see scripts/crash.sh)."
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass = "io.github.garima24112000.strata.server.CrashCycles"
+    args(
+        providers.gradleProperty("crashLevel").getOrElse("always"),
+        providers.gradleProperty("crashCycles").getOrElse("10"),
+        providers.gradleProperty("crashEach").getOrElse("50"),
+    )
+}
+
 // scripts/bench-fairness.sh: writes the test runtime classpath, so the benchmark's server and
 // clients run as separate JVMs without Gradle in between.
 tasks.register("benchClasspath") {
