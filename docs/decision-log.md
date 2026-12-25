@@ -795,3 +795,8 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - `SecretForms` stays in `storage`'s test fixtures: it reads a file's header, which only the package `storage` can.
 - Why: planned in step 1.1 and accepted with ADR-005: one place for test disks, and one idea of what a power failure is.
 - Alternatives considered: keeping the disks in `storage`'s fixtures (ADR-004's first plan).
+
+### 2026-12-24 · Step 7.3 · No migration for the new log format
+- Decision (owner, 2026-12-24): the format change of step 7.2 (a value for each log file, a header of 72 bytes) gets no migration and no version number of its own. Log directories written before it are refused, and none has to be kept.
+- Why: nothing has been released, so no log exists that anyone relies on.
+- Also settled: about 1 in 10 random states with a torn sector is the right rate ([ADR-005](adr/005-power-loss-history-checker.md), section 1).
