@@ -1,0 +1,539 @@
+package io.github.garima24112000.strata.server;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.github.garima24112000.strata.engine.Command;
+import io.github.garima24112000.strata.engine.Key;
+import io.github.garima24112000.strata.engine.LogLevel;
+import io.github.garima24112000.strata.engine.ManualClock;
+import io.github.garima24112000.strata.engine.PowerLossMachine;
+import io.github.garima24112000.strata.engine.PowerLossMachine.Began;
+import io.github.garima24112000.strata.engine.PowerLossMachine.Committed;
+import io.github.garima24112000.strata.engine.PowerLossMachine.Cut;
+import io.github.garima24112000.strata.engine.PowerLossMachine.Failed;
+import io.github.garima24112000.strata.engine.PowerLossMachine.LeftOver;
+import io.github.garima24112000.strata.engine.PowerLossMachine.Recovered;
+import io.github.garima24112000.strata.engine.Reply;
+import io.github.garima24112000.strata.engine.Result;
+import io.github.garima24112000.strata.server.History.End;
+import io.github.garima24112000.strata.server.History.Entry;
+import io.github.garima24112000.strata.server.History.How;
+import io.github.garima24112000.strata.server.History.Outcome;
+import io.github.garima24112000.strata.server.History.Start;
+import io.github.garima24112000.strata.server.HistoryChecker.Broken;
+import io.github.garima24112000.strata.server.HistoryChecker.Crash;
+import io.github.garima24112000.strata.server.HistoryChecker.Found;
+import io.github.garima24112000.strata.server.HistoryChecker.KeyState;
+import io.github.garima24112000.strata.server.HistoryChecker.Need;
+import io.github.garima24112000.strata.server.HistoryChecker.Problem;
+import io.github.garima24112000.strata.server.HistoryChecker.State;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
+
+/**
+ * The real server on a machine that can lose its power (ADR-005, sections 2 and 4): clients load it, and afterwards a power failure at
+ * every call to the disk is judged by {@link HistoryChecker}. The server can also be started again: after a process crash on the same
+ * disk, or after one of the power failures.
+ */
+final class PowerLossRun {
+    /** All states are tried at a power failure with at most this many loose pieces (ADR-005, section 2). */
+    private static final int ALL_STATES = 8;
+    /** One place in this many also gets a state in which synced bytes were destroyed. */
+    private static final int HARMED_EVERY = 4;
+    private static final int CLIENTS = 8;
+    private static final int MOST_AT_ONCE = 4;
+    private static final int CALLS_SHOWN = 25;
+    private static final int FIRST_TIME = 1_000_000;
+
+    /**
+     * @param limit B, at {@code everysec}
+     * @param padding values are longer by up to this many bytes
+     * @param syncNanos a sync takes up to twice this long
+     */
+    record Setting(Persistence.Durability level, ServerConfig.Layer layer, long limit, long segmentBytes, int padding, long syncNanos) {
+        PowerLossMachine.Settings machine() {
+            return new PowerLossMachine.Settings(level == Persistence.Durability.ALWAYS ? LogLevel.ALWAYS : LogLevel.EVERYSEC, segmentBytes,
+                    limit);
+        }
+    }
+
+    /** What the clients send. */
+    interface Load {
+        String[] command(Random random, int client, int index);
+    }
+
+    /** Noted before a reply leaves. */
+    private record Released(int client, int index) {
+    }
+
+    /** What the reply to a command relied on: everything up to {@code seq}. The command is decoded only when it is needed: it may be long. */
+    private record Reliance(long seq, Entry entry) {
+        private static final Reliance NOTHING = new Reliance(0, null);
+
+        private Need need() {
+            return entry == null ? Need.NOTHING : new Need(seq, entry.op());
+        }
+    }
+
+    /**
+     * What one or more checks saw.
+     *
+     * @param cuts places at which the power failed
+     * @param mostPieces the most loose pieces at one of them
+     * @param loaded places with more than one loose piece
+     * @param mostLost the most log bytes of committed writes that were lost
+     */
+    record Tally(int runs, int commands, long writes, int cuts, int loaded, int mostPieces, long states, long harmed, long mostLost) {
+        static final Tally NONE = new Tally(0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+        Tally plus(Tally t) {
+            return new Tally(runs + t.runs, commands + t.commands, writes + t.writes, cuts + t.cuts, loaded + t.loaded,
+                    Math.max(mostPieces, t.mostPieces), states + t.states, harmed + t.harmed, Math.max(mostLost, t.mostLost));
+        }
+
+        @Override
+        public String toString() {
+            return runs + " runs, " + commands + " commands, " + writes + " writes, " + cuts + " power failures (" + loaded
+                    + " with several loose pieces, at most " + mostPieces + "), " + states + " states checked, " + harmed
+                    + " with synced bytes destroyed, at most " + mostLost + " committed bytes lost";
+        }
+    }
+
+    private final Setting setting;
+    private final Random random;
+    private final String name;
+    private final Path directory;
+    /** Goes on by 1 ms with each reading, so keys expire during a run. */
+    private final ManualClock clock = ManualClock.frozenAt(FIRST_TIME);
+    private final long began = System.nanoTime();
+    private final HistoryChecker checker = new HistoryChecker(State.EMPTY);
+    /** The starts so far; the last one's end says only what is known without another crash. */
+    private final List<Start> starts = new ArrayList<>();
+    /** What the reply to each command relied on, from its start on. */
+    private final Map<Released, Reliance> relied = new HashMap<>();
+    /** Before the record of the disk begins. */
+    private Reliance neededBefore = Reliance.NOTHING;
+    private long committedBefore;
+    /** How many starts the record of the disk holds. */
+    private int startsOnDisk = 1;
+    private PowerLossMachine machine;
+    private int nextClient;
+    private final Map<Broken, List<String>> problems = new EnumMap<>(Broken.class);
+    private Tally tally = Tally.NONE;
+
+    /** @param directory where a failure is kept, in a directory of its own */
+    PowerLossRun(String name, Setting setting, long seed, Path directory) throws IOException {
+        this.setting = setting;
+        this.random = new Random(seed);
+        this.name = name + ", " + setting + ", seed " + seed;
+        clock.tickPerReading(true);
+        this.directory = directory.resolve(name + "-" + Long.toHexString(seed));
+        Random syncs = new Random(seed + 1);
+        this.machine = new PowerLossMachine(setting.machine(), () -> {
+            synchronized (syncs) {
+                return setting.syncNanos() == 0 ? 0 : syncs.nextLong(2 * setting.syncNanos());
+            }
+        });
+    }
+
+    /** How many starts ended after a failure of the log. */
+    long failures() {
+        return starts.stream().filter(start -> start.end().failedFrom() != 0).count();
+    }
+
+    /** What was wrong, by the promise that was broken. */
+    Map<Broken, List<String>> problems() {
+        return problems;
+    }
+
+    Tally tally() {
+        return tally;
+    }
+
+    // ---- load
+
+    /** The commands of the crash harness, with longer values, and without {@code INFO}. */
+    static Load mixed(int padding) {
+        return (random, client, index) -> {
+            String[] command = CrashHarnessTest.command(random, client, index);
+            for (int i = 2; padding > 0 && i < command.length; i++) {
+                if (command[i].startsWith(client + "." + index)) {
+                    command[i] += "x".repeat(random.nextInt(padding));
+                }
+            }
+            return command;
+        };
+    }
+
+    /** Mostly {@code MSET} of the same three keys: each writes one value to all of them, so half of one is easy to see. */
+    static Load msets(int padding) {
+        return (random, client, index) -> {
+            if (random.nextInt(4) == 0) {
+                return new String[] {"MGET", "a", "b", "c"};
+            }
+            String value = client + "." + index + "x".repeat(random.nextInt(padding));
+            return new String[] {"MSET", "a", value, "b", value, "c", value};
+        };
+    }
+
+    /** Only long values, to reach a large B with few commands. */
+    static Load large(int bytes) {
+        return (random, client, index) -> new String[] {"SET", "k" + client, client + "." + index + "x".repeat(bytes)};
+    }
+
+    private static final class Sent {
+        private final int client;
+        private final List<Entry> entries = new ArrayList<>();
+
+        private Sent(int client) {
+            this.client = client;
+        }
+    }
+
+    /** What happens while the clients run. Each number is one of replies; 0 for never. */
+    record Events(int failSyncAfter, int crashAfter) {
+        static final Events NONE = new Events(0, 0);
+    }
+
+    /**
+     * Starts the server, reads every key, lets the clients send {@code commands} commands, and checks every reply. Returns what the next
+     * process finds if this one crashed on the way, or null.
+     */
+    PowerLossMachine.Crashed load(Load load, int commands, Events events) throws Exception {
+        PowerLossMachine now = machine;
+        long fromSeq = now.state().lastSeq();
+        Map<Long, List<Reply>> replies = new ConcurrentHashMap<>();
+        Map<Long, Integer> names = new ConcurrentHashMap<>();
+        List<Throwable> fatals = new CopyOnWriteArrayList<>();
+        RecordingLog lines = new RecordingLog();
+        StrataServer server = StrataServer.start(ServerConfig.defaults().withPort(0).withConnectionLayer(setting.layer()), now.stage(),
+                now.state(), StrataServer.executorSettings(lines).withClock(clock), lines, fatals::add, (id, command, reply) -> {
+                    if (names.containsKey(id)) {
+                        List<Reply> all = replies.get(id);
+                        now.note(new Released(names.get(id), all.size()));
+                        all.add(reply);
+                    } else { // a client's first command is its name
+                        replies.put(id, new ArrayList<>());
+                        names.put(id, Integer.parseInt(new String(((Command.Echo) command).message(), StandardCharsets.US_ASCII)));
+                    }
+                });
+        AtomicInteger received = new AtomicInteger();
+        List<PowerLossMachine.Crashed> crashed = new CopyOnWriteArrayList<>();
+        List<Future<Sent>> clients = new ArrayList<>();
+        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<String[]> reads = new ArrayList<>();
+            for (String key : ParallelClientsTest.KEYS) {
+                reads.addAll(List.of(new String[] {"GET", key}, new String[] {"LRANGE", key, "0", "-1"}, new String[] {"HGETALL", key},
+                        new String[] {"PTTL", key}));
+            }
+            Load readBack = (r, client, index) -> reads.get(index);
+            clients.add(pool.submit(() -> client(server, nextClient++, readBack, reads.size(), 1, new Random(0), () -> { }, crashed)));
+            clients.getFirst().get();
+            long seed = random.nextLong();
+            for (int i = 0; i < CLIENTS; i++) {
+                int client = nextClient++;
+                int atOnce = i < 2 ? MOST_AT_ONCE : 1;
+                clients.add(pool.submit(() -> client(server, client, load, commands / CLIENTS, atOnce, new Random(seed + client), () -> {
+                    int n = received.incrementAndGet();
+                    if (n == events.failSyncAfter()) {
+                        now.failNextSync();
+                    }
+                    if (n == events.crashAfter()) {
+                        crashed.add(now.afterProcessCrash());
+                    }
+                }, crashed)));
+            }
+            for (Future<Sent> client : clients) {
+                client.get();
+            }
+        } finally {
+            server.close();
+        }
+        assertEquals(List.of(), fatals, name);
+        finish(now, fromSeq, clients, names, replies, crashed.isEmpty() ? null : crashed.getFirst());
+        return crashed.isEmpty() ? null : crashed.getFirst();
+    }
+
+    /** One client: it sends the next commands when it has all replies, and stops after a crash. */
+    private Sent client(StrataServer server, int client, Load load, int commands, int atOnce, Random random, Runnable onReply,
+            List<?> crashed) throws IOException {
+        Sent sent = new Sent(client);
+        try (RespClient c = new RespClient(server.address())) {
+            c.send("ECHO", Integer.toString(client));
+            c.read();
+            while (sent.entries.size() < commands && crashed.isEmpty()) {
+                String[][] batch = new String[Math.min(commands - sent.entries.size(), 1 + random.nextInt(atOnce))][];
+                for (int i = 0; i < batch.length; i++) {
+                    batch[i] = load.command(random, client, sent.entries.size() + i);
+                }
+                long at = System.nanoTime() - began;
+                c.send(batch);
+                for (String[] command : batch) {
+                    Result reply = HistoryChecker.toResult(c.read());
+                    sent.entries.add(new Entry(client, sent.entries.size(), Stream.of(command).map(a -> a.getBytes(StandardCharsets.US_ASCII)).toList(),
+                            Outcome.OK, 0, 0, 0, at, System.nanoTime() - began, reply)); // the server's part follows in finish()
+                    onReply.run();
+                }
+            }
+        }
+        return sent;
+    }
+
+    /** Joins what the clients and the server know, and checks the replies once for all power failures (ADR-005, section 5). */
+    private void finish(PowerLossMachine now, long fromSeq, List<Future<Sent>> clients, Map<Long, Integer> names,
+            Map<Long, List<Reply>> replies, PowerLossMachine.Crashed crashed) throws Exception {
+        Map<Integer, List<Reply>> byClient = new HashMap<>();
+        names.forEach((id, client) -> byClient.put(client, replies.get(id)));
+        List<Entry> entries = new ArrayList<>();
+        for (Future<Sent> client : clients) {
+            Sent sent = client.get();
+            for (Entry e : sent.entries) {
+                Reply r = byClient.get(sent.client).get(e.index());
+                assertEquals(r.result(), e.reply(), name + ": what the server wrote is what the client read");
+                entries.add(new Entry(e.client(), e.index(), e.args(), Outcome.of(e.command(), e.reply()), r.seq(), r.position(), r.time(),
+                        e.sent(), e.received(), e.reply()));
+            }
+        }
+        long failedFrom = entries.stream().map(Entry::reply).filter(r -> r instanceof Result.Err e && e.text().contains("persistence failed at seq "))
+                .mapToLong(r -> Long.parseLong(((Result.Err) r).text().replaceAll(".*failed at seq ([0-9]+).*", "$1"))).findFirst().orElse(0);
+        Start start = new Start(setting.level(), setting.limit(), fromSeq, entries, new End(How.STOP, 0, failedFrom, failedFrom != 0, 0));
+        starts.add(start);
+        assertTrue(checker.run(start) && checker.problems().isEmpty(), () -> name + ": wrong replies: " + checker.problems()
+                + save(new End(How.STOP, 0, failedFrom, failedFrom != 0, 0), null));
+        for (Entry e : entries) {
+            relied.put(new Released(e.client(), e.index()), new Reliance(checker.needWith(Need.NOTHING, e.op()).seq(), e));
+        }
+        tally = tally.plus(new Tally(0, entries.size(), checker.lastSeq() - fromSeq, 0, 0, 0, 0, 0, 0));
+    }
+
+    // ---- crashes
+
+    /** Follows the notes up to a crash: what had been promised, and what was committed. */
+    private final class Promised {
+        private Reliance need = neededBefore;
+        private long committed = committedBefore;
+        /** The seq at which the last start failed, or 0. */
+        private long failed;
+        private int read;
+
+        private void through(List<Object> notes) {
+            for (; read < notes.size(); read++) {
+                switch (notes.get(read)) {
+                    case Began b -> {
+                        committed = Math.max(committed, b.lastSeq());
+                        failed = 0;
+                    }
+                    case Failed f -> failed = f.seq();
+                    case Committed c -> committed = Math.max(committed, c.seq());
+                    case Released r -> {
+                        Reliance told = relied.getOrDefault(r, Reliance.NOTHING);
+                        need = told.seq() > need.seq() ? told : need;
+                    }
+                    default -> throw new AssertionError(notes.get(read));
+                }
+            }
+        }
+
+        private Crash crash(How how) {
+            return new Crash(how, setting.level(), setting.limit(), need.need(), committed, failed != 0, machine::bytes);
+        }
+
+        private End end(How how, long lost) {
+            return new End(how, committed, failed, failed != 0, lost);
+        }
+    }
+
+    /** The server starts again after a process crash. */
+    void restart(PowerLossMachine.Crashed crashed) throws IOException {
+        Promised promised = new Promised();
+        promised.through(crashed.notes());
+        PowerLossMachine next = crashed.restart();
+        long seq = next.state().lastSeq();
+        List<Problem> broken = checker.afterCrash(promised.crash(How.KILL), new Found(null, new State(seq, null)));
+        assertEquals(List.of(), broken, name + ": after a process crash");
+        endLastStart(promised.end(How.KILL, 0), released(crashed.notes()));
+        checker.restartAt(seq);
+        machine = next;
+        startsOnDisk++;
+        clock.back(random.nextInt(200)); // the machine's clock may go back; the server's time must not
+    }
+
+    /** The machine loses its power at a random place since the last start, and starts again with one of the states that can leave. */
+    void losePower() throws IOException {
+        int first = machine.callsAtStart();
+        Cut cut = machine.cutAt(first + random.nextInt(machine.calls() - first + 1));
+        Promised promised = new Promised();
+        promised.through(cut.notes());
+        List<LeftOver> states = cut.usual(random);
+        LeftOver left = states.get(random.nextInt(states.size()));
+        PowerLossMachine next = left.restart();
+        long seq = next.state().lastSeq();
+        List<Problem> broken = checker.afterCrash(promised.crash(How.POWER), new Found(null, new State(seq, null)));
+        assertEquals(List.of(), broken, name + ": " + left.what());
+        long lost = seq < promised.committed ? machine.bytes(seq, promised.committed) : 0;
+        endLastStart(promised.end(How.POWER, lost), released(cut.notes()));
+        checker.restartAt(seq);
+        neededBefore = promised.need.seq() > seq ? new Reliance(seq, promised.need.entry()) : promised.need;
+        committedBefore = seq;
+        machine = next;
+        startsOnDisk = 1;
+        clock.back(random.nextInt(200));
+    }
+
+    private static Set<Object> released(List<Object> notes) {
+        return new HashSet<>(notes);
+    }
+
+    /** The last start as it was at its crash: what was not released before it is uncertain. */
+    private void endLastStart(End end, Set<Object> released) {
+        starts.set(starts.size() - 1, asOf(starts.getLast(), end, released));
+    }
+
+    private static Start asOf(Start start, End end, Set<Object> released) {
+        List<Entry> entries = start.entries().stream().map(e -> released.contains(new Released(e.client(), e.index())) ? e
+                : new Entry(e.client(), e.index(), e.args(), Outcome.UNCERTAIN, e.seq(), e.position(), e.time(), e.sent(), Entry.UNKNOWN, null)).toList();
+        return new Start(start.level(), start.limit(), start.fromSeq(), entries, end);
+    }
+
+    /** A power failure at every place of the disk's record, and the states it can leave: all of them, or the usual ones. */
+    void failEverywhere() {
+        failEverywhere(true);
+    }
+
+    /** @param allStates false: the usual states also where there are few */
+    void failEverywhere(boolean allStates) {
+        Promised promised = new Promised();
+        Tally[] seen = {new Tally(1, 0, 0, 0, 0, 0, 0, 0, 0)};
+        machine.forEachCut(cut -> {
+            promised.through(cut.notes());
+            Crash crash = promised.crash(How.POWER);
+            int pieces = cut.loosePieces();
+            long[] states = {0};
+            long[] lost = {0};
+            Consumer check = left -> {
+                states[0]++;
+                lost[0] = Math.max(lost[0], judge(cut, crash, promised, left, false));
+            };
+            if (allStates && pieces <= ALL_STATES) {
+                cut.all(check::accept);
+            } else {
+                cut.usual(random).forEach(check::accept);
+            }
+            LeftOver harmed = seen[0].cuts() % HARMED_EVERY == 0 ? cut.harmed(random).orElse(null) : null;
+            if (harmed != null) {
+                judge(cut, crash, promised, harmed, true);
+            }
+            seen[0] = seen[0].plus(new Tally(0, 0, 0, 1, pieces > 1 ? 1 : 0, pieces, states[0], harmed == null ? 0 : 1, lost[0]));
+        });
+        tally = tally.plus(seen[0]);
+    }
+
+    /** A power failure that keeps nothing unsynced, at every {@code each}th place: for runs with much data. */
+    void loseEverythingUnsynced(int each) {
+        Promised promised = new Promised();
+        int[] place = {0};
+        Tally[] seen = {new Tally(1, 0, 0, 0, 0, 0, 0, 0, 0)};
+        machine.forEachCut(cut -> {
+            promised.through(cut.notes());
+            if (place[0]++ % each == 0) {
+                long lost = judge(cut, promised.crash(How.POWER), promised, cut.nothingKept(), false);
+                int pieces = cut.loosePieces();
+                seen[0] = seen[0].plus(new Tally(0, 0, 0, 1, pieces > 1 ? 1 : 0, pieces, 1, 0, lost));
+            }
+        });
+        tally = tally.plus(seen[0]);
+    }
+
+    private interface Consumer {
+        void accept(LeftOver left);
+    }
+
+    /** @param harmed only a wrong state counts: no guarantee covers synced bytes that a drive destroyed */
+    private long judge(Cut cut, Crash crash, Promised promised, LeftOver left, boolean harmed) {
+        Recovered recovered = left.recover();
+        Found found = found(recovered);
+        for (Problem problem : checker.afterCrash(crash, found)) {
+            if (!harmed || problem.broken() == Broken.PREFIX) {
+                List<String> same = problems.computeIfAbsent(problem.broken(), b -> new ArrayList<>());
+                if (problems.values().stream().allMatch(List::isEmpty)) {
+                    same.add(problem + ". " + left.what() + ". " + name + save(promised.end(How.POWER, 0), new Failure(cut, crash, left, recovered, problem)));
+                } else if (same.size() < 5) {
+                    same.add(problem + ". " + left.what());
+                }
+            }
+        }
+        return recovered.refused() == null && recovered.lastSeq() < crash.committed() ? crash.bytes().applyAsLong(recovered.lastSeq(), crash.committed()) : 0;
+    }
+
+    private static Found found(Recovered recovered) {
+        if (recovered.refused() != null) {
+            return new Found(recovered.refused(), null);
+        }
+        return new Found(null, new State(recovered.lastSeq(), state(recovered)));
+    }
+
+    private static Map<Key, KeyState> state(Recovered recovered) {
+        Map<Key, KeyState> state = new HashMap<>();
+        recovered.contents().forEach(c -> state.put(c.key(), new KeyState(c.string(), c.list(), c.hash(), c.at())));
+        return state;
+    }
+
+    // ---- at the end
+
+    /** All starts as one history, written to a file and read again, with nothing after the last one. */
+    void checkWhole() throws IOException {
+        History whole = HistoryFile.parse(HistoryFile.text(new History(starts)));
+        List<String> wrong = HistoryChecker.check(whole);
+        if (!wrong.isEmpty()) {
+            throw new AssertionError(name + ": all starts as one history: " + wrong + save(starts.getLast().end(), null));
+        }
+    }
+
+    private record Failure(Cut cut, Crash crash, LeftOver left, Recovered recovered, Problem problem) {
+    }
+
+    /** Keeps what is needed to look at a failure; returns where. */
+    private String save(End end, Failure failure) {
+        try {
+            Files.createDirectories(directory);
+            List<Start> until = new ArrayList<>(starts);
+            if (failure != null) {
+                Set<Object> released = released(failure.cut().notes());
+                for (int i = starts.size() - startsOnDisk; i < starts.size(); i++) {
+                    until.set(i, asOf(starts.get(i), i == starts.size() - 1 ? end : starts.get(i).end(), released));
+                }
+                List<String> text = new ArrayList<>(List.of(name, "", failure.problem().text(), "", "The last thing a client was told and relied on: "
+                        + failure.crash().need().op(), "", "The last calls to the disk before the power failure:"));
+                text.addAll(failure.cut().lastCalls(CALLS_SHOWN).stream().map(line -> "  " + line).toList());
+                text.addAll(List.of("", "What the power failure left:", "  " + failure.left().what(), "", "What the server found:"));
+                Recovered found = failure.recovered();
+                text.add("  " + (found.refused() != null ? "it refused to start: " + found.refused()
+                        : "last seq " + found.lastSeq() + ": " + new State(found.lastSeq(), state(found)).text()));
+                Files.write(directory.resolve("failure.txt"), text);
+                failure.left().save(directory.resolve("disk"));
+            }
+            HistoryFile.write(new History(until), directory.resolve("history.txt"));
+            return ". Kept in " + directory.toAbsolutePath();
+        } catch (IOException e) {
+            return ". It could not be kept: " + e;
+        }
+    }
+}

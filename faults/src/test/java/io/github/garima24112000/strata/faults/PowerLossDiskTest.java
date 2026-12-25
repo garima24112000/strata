@@ -80,6 +80,49 @@ class PowerLossDiskTest {
         return all(disk.cutAt(disk.calls()));
     }
 
+    // ---- the places for a power failure
+
+    /** What is left out differs from the next place only in what a client had been told: the states are the same. */
+    @Test
+    void onlyPlacesThatSayNothingNewAreLeftOut() throws IOException {
+        StorageFile file = syncedFile("f", 512);
+        disk.note("a");
+        write(file, 512, 'a', 600);
+        disk.note("b");
+        disk.note("c");
+        file.force(false);
+        disk.note("d");
+        List<Integer> places = new ArrayList<>();
+        disk.forEachDifferentCut(cut -> places.add(cut.calls()));
+        assertEquals(disk.calls(), places.getLast());
+        assertEquals(List.of("a", "b", "c"), disk.cutAt(places.get(places.size() - 2)).notes(), "just before the sync ended");
+        int next = 0;
+        for (int place = 0; place <= disk.calls(); place++) {
+            next += places.get(next) < place ? 1 : 0;
+            assertEquals(all(disk.cutAt(place)), all(disk.cutAt(places.get(next))), "place " + place);
+            List<Object> notes = disk.cutAt(place).notes();
+            assertEquals(notes, disk.cutAt(places.get(next)).notes().subList(0, notes.size()));
+        }
+        assertTrue(places.size() < disk.calls());
+    }
+
+    /** A state is used for several starts, so none of them may change it. */
+    @Test
+    void aStartOnAStateDoesNotChangeTheState() throws IOException {
+        syncedFile("f", 1000);
+        DiskState state = disk.cutAt(disk.calls()).nothingKept();
+        for (int from : new int[] {0, 500, 1000}) {
+            PowerLossDisk next = state.disk();
+            try (StorageFile file = next.open("f")) {
+                write(file, from, 'n', 100);
+                write(file, from, 'm', 50);
+            }
+            assertEquals("f=s1000", text(state));
+            assertEquals("f=s1000", text(next.cutAt(0).nothingKept()));
+            assertEquals('m', next.bytes("f")[from]);
+        }
+    }
+
     // ---- data
 
     @Test

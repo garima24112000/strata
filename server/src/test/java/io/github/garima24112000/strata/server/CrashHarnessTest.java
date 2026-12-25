@@ -265,7 +265,8 @@ class CrashHarnessTest {
         }
     }
 
-    private static String[] command(Random random, int client, int i) {
+    /** Also the load of {@link PowerLossRun}. */
+    static String[] command(Random random, int client, int i) {
         String key = ParallelClientsTest.KEYS[random.nextInt(ParallelClientsTest.KEYS.length)];
         if (random.nextInt(15) == 0) { // an expiry that outlives the restart
             return random.nextBoolean() ? new String[] {"SET", key, client + "." + i, "EX", "1000"} : new String[] {"EXPIRE", key, "1000"};

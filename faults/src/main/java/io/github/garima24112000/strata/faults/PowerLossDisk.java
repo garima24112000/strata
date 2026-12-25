@@ -36,11 +36,26 @@ public final class PowerLossDisk implements Directory {
         private final int number;
         private byte[] bytes;
         private int size;
+        /** Somebody else holds {@link #bytes} too: copy them before the first write. Most files are only read. */
+        private boolean shared;
 
-        private Shown(int number, byte[] bytes) {
+        private Shown(int number, byte[] bytes, boolean shared) {
             this.number = number;
             this.bytes = bytes;
             this.size = bytes.length;
+            this.shared = shared;
+        }
+
+        private void write(byte[] written, int from) {
+            int end = from + written.length;
+            if (end > bytes.length) {
+                bytes = Arrays.copyOf(bytes, Math.max(end, bytes.length + bytes.length / 2));
+            } else if (shared) {
+                bytes = bytes.clone();
+            }
+            shared = false;
+            System.arraycopy(written, 0, bytes, from, written.length);
+            size = Math.max(size, end);
         }
 
         private byte[] copy() {
@@ -75,7 +90,7 @@ public final class PowerLossDisk implements Directory {
     PowerLossDisk(Map<String, byte[]> content, List<byte[]> freed) {
         this(new ArrayList<>(), new ArrayList<>(), freed);
         content.forEach((name, bytes) -> {
-            Shown file = new Shown(files++, bytes.clone());
+            Shown file = new Shown(files++, bytes, true);
             names.put(name, file);
             initial.add(new DiskEvent.Put(file.number, name, bytes));
         });
@@ -115,7 +130,7 @@ public final class PowerLossDisk implements Directory {
     /** Puts a file on the disk, synced with its name: for tests that damage or cut one. */
     public void put(String name, byte[] bytes) {
         locked(() -> {
-            Shown file = new Shown(files++, bytes.clone());
+            Shown file = new Shown(files++, bytes.clone(), false);
             names.put(name, file);
             journal.add(new DiskEvent.Put(file.number, name, bytes.clone()));
         });
@@ -138,7 +153,7 @@ public final class PowerLossDisk implements Directory {
         try {
             PowerLossDisk next = new PowerLossDisk(new ArrayList<>(journal), initial, freed);
             next.files = files;
-            names.forEach((name, file) -> next.names.put(name, new Shown(file.number, file.copy())));
+            names.forEach((name, file) -> next.names.put(name, new Shown(file.number, file.copy(), false)));
             return next;
         } finally {
             lock.unlock();
@@ -177,6 +192,26 @@ public final class PowerLossDisk implements Directory {
             cut.pass(event);
             each.accept(cut);
         }
+    }
+
+    /**
+     * The same without the places that say nothing new. The beginning of a sync and a {@link #note} change nothing on the disk; so of
+     * several places with only those between them, this gives the last one, where a client may have been told the most.
+     */
+    public void forEachDifferentCut(Consumer<PowerCut> each) {
+        PowerCut cut = new PowerCut(initial, freed);
+        for (DiskEvent event : recorded()) {
+            if (!(event instanceof DiskEvent.Note || event instanceof DiskEvent.SyncBegan)) {
+                each.accept(cut);
+            }
+            cut.pass(event);
+        }
+        each.accept(cut);
+    }
+
+    /** The last lines of the record before a power failure after {@code calls} of them, at most {@code most}, as text. */
+    public List<String> recordBefore(int calls, int most) {
+        return recorded().subList(Math.max(0, calls - most), calls).stream().map(DiskEvent::toString).toList();
     }
 
     private List<DiskEvent> recorded() {
@@ -220,7 +255,7 @@ public final class PowerLossDisk implements Directory {
             if (names.containsKey(name)) {
                 throw new FileAlreadyExistsException(name);
             }
-            Shown file = new Shown(files++, new byte[0]);
+            Shown file = new Shown(files++, new byte[0], false);
             names.put(name, file);
             journal.add(new DiskEvent.Create(file.number, name));
             return new OpenFile(file);
@@ -322,13 +357,8 @@ public final class PowerLossDisk implements Directory {
             source.get(written);
             if (written.length > 0) {
                 int from = Math.toIntExact(position);
-                int end = from + written.length;
                 locked(() -> {
-                    if (end > file.bytes.length) {
-                        file.bytes = Arrays.copyOf(file.bytes, Math.max(end, 2 * file.bytes.length));
-                    }
-                    System.arraycopy(written, 0, file.bytes, from, written.length);
-                    file.size = Math.max(file.size, end);
+                    file.write(written, from);
                     journal.add(new DiskEvent.Write(file.number, from, written));
                 });
             }
