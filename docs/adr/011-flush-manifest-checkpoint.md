@@ -2,9 +2,9 @@
 
 Purpose: how committed writes move from memory into table files, when a log file may be deleted, and what a start does with tables, manifest and log after any crash.
 
-- Status: Proposed
+- Status: Accepted (2026-12-25)
 - Date: 2026-12-25
-- Step: 8.1 (design); to be built in steps 8.2 to 8.9 (section 12)
+- Step: 8.1 (design), 8.2 (table and manifest files); the rest in steps 8.3 to 8.9 (section 12)
 - Issues: [B4 (#5)](https://github.com/garima24112000/strata/issues/5). Builds on ADR-002, ADR-003, ADR-004, ADR-005, ADR-009 and ADR-010
 
 ## Context
@@ -364,7 +364,7 @@ This replaces ADR-004, section 8, steps 2 to 6. Nothing on the disk is changed b
 2. **Read the manifest** and check it (section 4). Without one, K = 0.
 3. **Choose the log files.** Leave out an unfinished last file (ADR-004). The **chain** begins with the last file whose first seq is ≤ K + 1. Files before it are leftovers and are not read. If there is no such file, refuse: records are missing.
 4. **Load the tables,** newest first, one open file at a time. For each key the first entry found decides: string, deleted, or a header. For a list or hash, older tables only add elements of that generation that are still missing. At the end every index in [head, tail) must be filled and every field count must fit, otherwise refuse.
-5. **Read the chain.** Every record is checked as today. Seq ≤ K: not applied, but the record at K must have the manifest's time of K. Seq > K: applied to the store and to one memtable. **The log must reach K,** and a bad record at or below K is damage.
+5. **Read the chain.** Every record is checked as today. Seq ≤ K: not applied, but the record at K must have the manifest's time of K. When the chain's first file starts at K + 1, the record at K is not in the log, and the check is the first file's time floor against the manifest's time of K instead. Seq > K: applied to the store and to one memtable. **The log must reach K,** and a bad record at or below K is damage.
 6. **Delete** `MANIFEST.tmp`, leftover copies of a log file (`wal-*.log.tmp`) and an unfinished last log file.
 7. **Replace the manifest,** if there is one, with the same K, times and tables, the next edition, and a next table number above every number found; sync as in section 6.
 8. **Rewrite the last log file** (ADR-004, step 5).
@@ -604,7 +604,7 @@ Section 11.
 
 ## Conflicts and differences
 
-None of these is settled until this ADR is accepted. The accepted ADRs are then amended in the step that builds the change.
+All are settled as written here, by the acceptance of this ADR. The other ADRs are amended in the step that builds each change.
 
 **Between accepted ADRs**
 

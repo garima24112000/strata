@@ -21,7 +21,7 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 | What eviction means for data already in SSTables. | Step 12.1 |
 | The plan's Day 15 asks for one profiled optimization; its completion checklist asks for three. Which applies. | Step 15.2 |
 | What a write does when its effect depends on data that is only on disk (`INCR`, `SET NX`, `HSET`; ADR-010, section 1). | Section 9's design, before cache-miss reads are built |
-| How `DBSIZE` counts once finding out whether a key exists can take a disk read (moved from Section 8; [ADR-011](adr/011-flush-manifest-checkpoint.md), section 8, proposed). | Section 9's design |
+| How `DBSIZE` counts once finding out whether a key exists can take a disk read (moved from Section 8; [ADR-011](adr/011-flush-manifest-checkpoint.md), section 8). | Section 9's design |
 | Whether an `EXPIRE` of a string that is only on disk reads its value for the memtable, or stores the expiry alone (ADR-011, section 3). | Section 9's design |
 | What limits the disk once compaction deletes tables (ADR-011, section 9). | Section 11's design |
 | Whether the leader lease needs a majority to confirm each write, or only to confirm the leader (lease renewal) (ADR-006; B6). | Step 18.1 |
@@ -823,3 +823,9 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
   1. ADR-004, section 2, says that deleting log files oldest first leaves no gap. On the disk of ADR-005 it can. A throwaway program on the simulated disk showed it: of six files, five deleted, the first and the last were left.
   2. ADR-009 has the checkpoint store the highest record time. That is too low for the clock after a restart if a flush has dropped an entry that expired after the last record.
 - Alternatives considered: in ADR-011, for each choice.
+
+### 2026-12-25 · Step 8.2 · ADR-011 is accepted
+- Decision (owner, 2026-12-25): ADR-011 accepted ([flush, manifest and checkpoint](adr/011-flush-manifest-checkpoint.md)), with all its recommendations.
+- That includes the answers to the two problems found in step 8.1: deleting log files can leave gaps, and the chain rule handles them; and the manifest stores a clock floor.
+- Added to its section 7, step 5: when the chain's first file starts at K + 1, the record at K is not in the log, and the first file's time floor is checked against the manifest's time of K instead.
+- ADR-004 and ADR-009 are amended in the steps that build each change, not now.
