@@ -133,9 +133,19 @@ class PowerLossTest {
         }
     }
 
-    /** Planted H12 and H13. */
+    /**
+     * Planted H12 and H13. A record says up to where the log was synced when it was written; if that is too much, a loss that is allowed
+     * looks like damage. The random loads meet this only when a write comes during a sync by luck, so one run makes sure of it.
+     */
     @Test
     void aStartNeverRefusesAfterAPowerFailure() throws Exception {
+        Setting setting = new Setting(Persistence.Durability.EVERYSEC, TestServer.taskLayer(), SMALL_B, 1L << 30, 0, 0);
+        PowerLossRun run = new PowerLossRun("write-during-sync", setting, new Random().nextLong(), KEPT);
+        run.writeDuringASync();
+        run.failEverywhere();
+        System.out.println("power loss: a write during a sync, " + TestServer.taskLayer() + ": " + run.tally());
+        assertEquals(Map.of(), run.problems());
+        run.checkWhole();
         assertKept(Persistence.Durability.ALWAYS, Broken.START);
         assertKept(Persistence.Durability.EVERYSEC, Broken.START);
     }

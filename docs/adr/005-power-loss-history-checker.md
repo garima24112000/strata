@@ -383,6 +383,8 @@ Checking any history of overlapping operations for a legal order takes exponenti
 - **The prototype** already caught H1 or H5 (a sync that does nothing: 1,686 of 2,116 states wrong) and H6 together with H7 (3,331 of 4,523), and found no wrong state in 17 correct runs. The other bugs have not been tried.
 - **Built in step 7.3:** bugs marked * use the patch file of the older bug. H7 and H8 are in the list twice: H7 and H8 for the scenarios of `storage`, H7R and H8R for `PowerLossRestartTest`. H2 as built lets the store ignore a record that no longer fits.
   H11 swaps neighbours only if both hold strings or deletions: with a list or a hash the store itself refuses the wrong order.
+- **H13 no longer depends on luck (step 7.4).** It needs a write during a sync and another one after it, which the random loads give only by chance. `PowerLossTest.aStartNeverRefusesAfterAPowerFailure` now begins with a run in which the sync waits for
+  the client and the client for the sync. With the bug the second record says that the first is synced, so losing the first looks like damage. All states are tried there.
 - **The checker is checked too:** one hand-made wrong history for each rule R1 to R7, and the table of section 4.
 
 ## 7. LazyFS

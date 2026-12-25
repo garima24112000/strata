@@ -94,6 +94,12 @@ record History(List<Start> starts) {
         }
     }
 
+    /** The seq at which the log failed, as the errors after it say, or 0. */
+    static long failedFrom(List<Entry> entries) {
+        return entries.stream().map(Entry::reply).filter(r -> r instanceof Result.Err e && e.text().contains("persistence failed at seq "))
+                .mapToLong(r -> Long.parseLong(((Result.Err) r).text().replaceAll(".*failed at seq ([0-9]+).*", "$1"))).findFirst().orElse(0);
+    }
+
     static Command decode(List<byte[]> args) {
         return CommandCodec.decode(ArrayValue.of(args.stream().map(a -> (RespValue) BulkString.of(a)).toList()));
     }

@@ -805,3 +805,7 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Decision: of several places between two changes of the simulated disk only the last one is tried, and a run in CI has 600 commands ([ADR-005](adr/005-power-loss-history-checker.md), section 2, step 7.3).
 - Why: with every note counted as a place, 8 runs on one connection layer took about 90 s and made 333,000 states, most of them the same ones again. The plan is 30 s and 60,000 states for both layers.
 - Alternatives considered: fewer states at each place (would leave out real ones); remembering states that were seen (more code, and each state still has to be built).
+
+### 2026-12-24 · Step 7.4 · How much the power-loss runs cover
+- Decision (owner, 2026-12-24): the run with the real B of 32 MiB is made on one connection layer only, because B belongs to the log. `scripts/power-loss.sh` runs 1,000 times at each level before a section closes; its default stays 60.
+- Why: the limit is enforced below the connections, and the runs with a small B use both layers.

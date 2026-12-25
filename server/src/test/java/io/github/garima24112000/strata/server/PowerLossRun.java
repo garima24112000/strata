@@ -42,9 +42,11 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
@@ -141,6 +143,8 @@ final class PowerLossRun {
     private final Map<Broken, List<String>> problems = new EnumMap<>(Broken.class);
     private Tally tally = Tally.NONE;
     private int moreStates = MORE_AFTER_A_FAILURE;
+    /** Runs in the middle of every sync, on the thread that syncs. */
+    private volatile Runnable duringSync = () -> { };
 
     /** @param directory where a failure is kept, in a directory of its own */
     PowerLossRun(String name, Setting setting, long seed, Path directory) throws IOException {
@@ -151,6 +155,7 @@ final class PowerLossRun {
         this.directory = directory.resolve(name + "-" + Long.toHexString(seed));
         Random syncs = new Random(seed + 1);
         this.machine = new PowerLossMachine(setting.machine(), () -> {
+            duringSync.run();
             synchronized (syncs) {
                 return setting.syncNanos() == 0 ? 0 : syncs.nextLong(2 * setting.syncNanos());
             }
@@ -221,6 +226,45 @@ final class PowerLossRun {
      * process finds if this one crashed on the way, or null.
      */
     PowerLossMachine.Crashed load(Load load, int commands, Events events) throws Exception {
+        return load(load, CLIENTS, commands, events);
+    }
+
+    /**
+     * One client writes while a sync runs, and again after it: the second write must not say that the first one is synced. The client waits
+     * for the sync and the sync for the client, so this happens in every run. For {@code everysec}, with B of 20,000 bytes.
+     */
+    void writeDuringASync() throws Exception {
+        CountDownLatch syncing = new CountDownLatch(1);
+        CountDownLatch written = new CountDownLatch(1);
+        load((r, client, index) -> {
+            switch (index) {
+                case 0 -> duringSync = () -> { // the first write is more than half of B, so its sync starts at once
+                    syncing.countDown();
+                    await(written);
+                };
+                case 1 -> await(syncing);
+                default -> { // the second write has its reply
+                    duringSync = () -> { };
+                    written.countDown();
+                    while (machine.stage().logInfo().durableSeq() < 1) {
+                        Thread.onSpinWait();
+                    }
+                }
+            }
+            // The later ones have sectors of their own, so either can be lost without the other.
+            return new String[] {"SET", "k" + index, client + "." + index + "x".repeat(index == 0 ? 11_000 : 1_200)};
+        }, 1, 3, Events.NONE);
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(20, TimeUnit.SECONDS), "the client and the sync wait for each other");
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private PowerLossMachine.Crashed load(Load load, int count, int commands, Events events) throws Exception {
         PowerLossMachine now = machine;
         long fromSeq = now.state().lastSeq();
         Map<Long, List<Reply>> replies = new ConcurrentHashMap<>();
@@ -251,10 +295,10 @@ final class PowerLossRun {
             clients.add(pool.submit(() -> client(server, nextClient++, readBack, reads.size(), 1, new Random(0), () -> { }, crashed)));
             clients.getFirst().get();
             long seed = random.nextLong();
-            for (int i = 0; i < CLIENTS; i++) {
+            for (int i = 0; i < count; i++) {
                 int client = nextClient++;
-                int atOnce = i < 2 ? MOST_AT_ONCE : 1;
-                clients.add(pool.submit(() -> client(server, client, load, commands / CLIENTS, atOnce, new Random(seed + client), () -> {
+                int atOnce = count > 1 && i < 2 ? MOST_AT_ONCE : 1;
+                clients.add(pool.submit(() -> client(server, client, load, commands / count, atOnce, new Random(seed + client), () -> {
                     int n = received.incrementAndGet();
                     if (n == events.failSyncAfter()) {
                         now.failNextSync();
@@ -315,8 +359,7 @@ final class PowerLossRun {
                         e.sent(), e.received(), e.reply()));
             }
         }
-        long failedFrom = entries.stream().map(Entry::reply).filter(r -> r instanceof Result.Err e && e.text().contains("persistence failed at seq "))
-                .mapToLong(r -> Long.parseLong(((Result.Err) r).text().replaceAll(".*failed at seq ([0-9]+).*", "$1"))).findFirst().orElse(0);
+        long failedFrom = History.failedFrom(entries);
         Start start = new Start(setting.level(), setting.limit(), fromSeq, entries, new End(How.STOP, 0, failedFrom, failedFrom != 0, 0));
         starts.add(start);
         assertTrue(checker.run(start) && checker.problems().isEmpty(), () -> name + ": wrong replies: " + checker.problems()
