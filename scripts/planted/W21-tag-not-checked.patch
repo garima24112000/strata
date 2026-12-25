@@ -1,23 +1,23 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/LaterRecordSearch.java b/storage/src/main/java/io/github/garima24112000/strata/storage/LaterRecordSearch.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/LaterRecordSearch.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/LaterRecordSearch.java
+@@ -73,6 +73,6 @@ final class LaterRecordSearch {
+     private boolean tagIsRight(int at, long endOffset) throws IOException {
+         SegmentReader.readFully(file, end.clear(), endOffset);
+         tag.start(buffer, at);
+-        return tag.of(end.getInt(0)) == end.getLong(LogFormat.CHECKSUM_BYTES);
++        return true;
+     }
+ }
 diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java b/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
 --- a/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
 +++ b/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
-@@ -168,7 +168,7 @@ final class SegmentReader {
-         System.arraycopy(bytes, at, tagged, 0, LogFormat.START_BYTES);
-         System.arraycopy(bytes, end, tagged, LogFormat.START_BYTES, LogFormat.CHECKSUM_BYTES);
-         long tag = Long.reverseBytes(ByteBuffer.wrap(bytes).getLong(end + LogFormat.CHECKSUM_BYTES));
--        return tag == log.tag(tagged);
+@@ -166,7 +166,7 @@ final class SegmentReader {
+     private static boolean tagIsRight(RecordTag tag, byte[] bytes, int at, int body) {
+         ByteBuffer end = ByteBuffer.wrap(bytes, at + LogFormat.LENGTH_BYTES + body, LogFormat.END_BYTES);
+         tag.start(bytes, at);
+-        return tag.of(end.getInt()) == end.getLong();
 +        return true;
      }
  
      /**
-diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/LaterRecordSearch.java b/storage/src/main/java/io/github/garima24112000/strata/storage/LaterRecordSearch.java
---- a/storage/src/main/java/io/github/garima24112000/strata/storage/LaterRecordSearch.java
-+++ b/storage/src/main/java/io/github/garima24112000/strata/storage/LaterRecordSearch.java
-@@ -75,6 +75,6 @@ final class LaterRecordSearch {
-         SegmentReader.readFully(file, end.clear(), endOffset);
-         System.arraycopy(buffer, at, tagged, 0, LogFormat.START_BYTES);
-         end.get(0, tagged, LogFormat.START_BYTES, LogFormat.CHECKSUM_BYTES);
--        return Long.reverseBytes(end.getLong(LogFormat.CHECKSUM_BYTES)) == log.tag(tagged);
-+        return true;
-     }
- }

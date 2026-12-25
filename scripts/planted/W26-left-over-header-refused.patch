@@ -1,0 +1,13 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
+@@ -26,8 +26,7 @@ public final class WriteAheadLog {
+          * @param before the file before it, or null
+          */
+         boolean canBeUsed(Segment before, long lastTime) {
+-            return !isEmpty() || header != null && header.firstSeq() == firstSeq() && header.timeFloor() == lastTime
+-                    && (before == null || header.log().equals(before.header().log()));
++            return !isEmpty() || header != null;
+         }
+     }
+ 

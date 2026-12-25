@@ -1,6 +1,8 @@
-package io.github.garima24112000.strata.storage;
+package io.github.garima24112000.strata.faults;
 
-import io.github.garima24112000.strata.storage.RecordingDisk.Kind;
+import io.github.garima24112000.strata.faults.RecordingDisk.Kind;
+import io.github.garima24112000.strata.storage.Directory;
+import io.github.garima24112000.strata.storage.StorageFile;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.EnumSet;
@@ -10,8 +12,8 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
 /**
- * Passes every call on, one at a time, and lets a test hold the calls of some kinds, or make the next call of a kind fail. Unlike
- * the other test disks it is safe while a log thread uses it: {@link #between} looks at the disk behind it between two calls.
+ * Passes every call on, one at a time, and lets a test hold the calls of some kinds, or make the next call of a kind fail. It is safe
+ * while a log thread uses it: {@link #between} looks at the disk behind it between two calls.
  */
 public final class GatedDisk implements Directory {
     private final Directory disk;

@@ -29,7 +29,7 @@ object ModuleGraph {
         ":server" to setOf(":protocol", ":engine", ":replication"),
         ":bench" to setOf(":server", ":engine", ":storage", ":protocol"),
         ":demo" to setOf(":server"),
-        ":faults" to setOf(),
+        ":faults" to setOf(":storage"),
     )
 
     fun isTestConfiguration(name: String): Boolean = name.startsWith("test")

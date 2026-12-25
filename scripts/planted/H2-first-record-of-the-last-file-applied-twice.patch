@@ -1,0 +1,25 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java b/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
+@@ -52,8 +52,20 @@ public record DurableLog(StartState state, CommitStage stage, long records) {
+             Consumer<String> warnings) throws IOException {
+         boolean ready = false;
+         try {
++            java.util.Map<Long, CommitRecord> records = new java.util.HashMap<>();
+             OpenedLog opened = WriteAheadLog.open(directory, settings,
+-                    (seq, time, count, effects) -> replay(base, seq, time, count, effects));
++                    (seq, time, count, effects) -> {
++                        records.put(seq, new CommitRecord(seq, time, EffectCodec.read(seq, count, effects.duplicate()), 0));
++                        replay(base, seq, time, count, effects);
++                    });
++            CommitRecord again = records.get(Long.parseLong(directory.list().getLast().replaceAll("[^0-9]", "")));
++            if (again != null) {
++                try {
++                    base.store().apply(again);
++                } catch (IllegalStateException e) {
++                    warnings.accept("not applied twice: " + e.getMessage());
++                }
++            }
+             if (opened.lastSeq() < base.lastSeq()) {
+                 throw new StartRefusedException("the log ends at seq " + opened.lastSeq() + ", before the data it belongs to (seq "
+                         + base.lastSeq() + ")");

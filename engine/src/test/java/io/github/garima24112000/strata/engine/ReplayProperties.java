@@ -3,7 +3,7 @@ package io.github.garima24112000.strata.engine;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.garima24112000.strata.storage.ForgetfulDisk;
+import io.github.garima24112000.strata.faults.PowerLossDisk;
 import io.github.garima24112000.strata.storage.LogWriter;
 import io.github.garima24112000.strata.storage.WriteAheadLog;
 import java.io.IOException;
@@ -30,7 +30,7 @@ class ReplayProperties {
                 effects.add(effect(random));
             }
             List<String> read = new ArrayList<>();
-            ForgetfulDisk disk = new ForgetfulDisk();
+            PowerLossDisk disk = new PowerLossDisk();
             try {
                 try (LogWriter writer = WriteAheadLog.open(disk, LogKit.ONE_FILE, (seq, time, count, in) -> { }).writer()) {
                     writer.append(EffectCodec.toLog(new CommitRecord(1, 5, effects, 1)));
@@ -113,10 +113,10 @@ class ReplayProperties {
             Arrays.setAll(commands, i -> command(random, i));
             List<CommitRecord> records = LogKit.records(commands);
             try {
-                ForgetfulDisk whole = LogKit.disk(records);
+                PowerLossDisk whole = LogKit.disk(records);
                 String name = LogKit.firstFile(whole);
                 byte[] bytes = whole.bytes(name);
-                ForgetfulDisk disk = new ForgetfulDisk();
+                PowerLossDisk disk = new PowerLossDisk();
                 int length = random.nextInt(5) == 0 ? bytes.length : random.nextInt(bytes.length + 1);
                 disk.put(name, Arrays.copyOf(bytes, length));
                 DurableLog log = LogKit.recover(disk);

@@ -1,11 +1,15 @@
 package io.github.garima24112000.strata.server;
 
 import io.github.garima24112000.strata.engine.Command;
+import io.github.garima24112000.strata.engine.Result;
+import io.github.garima24112000.strata.server.History.Entry;
+import io.github.garima24112000.strata.server.History.Start;
 import io.github.garima24112000.strata.server.HistoryChecker.Op;
 import io.github.garima24112000.strata.server.HistoryChecker.Part;
 import io.github.garima24112000.strata.server.HistoryChecker.State;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -36,6 +40,69 @@ final class CrashHistory {
      * @param found how many writes were in the log without a reply
      */
     record Outcome(List<String> problems, List<Op> ops, State end, int found) {
+    }
+
+    /** {@code start} with the seqs that {@link #explain} found for its commands without a reply. */
+    static Start resolved(Start start, Outcome outcome, Map<Long, Long> times) {
+        Map<List<Integer>, Op> found = new HashMap<>();
+        outcome.ops().forEach(op -> found.put(List.of(op.client(), op.index()), op));
+        List<Entry> entries = new ArrayList<>();
+        for (Entry entry : start.entries()) {
+            Op op = entry.seq() == Entry.UNKNOWN ? found.get(List.of(entry.client(), entry.index())) : null;
+            entries.add(op == null ? entry : new Entry(entry.client(), entry.index(), entry.args(), entry.outcome(), op.seq(), op.seq(),
+                    times.get(op.seq()), entry.sent(), entry.received(), entry.reply()));
+        }
+        return new Start(start.level(), start.limit(), start.fromSeq(), entries, start.end());
+    }
+
+    /**
+     * What {@link #explain} has to judge if the machine lost its power, and perhaps the log failed before (LazyFS, ADR-005, section 7).
+     * <ul>
+     *   <li>Whoever got {@code -UNCERTAIN} knows as much as one who got no reply. What came after the failure at F was refused, or saw the
+     *       state at F - 1; it is left out, because writes from F on may be there after the restart (R6).
+     *   <li>Under {@code everysec} acknowledged writes behind {@code through} may be missing, with everything their clients did later. The
+     *       caller checks how much is lost. Under {@code always} they stay in, and {@link #explain} complains.
+     * </ul>
+     */
+    static List<Entry> afterPowerFailure(Start start, long through) {
+        long failure = History.failedFrom(start.entries());
+        Set<Integer> lost = new HashSet<>();
+        List<Entry> left = new ArrayList<>();
+        for (Entry e : start.entries()) { // each client's in order
+            boolean refused = e.reply() instanceof Result.Err error && error.text().startsWith("READONLY");
+            if (e.outcome() == History.Outcome.UNCERTAIN && e.seq() != 0) {
+                if (!lost.contains(e.client())) {
+                    left.add(new Entry(e.client(), e.index(), e.args(), e.outcome(), Entry.UNKNOWN, Entry.UNKNOWN, Entry.UNKNOWN, e.sent(),
+                            Entry.UNKNOWN, null));
+                }
+            } else if (refused || e.outcome() == History.Outcome.UNCERTAIN || failure != 0 && e.seq() == 0 && e.position() >= failure) {
+                continue;
+            } else if (start.level() == Persistence.Durability.EVERYSEC && e.position() > through) {
+                lost.add(e.client());
+            } else {
+                left.add(e);
+            }
+        }
+        return left;
+    }
+
+    /**
+     * Explains one start that ended with a kill.
+     *
+     * @param state the state it had started in
+     */
+    static Outcome explain(State state, Start start, long through, Map<Long, Long> times, List<Op> after) {
+        List<Op> answered = new ArrayList<>();
+        Map<Integer, List<Unanswered>> unanswered = new TreeMap<>();
+        for (Entry entry : start.entries()) {
+            if (entry.seq() == Entry.UNKNOWN) {
+                unanswered.computeIfAbsent(entry.client(), c -> new ArrayList<>())
+                        .add(new Unanswered(entry.client(), entry.index(), entry.command()));
+            } else {
+                answered.add(entry.op());
+            }
+        }
+        return explain(state, answered, List.copyOf(unanswered.values()), through, times, after);
     }
 
     private record Node(State state, int[] next, Node before, Op added) {

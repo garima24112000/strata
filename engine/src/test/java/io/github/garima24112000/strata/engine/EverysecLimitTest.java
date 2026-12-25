@@ -5,9 +5,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.garima24112000.strata.engine.CommitStageContract.Recorder;
-import io.github.garima24112000.strata.storage.ForgetfulDisk;
+import io.github.garima24112000.strata.faults.PowerLossDisk;
+import io.github.garima24112000.strata.faults.RecordingDisk.Kind;
 import io.github.garima24112000.strata.storage.LogWriter;
-import io.github.garima24112000.strata.storage.RecordingDisk.Kind;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -30,7 +30,7 @@ class EverysecLimitTest {
     private LogCommitStage stage;
 
     private void open(LogLimits limits) throws IOException {
-        log = new LogOnTestDisk(new ForgetfulDisk(), LogKit.ONE_FILE, limits, UnaryOperator.identity());
+        log = new LogOnTestDisk(new PowerLossDisk(), LogKit.ONE_FILE, limits, UnaryOperator.identity());
         stage = (LogCommitStage) log.log.stage();
     }
 

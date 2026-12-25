@@ -50,16 +50,17 @@ public final class LogWriter implements Closeable {
     private volatile Throwable syncFailure;
 
     /**
+     * @param header the header of {@code file}
      * @param file the last file of the log: synced, and in a synced directory
      * @param segments how many files the log has, this one included
      * @param earlierBytes the size of all files before it
      */
-    LogWriter(Directory directory, LogIdentity log, LogSettings settings, StorageFile file, int segments, long earlierBytes,
-            long filePosition, long lastSeq, long lastTime) {
+    LogWriter(Directory directory, SegmentHeader header, LogSettings settings, StorageFile file, int segments,
+            long earlierBytes, long filePosition, long lastSeq, long lastTime) {
         this.directory = directory;
-        this.log = log;
+        this.log = header.log();
         this.settings = settings;
-        this.output = new RecordOutput(settings.bufferBytes(), log, this::writeFully);
+        this.output = new RecordOutput(settings.bufferBytes(), header, this::writeFully);
         this.file = file;
         this.segments = segments;
         this.earlierBytes = earlierBytes;
@@ -206,7 +207,9 @@ public final class LogWriter implements Closeable {
         try {
             forceWritten();
             try {
-                StorageFile next = createSegment(directory, new SegmentHeader(lastSeq + 1, lastTime, log));
+                SegmentHeader header = SegmentHeader.forNewFile(lastSeq + 1, lastTime, log);
+                StorageFile next = createSegment(directory, header);
+                output.startFile(header);
                 StorageFile previous = file;
                 file = next;
                 segments++;

@@ -1,6 +1,6 @@
 package io.github.garima24112000.strata.engine;
 
-import io.github.garima24112000.strata.storage.RecordingDisk.Kind;
+import io.github.garima24112000.strata.faults.RecordingDisk.Kind;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.IdentityHashMap;

@@ -1,0 +1,14 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
+@@ -187,9 +187,9 @@ public final class WriteAheadLog {
+             if (checksum.getValue() != expectedChecksum) {
+                 throw new IOException(name + " gave different bytes when it was read a second time");
+             }
+-            copy.force(true);
+             directory.rename(temporary, name);
+             directory.sync();
++            copy.force(true);
+             ready = true;
+             return copy;
+         } finally {

@@ -10,6 +10,7 @@ import io.github.garima24112000.strata.protocol.BulkString;
 import io.github.garima24112000.strata.protocol.RespValue;
 import io.github.garima24112000.strata.server.CrashHistory.Outcome;
 import io.github.garima24112000.strata.server.CrashHistory.Unanswered;
+import io.github.garima24112000.strata.server.History.Entry;
 import io.github.garima24112000.strata.server.HistoryChecker.Op;
 import io.github.garima24112000.strata.server.HistoryChecker.State;
 import java.nio.charset.StandardCharsets;
@@ -145,5 +146,54 @@ class CrashHistoryTest {
             Op pttl = new Op(99, 1, command("PTTL a"), new Result.Int(left), 0, 1, T + 100);
             assertEquals(left == 4_901, explain(answered, List.of(), 1, pttl).problems().isEmpty(), "PTTL " + left);
         }
+    }
+
+    // ---- after a power failure
+
+    private static final Result.Err UNCERTAIN = new Result.Err("UNCERTAIN the outcome is unknown: persistence failed at seq 3");
+    private static final Result.Err READONLY = new Result.Err("READONLY persistence failed at seq 3");
+
+    private static Entry entry(int client, int index, String line, History.Outcome outcome, long seq, long position, Result reply) {
+        return new Entry(client, index, Stream.of(line.split(" ")).map(a -> a.getBytes(StandardCharsets.US_ASCII)).toList(), outcome, seq,
+                position, position == Entry.UNKNOWN ? Entry.UNKNOWN : T + position, 0, 0, reply);
+    }
+
+    private static Outcome afterPowerFailure(Persistence.Durability level, List<Entry> entries, long through, Op... after) {
+        History.End end = new History.End(History.How.KILL, 0, 0, false, 0);
+        List<Entry> left = CrashHistory.afterPowerFailure(new History.Start(level, 32L << 20, 0, entries, end), through);
+        return CrashHistory.explain(State.EMPTY, new History.Start(level, 32L << 20, 0, left, end), through, times(through), List.of(after));
+    }
+
+    private static final List<Entry> THREE = List.of(entry(1, 0, "SET a 1", History.Outcome.OK, 1, 1, Result.OK),
+            entry(2, 0, "SET a 2", History.Outcome.OK, 2, 2, Result.OK),
+            entry(1, 1, "GET a", History.Outcome.OK, 0, 2, new Result.Bulk("2".getBytes(StandardCharsets.US_ASCII))),
+            entry(1, 2, "SET b 1", History.Outcome.UNCERTAIN, Entry.UNKNOWN, Entry.UNKNOWN, null));
+
+    @Test
+    void aPowerFailureUnderEverysecMayTakeTheLastWrites() {
+        Outcome one = afterPowerFailure(Persistence.Durability.EVERYSEC, THREE, 1, get(1, "a", "1"));
+        assertEquals(List.of(), one.problems());
+        assertEquals(1, one.end().seq());
+        // The state must still be the one after the writes that are there, and a client's writes must keep their order.
+        assertProblem("GET a", afterPowerFailure(Persistence.Durability.EVERYSEC, THREE, 1, get(1, "a", "2")));
+        assertProblem("GET b", afterPowerFailure(Persistence.Durability.EVERYSEC, THREE, 1, get(1, "a", "1"), get(1, "b", "1")));
+        assertEquals(List.of(), afterPowerFailure(Persistence.Durability.EVERYSEC, THREE, 3, get(3, "a", "2"), get(3, "b", "1")).problems());
+    }
+
+    @Test
+    void aPowerFailureUnderAlwaysMayNot() {
+        assertProblem("acknowledged, but the log ends at seq 1", afterPowerFailure(Persistence.Durability.ALWAYS, THREE, 1, get(1, "a", "1")));
+    }
+
+    @Test
+    void afterATornWriteTheUncertainOnesMayBeThere() {
+        List<Entry> entries = List.of(THREE.get(0), THREE.get(1), entry(3, 0, "SET a 3", History.Outcome.UNCERTAIN, 3, 3, UNCERTAIN),
+                entry(1, 1, "GET b", History.Outcome.OK, 0, 3, Result.NIL), entry(1, 2, "SET c 1", History.Outcome.REJECTED, 0, 3, READONLY));
+        for (Persistence.Durability level : List.of(Persistence.Durability.ALWAYS, Persistence.Durability.EVERYSEC)) {
+            assertEquals(List.of(), afterPowerFailure(level, entries, 2, get(2, "a", "2")).problems());
+            assertEquals(List.of(), afterPowerFailure(level, entries, 3, get(3, "a", "3")).problems());
+            assertProblem("GET c", afterPowerFailure(level, entries, 3, get(3, "a", "3"), get(3, "c", "1"))); // it was refused
+        }
+        assertProblem("acknowledged, but the log ends at seq 1", afterPowerFailure(Persistence.Durability.ALWAYS, entries, 1, get(1, "a", "1")));
     }
 }

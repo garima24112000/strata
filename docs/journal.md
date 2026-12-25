@@ -1360,3 +1360,41 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: the commit after this entry. The log gives up after 8 s of the 10 s and reports the writes that are left as failed, so their clients get `-UNCERTAIN`. Its log line names the disk and what is at risk.
 - Regression test: `StalledShutdownTest` (server), `LogStalledCloseTest` (engine); planted W23.
 - Planted or real: real.
+
+### 2026-12-24 · Step 7.2 · A header from a deleted log file would have stopped the start
+- Symptom: a power failure while a log file is being created can make the next start refuse with "the log is damaged: ... its header says that it starts at seq 1", although nothing was lost.
+- How found: while designing the fix for old records in freed blocks, by asking what else a freed block of a log file holds. Before the fix was built; no run had shown it.
+- Minimal reproduction: at 819b4c3, a log with `wal-...1.log` (records 1 and 2) and a 64-byte `wal-...3.log` that holds a copy of the first file's header. On a disk: the new file's name is there by luck, its header is
+  not, and the file system shows the first block of a deleted log file instead of zeros.
+- Root cause: recovery expected an interrupted creation to leave no valid header. The first block of a log file *begins* with one, with a right checksum and the right log id.
+- Fix: in the commit that added the file value (6eb8ea1). A last file that holds no record is compared with what its header must say, and removed if it differs.
+- Regression test: `RecoveryTest.theHeaderOfADeletedFileInANewOneIsAnInterruptedCreation`; `PowerLossScenariosTest.aNewLogFile` on the simulated disk; planted W26.
+- Planted or real: real.
+
+### 2026-12-24 · Step 7.2 · Garbage in the header of an unfinished log file stopped the start
+- Symptom: after a simulated power failure while a log file is created, the start refuses: "wal-...2.log has format version 1819043176; this server knows versions up to 1". Nothing was lost: the file never held a record.
+- How found: `LogProperties.everyPowerFailureLeavesWhatWasSynced` and `PowerLossScenariosTest.tornSectors`, in their first runs on the simulated disk, as soon as it could tear sectors (jqwik seed 1690977357560227604).
+- Minimal reproduction: at 6eb8ea1, `RecoveryTest.aTornHeaderOfAnUnfinishedFileIsRemoved`: a log of two records, and a next file of 72 bytes whose header is right up to its 8th byte and random after it.
+- Root cause: the version is read before the header's checksum, because a newer version may change everything behind it. So any bytes there counted as a version, also in a file whose header had never been synced.
+- Fix: in an empty last file a newer version counts only if the header is plausible too: its size field must fit into the file. Garbage passes that by chance about once in 70 million. In every other file nothing changed.
+- Regression test: `RecoveryTest.aTornHeaderOfAnUnfinishedFileIsRemoved`, and the two above; planted W27.
+- Planted or real: real.
+
+### 2026-12-24 · Step 7.3 · The crash harness counted no kill during the creation of a log file any more
+- Symptom: the harness's line said "0 kills while a new file had no record yet" in every run, with more than 300 log files in 10 kills.
+- How found: reading the harness for the change to the new history format, and then its output.
+- Minimal reproduction: `CrashHarnessTest` at b36201f; the count is 0 in each of 4 runs.
+- Root cause: the harness took a file of at most 64 bytes for one without a record. Step 7.2 made the header 72 bytes long, and nothing failed, because the count is only printed.
+- Consequence: none for the server. The kills did hit such files; only the count was wrong.
+- Fix: the harness no longer knows the size of a header: a file has no record if its name says that it begins behind the last seq of the log.
+- Regression test: `scripts/crash.sh` fails if none of 200 kills or more hit such a file. Ten kills in a test are too few to ask for one.
+- Planted or real: real (a gap in a test).
+
+### 2026-12-24 · Step 7.3 · The simulated disk could fill the heap of the tests
+- Symptom: `OutOfMemoryError` in `PowerLossTest` while its `everysec` runs were judged, twice, both times with a planted bug in the server (H2 and H13). H13 does not touch the start, so the same could have happened without a bug, now and then.
+- How found: two planted bugs that their named test did not catch, because the test process had ended before.
+- Minimal reproduction: at 65532ea, H13's patch and `:server:test --tests '*PowerLoss*'`; it depends on how large the only log file is at a place with 8 loose pieces.
+- Root cause: `PowerCut.all` builds every outcome of a file before it uses the first one, and each was a whole copy: up to 512 copies or more of a file of some 100 KB, twice.
+- Fix: an outcome keeps only the part from the first loose sector on. The states are the same. The runs at `always` also became faster, because the whole copies were compared too.
+- Regression test: `PowerLossDiskProperties` compares the states with the slow model; the runs also pass with a heap of 340 MB instead of 512 MB.
+- Planted or real: real (in a test tool).

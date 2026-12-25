@@ -1,5 +1,7 @@
-package io.github.garima24112000.strata.storage;
+package io.github.garima24112000.strata.faults;
 
+import io.github.garima24112000.strata.storage.Directory;
+import io.github.garima24112000.strata.storage.StorageFile;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.List;

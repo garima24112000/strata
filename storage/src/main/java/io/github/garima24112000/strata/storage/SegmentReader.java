@@ -20,7 +20,6 @@ final class SegmentReader {
     private final RecordHandler handler;
     private final byte[] buffer;
     private final CRC32C recordChecksum = new CRC32C();
-    private final byte[] tagged = new byte[LogFormat.START_BYTES + LogFormat.CHECKSUM_BYTES];
     private final CRC32C fileChecksum = new CRC32C();
     private long lastSeq;
     private long lastTime;
@@ -74,7 +73,7 @@ final class SegmentReader {
         fileChecksum.reset();
         fileChecksum.update(header.encode());
 
-        Bad bad = readRecords(name, file, size, header.log());
+        Bad bad = readRecords(name, file, size, header);
         if (bad == null) {
             return null;
         }
@@ -84,7 +83,7 @@ final class SegmentReader {
                     bad.reason() + "; the file was synced before the next one was started");
         }
         LaterRecordSearch.Found later =
-                new LaterRecordSearch(file, size, bad.offset(), seq, lastTime, header.log(), buffer).find();
+                new LaterRecordSearch(file, size, bad.offset(), seq, lastTime, header, buffer).find();
         if (later != null) {
             throw new DamagedLogException(name, bad.offset(), seq, bad.reason() + "; the record of seq " + later.seq()
                     + " at offset " + later.offset() + " says that everything up to seq " + later.synced()
@@ -102,7 +101,8 @@ final class SegmentReader {
     }
 
     /** Returns null at a clean end of the file. */
-    private Bad readRecords(String name, StorageFile file, long size, LogIdentity log) throws IOException {
+    private Bad readRecords(String name, StorageFile file, long size, SegmentHeader header) throws IOException {
+        RecordTag tag = new RecordTag(header);
         long bufferAt = LogFormat.HEADER_BYTES; // the file offset of the buffer's first byte
         int filled = 0;
         long offset = LogFormat.HEADER_BYTES;
@@ -137,10 +137,10 @@ final class SegmentReader {
                 filled = fill(file, offset, size);
                 at = 0;
             }
-            if (!checksumIsRight(log, bytes, at, body)) {
+            if (!checksumIsRight(header.log(), bytes, at, body)) {
                 return new Bad(offset, "the record's checksum is wrong");
             }
-            if (!tagIsRight(log, bytes, at, body)) {
+            if (!tagIsRight(tag, bytes, at, body)) {
                 return new Bad(offset, "the record's tag is wrong");
             }
             take(name, offset, bytes, at, body);
@@ -163,12 +163,10 @@ final class SegmentReader {
     }
 
     /** An interrupted write can end anywhere, also inside the tag, so a wrong one is treated like a wrong checksum. */
-    private boolean tagIsRight(LogIdentity log, byte[] bytes, int at, int body) {
-        int end = at + LogFormat.LENGTH_BYTES + body;
-        System.arraycopy(bytes, at, tagged, 0, LogFormat.START_BYTES);
-        System.arraycopy(bytes, end, tagged, LogFormat.START_BYTES, LogFormat.CHECKSUM_BYTES);
-        long tag = Long.reverseBytes(ByteBuffer.wrap(bytes).getLong(end + LogFormat.CHECKSUM_BYTES));
-        return tag == log.tag(tagged);
+    private static boolean tagIsRight(RecordTag tag, byte[] bytes, int at, int body) {
+        ByteBuffer end = ByteBuffer.wrap(bytes, at + LogFormat.LENGTH_BYTES + body, LogFormat.END_BYTES);
+        tag.start(bytes, at);
+        return tag.of(end.getInt()) == end.getLong();
     }
 
     /**

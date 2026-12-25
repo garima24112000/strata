@@ -1,0 +1,92 @@
+package io.github.garima24112000.strata.server;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.github.garima24112000.strata.engine.PowerLossMachine;
+import io.github.garima24112000.strata.server.PowerLossRun.Events;
+import io.github.garima24112000.strata.server.PowerLossRun.Setting;
+import io.github.garima24112000.strata.server.PowerLossRun.Tally;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/**
+ * Several starts of the server on one machine, with process crashes, power failures and failed syncs between them (ADR-005, rules R6
+ * and R7). Every start reads all keys first. At the end the power fails at every place since the last power failure.
+ */
+@Timeout(value = 60, unit = TimeUnit.SECONDS)
+class PowerLossRestartTest {
+    private static final int COMMANDS = 160;
+
+    static Setting setting(Persistence.Durability level, ServerConfig.Layer layer) {
+        return new Setting(level, layer, PowerLossTest.SMALL_B, 5_000, 1_000, 100_000);
+    }
+
+    /** Load, process crash, load, power failure, load, process crash, load; then the power fails everywhere. Planted H7 and H8. */
+    @Test
+    void whatFollowsARestartIsSafe() throws Exception {
+        for (Persistence.Durability level : PowerLossTest.LEVELS) {
+            Tally tally = Tally.NONE;
+            for (int i = 0; i < 3; i++) {
+                tally = tally.plus(restarts(setting(level, TestServer.taskLayer()), new Random().nextLong(), PowerLossTest.KEPT));
+            }
+            System.out.println("power loss: restarts, " + level + ", " + TestServer.taskLayer() + ": " + tally);
+        }
+    }
+
+    /** One run of it. */
+    static Tally restarts(Setting setting, long seed, Path kept) throws Exception {
+        Random random = new Random(seed);
+        PowerLossRun run = new PowerLossRun("restarts", setting, seed, kept);
+        for (int round = 0; round < 2; round++) {
+            PowerLossMachine.Crashed crashed = run.load(PowerLossRun.mixed(setting.padding()), COMMANDS,
+                    new Events(0, 1 + random.nextInt(COMMANDS)));
+            run.restart(crashed);
+            run.load(PowerLossRun.mixed(setting.padding()), COMMANDS, Events.NONE);
+            if (round == 0) {
+                run.losePower();
+            }
+        }
+        run.failEverywhere(false);
+        assertEquals(Map.of(), run.problems());
+        run.checkWhole();
+        return run.tally();
+    }
+
+    /**
+     * After a failed sync the system may count data as written that is not on the disk. The process dies, the next one reads that data and
+     * tells clients about it; then the power fails. Planted H14.
+     */
+    @Test
+    void aFailedSyncThenARestartThenAPowerFailure() throws Exception {
+        for (Persistence.Durability level : PowerLossTest.LEVELS) {
+            Tally tally = Tally.NONE;
+            long failures = 0;
+            for (int i = 0; i < 4; i++) {
+                PowerLossRun run = failedSync(setting(level, TestServer.taskLayer()), new Random().nextLong(), PowerLossTest.KEPT);
+                failures += run.failures();
+                tally = tally.plus(run.tally());
+            }
+            System.out.println("power loss: failed syncs, " + level + ", " + TestServer.taskLayer() + ": " + failures + " failures, " + tally);
+            assertTrue(failures >= 2, "most starts ended after a failed sync: " + failures + " of 4");
+        }
+    }
+
+    /** One run of it. */
+    static PowerLossRun failedSync(Setting setting, long seed, Path kept) throws Exception {
+        Random random = new Random(seed);
+        PowerLossRun run = new PowerLossRun("failed-sync", setting, seed, kept);
+        PowerLossMachine.Crashed crashed = run.load(PowerLossRun.mixed(setting.padding()), COMMANDS,
+                new Events(1 + random.nextInt(COMMANDS / 4), COMMANDS - random.nextInt(COMMANDS / 4)));
+        run.restart(crashed);
+        run.load(PowerLossRun.mixed(setting.padding()), COMMANDS / 2, Events.NONE);
+        run.failEverywhere(false);
+        assertEquals(Map.of(), run.problems());
+        run.checkWhole();
+        return run;
+    }
+}

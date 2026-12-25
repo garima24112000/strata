@@ -6,7 +6,8 @@ A command is supported only when it is listed here with a passing test. Behaviou
 Redis's below was compared with redis-server 8.12.2 by [scripts/compat.sh](#checked-against-redis-server-scriptscompatsh)
 unless it says otherwise; "unverified" marks what was not checked. Writes are
 kept in Strata's own log ([ADR-004](adr/004-write-ahead-log.md)), not in Redis's RDB or AOF format; it cannot read theirs. `--durability always` and `everysec` answer at the same points as Redis's
-`appendfsync always` and `everysec`, but Strata's default is `always`. When a write or sync fails, Strata stops accepting writes at both levels ([guarantees](guarantees.md)); there is no `CONFIG` to change the level while it runs.
+`appendfsync always` and `everysec`, but Strata's default is `always`. What each level keeps after a crash of the process and after a power failure is in [guarantees](guarantees.md).
+When a write or sync fails, Strata stops accepting writes at both levels; there is no `CONFIG` to change the level while it runs.
 
 ## Commands
 
@@ -67,7 +68,7 @@ filled in. A program that reads `redis_version` will not find it.
 | Server | `server_name`, `strata_version`, `java_version`, `os`, `arch_bits`, `process_id`, `tcp_port`, `uptime_in_seconds`, `connection_layer` | `strata`; the version in the build (`0.1.0-dev`: nothing has been released); the JVM, the process and its listening port; `event-loop` or `threads` |
 | Clients | `connected_clients`, `maxclients` | Connections registered now, this one included; the limit in force |
 | Memory | `jvm_heap_used_bytes`, `jvm_heap_max_bytes` | The Java heap, garbage not yet collected included. Not the size of the data |
-| Persistence | `persistence`, `durability`, `last_assigned_seq`, `commit_point`, `pending_writes`, `read_only`, `failed_from_seq` | `wal`: committed writes are in the log and come back after a restart, or `none` with `--durability none`; the level (`always`, `everysec` or `none`); the last write given a seq, the last one committed, how many are between; after a failed commit `read_only` is 1 and `failed_from_seq` the first failed seq (0 before) |
+| Persistence | `persistence`, `durability`, `last_assigned_seq`, `commit_point`, `pending_writes`, `read_only`, `failed_from_seq` | `wal`: committed writes are in the log and come back after a restart (after a power failure at `everysec`, all but at most 32 MiB of log: [guarantees](guarantees.md)), or `none` with `--durability none`; the level (`always`, `everysec` or `none`); the last write given a seq, the last one committed, how many are between; after a failed commit `read_only` is 1 and `failed_from_seq` the first failed seq (0 before) |
 | Persistence, only with a log | `durable_seq`, `unsynced_bytes`, `max_unsynced_bytes`, `oldest_unsynced_ms`, `max_oldest_unsynced_ms`, `log_stalled`, `log_bytes`, `log_segments` | The last write known to be synced; the log bytes of acknowledged writes that are not synced, now and at most since the start; how long ago the oldest of them was acknowledged, now and at most (all 0 at `always`); 1 while the server warns that the disk keeps the log waiting; size and number of the log's files at the last commit |
 | Stats | `total_connections_received`, `total_commands_processed`, `expired_keys` | Since the start. Refused requests (unknown commands, arity errors, writes after a failure) are not counted as processed, and an `INFO` does not count itself; `expired_keys` counts keys removed because they had expired |
 | Keyspace | `db0:keys=N,expires=M` | Committed keys, and those with an expiry; no line when there are none, as in Redis |

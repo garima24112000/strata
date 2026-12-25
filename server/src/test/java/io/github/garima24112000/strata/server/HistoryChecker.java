@@ -13,8 +13,15 @@ import io.github.garima24112000.strata.protocol.NullArray;
 import io.github.garima24112000.strata.protocol.NullBulkString;
 import io.github.garima24112000.strata.protocol.RespValue;
 import io.github.garima24112000.strata.protocol.SimpleString;
+import io.github.garima24112000.strata.server.History.End;
+import io.github.garima24112000.strata.server.History.Entry;
+import io.github.garima24112000.strata.server.History.Outcome;
+import io.github.garima24112000.strata.server.History.Start;
 import java.nio.charset.StandardCharsets;
+import java.util.AbstractMap;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -23,13 +30,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.function.LongBinaryOperator;
 
 /**
- * Checks a recorded history against ADR-003 and ADR-009: every reply a client received must be
- * what a sequential execution in seq order, with the failure point applied, gives at that command's
+ * Checks a recorded history by the rules of ADR-005, section 4. Within one start of the server (ADR-003, ADR-009): every reply a client
+ * received must be what a sequential execution in seq order, with the failure point applied, gives at that command's
  * position and time. The history is rebuilt from each command's seq (writes), position (everything
- * else) and executor time; no client-side timing is used. It is the start of Section 7's history
- * checker, and is reusable: a history is just a list of {@link Op}s.
+ * else) and executor time; no client-side timing is used. Over a crash: the state found is the one after all writes up to some seq, and
+ * that seq covers everything any client was told, or misses at most B ({@link #afterCrash}); the next start goes on from there
+ * ({@link #restartAt}).
  *
  * <p>The state is per key (a string, a list of elements or a hash, and an expiry). A write resolves a relative time with its own time; a
  * command at (p, t) is judged on the state after writes 1..p with every value expired at t removed
@@ -82,62 +92,183 @@ final class HistoryChecker {
         Op(int client, int index, Command command, Result received, long seq, long position) {
             this(client, index, command, received, seq, position, 0);
         }
+
+        @Override
+        public String toString() {
+            return "client " + client + " command " + index + " " + shortened(describe(command)) + " at "
+                    + (seq == 0 ? "" : "seq " + seq + ", ") + "position " + position + ", time " + time + ", received "
+                    + (received == null ? "nothing" : shortened(received.toString()));
+        }
+
+        private static String shortened(String text) {
+            return text.length() <= SHOWN ? text : text.substring(0, SHOWN) + "... (" + text.length() + " characters)";
+        }
     }
 
+    private static final int SHOWN = 160;
+
     /** A key's state: a string, a list's elements or a hash's fields (the others are null), and the expiry. */
-    private record Entry(byte[] value, List<byte[]> list, TreeMap<Key, byte[]> hash, long at) {
-        Entry(byte[] value, long at) {
+    record KeyState(byte[] value, List<byte[]> list, TreeMap<Key, byte[]> hash, long at) {
+        KeyState(byte[] value, long at) {
             this(value, null, null, at);
         }
 
-        Entry(List<byte[]> list, long at) {
+        KeyState(List<byte[]> list, long at) {
             this(null, list, null, at);
         }
 
-        Entry(TreeMap<Key, byte[]> hash, long at) {
+        KeyState(TreeMap<Key, byte[]> hash, long at) {
             this(null, null, hash, at);
         }
 
-        Entry withExpiry(long newAt) {
-            return new Entry(value, list, hash, newAt);
+        KeyState withExpiry(long newAt) {
+            return new KeyState(value, list, hash, newAt);
+        }
+
+        boolean same(KeyState o) {
+            return at == o.at && Arrays.equals(value, o.value) && (list == null ? o.list == null : o.list != null && sameValues(list, o.list))
+                    && (hash == null ? o.hash == null
+                            : o.hash != null && hash.keySet().equals(o.hash.keySet()) && sameValues(hash.values(), o.hash.values()));
+        }
+
+        private static boolean sameValues(Collection<byte[]> some, Collection<byte[]> others) {
+            return Arrays.deepEquals(some.toArray(), others.toArray());
+        }
+
+        String text() {
+            StringBuilder text = new StringBuilder(at == Expiry.NONE ? "=" : "@" + at + "=");
+            if (value != null) {
+                text.append(HistoryFile.escape(value));
+            } else if (list != null) {
+                text.append(list.stream().map(HistoryFile::escape).toList());
+            } else {
+                hash.forEach((field, v) -> text.append('{').append(HistoryFile.escape(field.toByteArray())).append(':')
+                        .append(HistoryFile.escape(v)).append('}'));
+            }
+            return text.toString();
         }
     }
 
-    private final List<Op> ops;
-    private final long failure;
-    private final List<String> problems = new ArrayList<>();
-    /** The seq the history starts after, and the state there: 0 and nothing, unless it is a part of a longer one. */
-    private final State start;
-    /** states.get(s) = the state after writes 1..s, counted from the start (expired entries kept: expiry is judged per read). */
-    private final List<Map<Key, Entry>> states = new ArrayList<>();
-    /** Per key: the seqs of the writes that changed it, in order. */
-    private final Map<Key, TreeMap<Long, Boolean>> writesTo = new HashMap<>();
+    /** The version of a key that a write removed. */
+    private static final KeyState GONE = new KeyState((byte[]) null, Expiry.NONE);
 
-    private HistoryChecker(State start, List<Op> ops, long failure) {
-        this.start = start;
-        this.ops = ops;
-        this.failure = failure;
+    private final List<String> problems = new ArrayList<>();
+    /** Per key: what each write that touched it left, by seq. Expired entries are kept: expiry is judged per read. */
+    private final Map<Key, TreeMap<Long, KeyState>> versions = new HashMap<>();
+    /** The last seq so far, and the state there. */
+    private long last;
+    private final Map<Key, KeyState> current;
+    /** Every write that is still there, by seq. */
+    private final TreeMap<Long, Op> writes = new TreeMap<>();
+    private Need need = Need.NOTHING;
+    /** No command of the start that is checked may have an earlier time. */
+    private long earliestTime = Long.MIN_VALUE;
+    /** The commands of the start that is checked, and its failure point or 0. */
+    private List<Op> ops = List.of();
+    private long failure;
+
+    HistoryChecker(State start) {
+        last = start.seq();
+        current = new HashMap<>(start.entries());
+        current.forEach((key, entry) -> versions.computeIfAbsent(key, k -> new TreeMap<>()).put(last, entry));
+    }
+
+    /** The state at one seq, looked up key by key. Valid as long as no version is taken away. */
+    private final class StateAt extends AbstractMap<Key, KeyState> {
+        private final long seq;
+
+        private StateAt(long seq) {
+            this.seq = seq;
+        }
+
+        @Override
+        public KeyState get(Object key) {
+            TreeMap<Long, KeyState> of = versions.get(key);
+            Map.Entry<Long, KeyState> version = of == null ? null : of.floorEntry(seq);
+            return version == null || version.getValue() == GONE ? null : version.getValue();
+        }
+
+        @Override
+        public Set<Map.Entry<Key, KeyState>> entrySet() {
+            Map<Key, KeyState> all = new HashMap<>();
+            for (Key key : versions.keySet()) {
+                KeyState entry = get(key);
+                if (entry != null) {
+                    all.put(key, entry);
+                }
+            }
+            return all.entrySet();
+        }
     }
 
     /** The state after the writes 1 to {@code seq}, expired entries included. */
-    record State(long seq, Map<Key, Entry> entries) {
+    record State(long seq, Map<Key, KeyState> entries) {
         static final State EMPTY = new State(0, Map.of());
 
         /** Equal for two states exactly if no later command can tell them apart. */
         String text() {
             StringBuilder text = new StringBuilder();
-            new TreeMap<>(entries).forEach((key, e) -> {
-                text.append(key).append('@').append(e.at()).append('=');
-                if (e.value() != null) {
-                    text.append(Key.of(e.value()));
-                } else if (e.list() != null) {
-                    text.append(e.list().stream().map(Key::of).toList());
-                } else {
-                    e.hash().forEach((field, value) -> text.append('{').append(field).append(':').append(Key.of(value)).append('}'));
-                }
-                text.append(' ');
-            });
+            new TreeMap<>(entries).forEach((key, e) -> text.append(HistoryFile.escape(key.toByteArray())).append(e.text()).append(' '));
             return text.toString();
+        }
+
+        /** The keys whose value or expiry is not the same in both, with what each has; empty if the states are equal. */
+        String difference(State found) {
+            StringBuilder text = new StringBuilder();
+            Set<Key> keys = new TreeSet<>(entries.keySet());
+            keys.addAll(found.entries.keySet());
+            for (Key key : keys) {
+                KeyState here = entries.get(key);
+                KeyState there = found.entries.get(key);
+                if (here == null || there == null || !here.same(there)) {
+                    text.append(text.isEmpty() ? "" : "; ").append(HistoryFile.escape(key.toByteArray())).append(" is ")
+                            .append(there == null ? "absent" : there.text()).append(" and must be ")
+                            .append(here == null ? "absent" : here.text());
+                }
+            }
+            return text.toString();
+        }
+    }
+
+    /** What a server shows after a restart: why it refused to start, or its last seq and everything in its store. The others are null or 0. */
+    record Found(String refused, State state) {
+    }
+
+    /** The highest seq that a released reply relied on, and that command. */
+    record Need(long seq, Op op) {
+        static final Need NOTHING = new Need(0, null);
+    }
+
+    /**
+     * A crash, and what had been promised before it.
+     *
+     * @param limit B
+     * @param committed C: the last seq that was reported as committed
+     * @param syncFailed whether a failed sync had been reported
+     * @param bytes what the log records above the first seq and up to the second take
+     */
+    record Crash(History.How how, Persistence.Durability level, long limit, Need need, long committed, boolean syncFailed,
+            LongBinaryOperator bytes) {
+    }
+
+    /** Which promise a crash broke (ADR-005, section 4). */
+    enum Broken {
+        /** R3: the state is not the one after all writes up to some seq. */
+        PREFIX,
+        /** R4: a write that a client got a success for is lost. */
+        ACKNOWLEDGED_WRITE,
+        /** R4: a client saw something that is lost. */
+        SEEN_WRITE,
+        /** R4: more than B is lost. */
+        LIMIT,
+        /** R5: the server does not start. */
+        START
+    }
+
+    record Problem(Broken broken, String text) {
+        @Override
+        public String toString() {
+            return text;
         }
     }
 
@@ -150,30 +281,237 @@ final class HistoryChecker {
      * has an earlier position. Pops are not compared with pushes, which may be in an earlier part.
      */
     static Part checkPart(State start, List<Op> ops) {
-        HistoryChecker c = new HistoryChecker(start, ops, 0);
-        c.run();
-        return new Part(c.problems, new State(start.seq() + c.states.size() - 1, c.states.getLast()));
+        HistoryChecker c = new HistoryChecker(start);
+        c.run(ops, 0);
+        return new Part(c.problems, new State(c.last, Map.copyOf(c.current)));
     }
 
-    private Map<Key, Entry> state(long seq) {
-        return states.get(Math.toIntExact(seq - start.seq()));
+    // ---- several starts
+
+    /** The problems found in a history of any number of starts, by all rules of ADR-005, section 4; empty if it is right. */
+    static List<String> check(History history) {
+        HistoryChecker c = new HistoryChecker(State.EMPTY);
+        List<Start> starts = history.starts();
+        for (int i = 0; i < starts.size(); i++) {
+            Start start = starts.get(i);
+            int number = i + 1;
+            if (i == 0 && start.fromSeq() != 0) {
+                c.problems.add("start 1 begins at seq " + start.fromSeq() + ", so something before it is missing");
+                return c.problems;
+            }
+            if (!c.run(start)) {
+                return c.problems;
+            }
+            if (i + 1 < starts.size()) {
+                long found = starts.get(i + 1).fromSeq();
+                End end = start.end();
+                Crash crash = new Crash(end.how(), start.level(), start.limit(), c.need(start), Math.max(end.committed(), start.fromSeq()),
+                        end.syncFailed(), (from, through) -> end.lostBytes());
+                c.afterCrash(crash, new Found(null, new State(found, null)))
+                        .forEach(p -> c.problems.add("after start " + number + ": " + p));
+                if (found > c.last) {
+                    return c.problems;
+                }
+                c.restartAt(found);
+            }
+        }
+        c.checkPops(c.writes.values());
+        return c.problems;
+    }
+
+    /**
+     * Checks one start's replies (R1, R2 and R6). Its commands go on from the state in which this checker is. False if nothing more can be
+     * checked.
+     */
+    boolean run(Start start) {
+        List<Op> known = new ArrayList<>();
+        long lastSeq = start.entries().stream().mapToLong(Entry::seq).max().orElse(0);
+        for (Entry entry : start.entries()) {
+            Op op = entry.op();
+            if (entry.outcome() == Outcome.REJECTED && entry.seq() > 0) {
+                problems.add(op + ": it was rejected, and has a seq");
+            } else if (entry.reply() != null && entry.outcome() != Outcome.of(op.command(), entry.reply())) {
+                problems.add(op + ": this reply does not mean " + entry.outcome());
+            }
+            if (entry.position() == Entry.UNKNOWN || entry.seq() == Entry.UNKNOWN) {
+                if (entry.released()) {
+                    problems.add(op + ": a reply was released, so its place is known");
+                }
+                continue; // nobody knows whether it ran; if its write is there, there is a gap in the seqs
+            }
+            // After a kill the writes at the end may be unknown. A read shows only what is committed, so it saw the same before them.
+            boolean behind = start.end().how() == History.How.KILL && op.seq() == 0 && op.position() > Math.max(lastSeq, last);
+            known.add(behind ? new Op(op.client(), op.index(), op.command(), op.received(), 0, Math.max(lastSeq, last), op.time()) : op);
+        }
+        return run(known, start.end().failedFrom());
+    }
+
+    /** What the released replies of {@code start}, and of the starts before it, relied on. */
+    Need need(Start start) {
+        for (Entry entry : start.entries()) {
+            if (entry.released()) {
+                need = needWith(need, entry.op());
+            }
+        }
+        return need;
+    }
+
+    /** {@code before}, or what the reply to {@code op} relied on if that is more. Only for a reply that was released. */
+    Need needWith(Need before, Op op) {
+        long seq = dependency(op);
+        return seq > before.seq() ? new Need(seq, op) : before;
+    }
+
+    /**
+     * The seq the reply to {@code op} relied on: a write's own; otherwise that of the last write to a key it looked at (ADR-003,
+     * section 2). A reply after the failure point shows the state before it. {@code -UNCERTAIN} and {@code -READONLY} promise nothing.
+     */
+    private long dependency(Op op) {
+        if (op.received() instanceof Result.Err e && (e.text().startsWith("UNCERTAIN") || e.text().startsWith("READONLY"))) {
+            return 0;
+        }
+        if (op.seq() != 0) {
+            return op.seq();
+        }
+        long shown = failure != 0 ? Math.min(op.position(), failure - 1) : Math.min(op.position(), last);
+        if (op.command() instanceof Command.DbSize) {
+            return shown;
+        }
+        long seq = 0;
+        for (Key key : consulted(op.command())) {
+            TreeMap<Long, KeyState> of = versions.get(key);
+            Long write = of == null ? null : of.floorKey(shown);
+            seq = Math.max(seq, write == null ? 0 : write);
+        }
+        return seq;
+    }
+
+    /** The keys a command without a seq looked at. {@code INFO} shows counters, which are no promise. */
+    private static List<Key> consulted(Command command) {
+        return switch (command) {
+            case Command.Get g -> List.of(g.key());
+            case Command.Mget m -> m.keys();
+            case Command.Exists x -> x.keys();
+            case Command.Ttl t -> List.of(t.key());
+            case Command.Set s -> List.of(s.key());
+            case Command.Del d -> d.keys();
+            case Command.Expire x -> List.of(x.key());
+            case Command.Persist p -> List.of(p.key());
+            case Command.Incr i -> List.of(i.key());
+            case Command.Push p -> List.of(p.key());
+            case Command.Pop p -> List.of(p.key());
+            case Command.ListRange r -> List.of(r.key());
+            case Command.ListLength n -> List.of(n.key());
+            case Command.HashSet h -> List.of(h.key());
+            case Command.HashDelete h -> List.of(h.key());
+            case Command.HashGet h -> List.of(h.key());
+            case Command.HashGetAll h -> List.of(h.key());
+            case Command.HashLength h -> List.of(h.key());
+            case Command.Mset m -> List.of(); // always has a seq
+            case Command.DbSize d -> throw new IllegalArgumentException("it looks at every key");
+            case Command.Info i -> List.of();
+            case Command.Ping p -> List.of();
+            case Command.Echo e -> List.of();
+            case Command.Quit q -> List.of();
+            case Command.Reject r -> List.of();
+        };
+    }
+
+    /**
+     * What is wrong with what a restarted server shows (R3, R4 and R5). A state without entries is not compared: then the commands of
+     * the next start tell.
+     */
+    List<Problem> afterCrash(Crash crash, Found found) {
+        if (found.refused() != null) {
+            return List.of(new Problem(Broken.START, "start refused after a crash: " + found.refused()));
+        }
+        long seq = found.state().seq();
+        List<Problem> broken = new ArrayList<>();
+        if (seq > last) {
+            return List.of(new Problem(Broken.PREFIX, "the last seq found is " + seq + ", but the last write had seq " + last));
+        }
+        if (found.state().entries() != null) {
+            String difference = new State(seq, state(seq)).difference(found.state());
+            if (!difference.isEmpty()) {
+                broken.add(new Problem(Broken.PREFIX, "the state found is not the one after the writes up to seq " + seq
+                        + ", the last seq found: " + difference));
+            }
+        }
+        boolean mayLose = crash.level() != Persistence.Durability.ALWAYS && (crash.how() == History.How.POWER || crash.syncFailed());
+        if (mayLose) {
+            long lost = seq < crash.committed() ? crash.bytes().applyAsLong(seq, crash.committed()) : 0;
+            if (lost > crash.limit()) {
+                broken.add(new Problem(Broken.LIMIT, "the committed writes from seq " + (seq + 1) + " to " + crash.committed() + " are lost: "
+                        + lost + " bytes in the log, and at most " + crash.limit() + " may be"));
+            }
+        } else if (seq < crash.need().seq()) {
+            boolean write = crash.need().op().seq() != 0;
+            broken.add(new Problem(write ? Broken.ACKNOWLEDGED_WRITE : Broken.SEEN_WRITE, (write ? "acknowledged write lost: seq "
+                    : "a write that a client saw is lost: seq ") + crash.need().seq() + ", the last seq found is " + seq + "; the client was told "
+                    + crash.need().op()));
+        }
+        return broken;
+    }
+
+    /**
+     * The server starts again at {@code seq} (R7): later writes are gone for good, and their seqs are used again. Times go on from the
+     * last write that is there, the only one the server can know of.
+     */
+    void restartAt(long seq) {
+        versions.values().forEach(of -> of.tailMap(seq, false).clear());
+        versions.values().removeIf(TreeMap::isEmpty);
+        writes.tailMap(seq, false).clear();
+        last = seq;
+        current.clear();
+        current.putAll(state(seq));
+        earliestTime = writes.isEmpty() ? Long.MIN_VALUE : writes.lastEntry().getValue().time();
+        if (need.seq() > seq) {
+            need = new Need(seq, null);
+        }
+    }
+
+    /** The last seq so far. */
+    long lastSeq() {
+        return last;
+    }
+
+    List<String> problems() {
+        return problems;
+    }
+
+    /** The state after the writes 1 to {@code seq}, as a copy. */
+    State stateAt(long seq) {
+        return new State(seq, Map.copyOf(state(seq)));
+    }
+
+    // ---- one start
+
+    private Map<Key, KeyState> state(long seq) {
+        return new StateAt(seq);
     }
 
     /** The problems found; empty if the history is valid. {@code failure} is F, or 0 for none. */
     static List<String> check(List<Op> ops, long failure) {
-        HistoryChecker c = new HistoryChecker(State.EMPTY, ops, failure);
-        if (c.run()) {
-            c.checkPops();
+        HistoryChecker c = new HistoryChecker(State.EMPTY);
+        if (c.run(ops, failure)) {
+            c.checkPops(ops);
         }
         return c.problems;
     }
 
-    /** False if the seqs have gaps: then nothing else was checked. */
-    private boolean run() {
-        TreeMap<Long, Op> writes = new TreeMap<>();
+    /** Checks the commands of one start, which go on from {@link #last}. False if the seqs have gaps: then nothing else was checked. */
+    boolean run(List<Op> ops, long failure) {
+        this.ops = ops;
+        this.failure = failure;
+        long first = last;
+        TreeMap<Long, Op> added = new TreeMap<>();
         for (Op op : ops) {
             if (op.seq() != 0) {
-                if (writes.put(op.seq(), op) != null) {
+                if (!op.command().writeClass()) {
+                    problems.add(op + ": this command never writes, so it can have no seq");
+                    return false;
+                }
+                if (added.put(op.seq(), op) != null) {
                     problems.add("seq " + op.seq() + " assigned twice");
                 }
                 if (op.position() != op.seq()) {
@@ -181,24 +519,24 @@ final class HistoryChecker {
                 }
             }
         }
-        long last = writes.isEmpty() ? start.seq() : writes.lastKey();
-        if (writes.size() != last - start.seq() || !writes.isEmpty() && writes.firstKey() <= start.seq()) {
-            problems.add("seqs are not exactly " + (start.seq() + 1) + ".." + last + ": " + writes.keySet());
+        long end = added.isEmpty() ? first : added.lastKey();
+        if (added.size() != end - first || !added.isEmpty() && added.firstKey() <= first) {
+            problems.add("seqs are not exactly " + (first + 1) + ".." + end + ": " + added.keySet());
             return false; // without exact seqs there is no sequential execution to compare with
         }
-        Map<Key, Entry> state = new HashMap<>(start.entries());
-        states.add(Map.copyOf(state));
-        for (Op w : writes.values()) {
-            String noChange = noChange(w, state);
+        for (Op w : added.values()) {
+            String noChange = noChange(w, current);
             if (noChange != null) {
                 problems.add(w + ": got a seq, but it changes nothing at its position and time (" + noChange + ")");
             }
-            for (Key k : touched(w, state)) {
-                writesTo.computeIfAbsent(k, x -> new TreeMap<>()).put(w.seq(), true);
+            List<Key> touched = touched(w, current);
+            apply(w, current);
+            for (Key k : touched) {
+                versions.computeIfAbsent(k, x -> new TreeMap<>()).put(w.seq(), current.getOrDefault(k, GONE));
             }
-            apply(w, state);
-            states.add(new HashMap<>(state));
         }
+        writes.putAll(added);
+        last = end;
         checkTimes();
         Map<Integer, Long> lastPosition = new HashMap<>();
         for (Op op : ops) {
@@ -218,7 +556,7 @@ final class HistoryChecker {
     }
 
     /** No element comes out of more pops than pushes put it in; independent of the rebuilt states. */
-    private void checkPops() {
+    private void checkPops(Collection<Op> ops) {
         Map<Key, Integer> left = new HashMap<>(); // an element's bytes, as a map key
         for (Op op : ops) {
             if (op.command() instanceof Command.Push p && op.seq() != 0) {
@@ -237,7 +575,7 @@ final class HistoryChecker {
                 default -> new byte[0][];
             };
             for (byte[] e : popped) {
-                if (left.merge(Key.of(e), -1, Integer::sum) < 0) {
+                if (e != null && left.merge(Key.of(e), -1, Integer::sum) < 0) {
                     problems.add(op + ": element " + Key.of(e) + " was popped more often than it was pushed");
                 }
             }
@@ -258,7 +596,7 @@ final class HistoryChecker {
         }
         List<Op> ordered = new ArrayList<>(ops);
         ordered.sort(Comparator.comparingLong(Op::position).thenComparing(op -> op.seq() == 0));
-        long latestEarlier = Long.MIN_VALUE; // the latest time among commands that executed before this position
+        long latestEarlier = earliestTime; // the latest time among commands that executed before this position
         long latestHere = Long.MIN_VALUE;
         long position = Long.MIN_VALUE;
         Op writeHere = null;
@@ -290,7 +628,7 @@ final class HistoryChecker {
             case Command.Set s -> set(op, s, allowed);
             case Command.Del d -> {
                 if (op.seq() != 0) {
-                    Map<Key, Entry> before = state(op.seq() - 1);
+                    Map<Key, KeyState> before = state(op.seq() - 1);
                     long present = new HashSet<>(d.keys()).stream().filter(k -> live(before, k, op.time()) != null).count();
                     allowed.addAll(write(op, new Result.Int(present)));
                 } else {
@@ -306,7 +644,7 @@ final class HistoryChecker {
                     allowed.addAll(write(op, new Result.Int(1)));
                 } else {
                     noSeq(op, allowed, List.of(p.key()), (state, t) -> {
-                        Entry e = live(state, p.key(), t);
+                        KeyState e = live(state, p.key(), t);
                         return e == null || e.at() == Expiry.NONE ? new Result.Int(0) : null;
                     });
                 }
@@ -337,12 +675,12 @@ final class HistoryChecker {
                 }
             }
             case Command.ListRange r -> allowed.addAll(read(op, List.of(r.key()), (state, t) -> {
-                Entry e = live(state, r.key(), t);
+                KeyState e = live(state, r.key(), t);
                 return e != null && e.list() == null ? WRONG_TYPE
                         : new Result.Array(range(e == null ? List.of() : e.list(), r.start(), r.stop()).toArray(byte[][]::new));
             }));
             case Command.ListLength n -> allowed.addAll(read(op, List.of(n.key()), (state, t) -> {
-                Entry e = live(state, n.key(), t);
+                KeyState e = live(state, n.key(), t);
                 return e == null ? new Result.Int(0) : e.list() == null ? WRONG_TYPE : new Result.Int(e.list().size());
             }));
             case Command.HashSet s -> {
@@ -363,12 +701,12 @@ final class HistoryChecker {
                 }
             }
             case Command.HashGet g -> allowed.addAll(read(op, List.of(g.key()), (state, t) -> {
-                Entry e = live(state, g.key(), t);
+                KeyState e = live(state, g.key(), t);
                 byte[] value = e == null || e.hash() == null ? null : e.hash().get(g.field());
                 return e != null && e.hash() == null ? WRONG_TYPE : value == null ? Result.NIL : new Result.Bulk(value);
             }));
             case Command.HashGetAll g -> allowed.addAll(read(op, List.of(g.key()), (state, t) -> {
-                Entry e = live(state, g.key(), t);
+                KeyState e = live(state, g.key(), t);
                 if (e != null && e.hash() == null) {
                     return WRONG_TYPE;
                 }
@@ -382,7 +720,7 @@ final class HistoryChecker {
                 return new Result.Array(all.toArray(byte[][]::new));
             }));
             case Command.HashLength n -> allowed.addAll(read(op, List.of(n.key()), (state, t) -> {
-                Entry e = live(state, n.key(), t);
+                KeyState e = live(state, n.key(), t);
                 return e == null ? new Result.Int(0) : e.hash() == null ? WRONG_TYPE : new Result.Int(e.hash().size());
             }));
             case Command.DbSize d -> {
@@ -397,19 +735,19 @@ final class HistoryChecker {
             case Command.Mget m -> allowed.addAll(read(op, m.keys(), (state, t) -> {
                 byte[][] values = new byte[m.keys().size()][];
                 for (int i = 0; i < values.length; i++) {
-                    Entry e = live(state, m.keys().get(i), t);
+                    KeyState e = live(state, m.keys().get(i), t);
                     values[i] = e == null ? null : e.value();
                 }
                 return new Result.Array(values);
             }));
             case Command.Get g -> allowed.addAll(read(op, List.of(g.key()), (state, t) -> {
-                Entry e = live(state, g.key(), t);
+                KeyState e = live(state, g.key(), t);
                 return e == null ? Result.NIL : e.value() == null ? WRONG_TYPE : new Result.Bulk(e.value());
             }));
             case Command.Exists x -> allowed.addAll(read(op, x.keys(),
                     (state, t) -> new Result.Int(x.keys().stream().filter(k -> live(state, k, t) != null).count())));
             case Command.Ttl tt -> allowed.addAll(read(op, List.of(tt.key()), (state, t) -> {
-                Entry e = live(state, tt.key(), t);
+                KeyState e = live(state, tt.key(), t);
                 if (e == null) {
                     return new Result.Int(-2);
                 }
@@ -430,13 +768,13 @@ final class HistoryChecker {
     }
 
     /** Whether {@code n} may be the number of keys in {@code state} at {@code t}: expired ones may be counted or not. */
-    private static boolean countsKeys(Map<Key, Entry> state, long t, long n) {
+    private static boolean countsKeys(Map<Key, KeyState> state, long t, long n) {
         return state.keySet().stream().filter(k -> live(state, k, t) != null).count() <= n && n <= state.size();
     }
 
     private void dbSize(Op op) {
         boolean afterFailure = failure != 0 && op.position() >= failure;
-        Map<Key, Entry> state = state(afterFailure ? failure - 1 : op.position());
+        Map<Key, KeyState> state = state(afterFailure ? failure - 1 : op.position());
         Result uncertain = new Result.Err("UNCERTAIN persistence failed at seq " + failure
                 + "; this reply depended on a write at or after it");
         if (op.received() instanceof Result.Int(long n) && countsKeys(state, op.time(), n)
@@ -458,6 +796,10 @@ final class HistoryChecker {
         Map<String, String> fields = new HashMap<>();
         new String(text, StandardCharsets.UTF_8).lines().filter(l -> l.contains(":"))
                 .forEach(l -> fields.put(l.substring(0, l.indexOf(':')), l.substring(l.indexOf(':') + 1)));
+        if (!fields.keySet().containsAll(List.of("last_assigned_seq", "commit_point", "pending_writes", "failed_from_seq", "read_only"))) {
+            problems.add(where + "it has no persistence fields: " + fields);
+            return;
+        }
         long last = Long.parseLong(fields.get("last_assigned_seq"));
         long commit = Long.parseLong(fields.get("commit_point"));
         long pending = Long.parseLong(fields.get("pending_writes"));
@@ -538,13 +880,13 @@ final class HistoryChecker {
     }
 
     private interface Eval {
-        Result on(Map<Key, Entry> state, long time);
+        Result on(Map<Key, KeyState> state, long time);
     }
 
     private List<Result> read(Op op, List<Key> keys, Eval eval) {
         long dependency = 0;
         for (Key k : keys) {
-            TreeMap<Long, Boolean> w = writesTo.get(k);
+            TreeMap<Long, KeyState> w = versions.get(k);
             Long seq = w == null ? null : w.floorKey(op.position()); // expired or not
             if (seq != null) {
                 dependency = Math.max(dependency, seq);
@@ -566,8 +908,8 @@ final class HistoryChecker {
     }
 
     /** The key's entry if it is live at {@code t}, else null. */
-    private static Entry live(Map<Key, Entry> state, Key key, long t) {
-        Entry e = state.get(key);
+    private static KeyState live(Map<Key, KeyState> state, Key key, long t) {
+        KeyState e = state.get(key);
         return e != null && Expiry.live(e.at(), t) ? e : null;
     }
 
@@ -575,8 +917,8 @@ final class HistoryChecker {
     static final String OVERFLOW = "ERR increment or decrement would overflow";
 
     /** A counter's reply on {@code state} at {@code t}: the new value, or the error (ADR-009, section 6). */
-    private static Result incr(Map<Key, Entry> state, Command.Incr c, long t) {
-        Entry e = live(state, c.key(), t);
+    private static Result incr(Map<Key, KeyState> state, Command.Incr c, long t) {
+        KeyState e = live(state, c.key(), t);
         long current = 0;
         if (e != null && e.value() == null) {
             return WRONG_TYPE;
@@ -597,8 +939,8 @@ final class HistoryChecker {
     static final Result WRONG_TYPE = new Result.Err("WRONGTYPE Operation against a key holding the wrong kind of value");
 
     /** A push's reply on {@code state} at {@code t}: the new length, or the error (ADR-010, section 5). */
-    private static Result push(Map<Key, Entry> state, Command.Push p, long t) {
-        Entry e = live(state, p.key(), t);
+    private static Result push(Map<Key, KeyState> state, Command.Push p, long t) {
+        KeyState e = live(state, p.key(), t);
         if (e != null && e.list() == null) {
             return WRONG_TYPE;
         }
@@ -612,8 +954,8 @@ final class HistoryChecker {
     }
 
     /** A pop's reply on {@code state} at {@code t}. */
-    private static Result pop(Map<Key, Entry> state, Command.Pop p, long t) {
-        Entry e = live(state, p.key(), t);
+    private static Result pop(Map<Key, KeyState> state, Command.Pop p, long t) {
+        KeyState e = live(state, p.key(), t);
         boolean counted = p.count() != Command.Pop.NO_COUNT;
         if (e == null) {
             return counted ? Result.NIL_ARRAY : Result.NIL;
@@ -626,8 +968,8 @@ final class HistoryChecker {
     }
 
     /** {@code HSET}'s reply on {@code state} at {@code t}: how many fields it adds, or the error. */
-    private static Result hashSet(Map<Key, Entry> state, Command.HashSet s, long t) {
-        Entry e = live(state, s.key(), t);
+    private static Result hashSet(Map<Key, KeyState> state, Command.HashSet s, long t) {
+        KeyState e = live(state, s.key(), t);
         if (e != null && e.hash() == null) {
             return WRONG_TYPE;
         }
@@ -639,8 +981,8 @@ final class HistoryChecker {
     }
 
     /** {@code HDEL}'s reply on {@code state} at {@code t}: how many fields it removes, or the error. */
-    private static Result hashDelete(Map<Key, Entry> state, Command.HashDelete d, long t) {
-        Entry e = live(state, d.key(), t);
+    private static Result hashDelete(Map<Key, KeyState> state, Command.HashDelete d, long t) {
+        KeyState e = live(state, d.key(), t);
         if (e != null && e.hash() == null) {
             return WRONG_TYPE;
         }
@@ -668,8 +1010,8 @@ final class HistoryChecker {
         return new Result.Array(all.toArray(byte[][]::new));
     }
 
-    private static boolean popChangesNothing(Map<Key, Entry> state, Command.Pop p, long t) {
-        Entry e = live(state, p.key(), t);
+    private static boolean popChangesNothing(Map<Key, KeyState> state, Command.Pop p, long t) {
+        KeyState e = live(state, p.key(), t);
         return e == null || e.list() == null || p.count() == 0;
     }
 
@@ -704,7 +1046,7 @@ final class HistoryChecker {
      * time, or null if it changes something. Such a command must get no seq (ADR-003, section 1;
      * ADR-009, section 2c).
      */
-    private static String noChange(Op w, Map<Key, Entry> state) {
+    private static String noChange(Op w, Map<Key, KeyState> state) {
         long t = w.time();
         return switch (w.command()) {
             case Command.Set s -> {
@@ -720,7 +1062,7 @@ final class HistoryChecker {
             case Command.Expire x -> !inRange(x.amount(), x.unit(), t) ? "its expiry is out of range"
                     : live(state, x.key(), t) == null ? "the key is absent" : null;
             case Command.Persist p -> {
-                Entry e = live(state, p.key(), t);
+                KeyState e = live(state, p.key(), t);
                 yield e == null || e.at() == Expiry.NONE ? "nothing to persist" : null;
             }
             case Command.Del d -> d.keys().stream().anyMatch(k -> live(state, k, t) != null) ? null : "no key is present";
@@ -734,7 +1076,7 @@ final class HistoryChecker {
     }
 
     /** The keys a write with a seq changed, on the state before it. */
-    private static List<Key> touched(Op w, Map<Key, Entry> state) {
+    private static List<Key> touched(Op w, Map<Key, KeyState> state) {
         return switch (w.command()) {
             case Command.Set s -> List.of(s.key());
             case Command.Expire x -> List.of(x.key());
@@ -751,19 +1093,19 @@ final class HistoryChecker {
     }
 
     /** Applies a write with a seq at its own time (relative times resolve with the write's time). */
-    private static void apply(Op w, Map<Key, Entry> state) {
+    private static void apply(Op w, Map<Key, KeyState> state) {
         switch (w.command()) {
-            case Command.Set s -> state.put(s.key(), new Entry(s.value(),
+            case Command.Set s -> state.put(s.key(), new KeyState(s.value(),
                     s.ttl() == 0 ? Expiry.NONE : at(s.ttl(), s.unit(), w.time())));
             case Command.Del d -> d.keys().forEach(k -> {
                 if (live(state, k, w.time()) != null) { // an expired key is absent to DEL, and may still be counted
                     state.remove(k);
                 }
             });
-            case Command.Mset m -> m.pairs().forEach(p -> state.put(p.key(), new Entry(p.value(), Expiry.NONE))); // the last value wins
+            case Command.Mset m -> m.pairs().forEach(p -> state.put(p.key(), new KeyState(p.value(), Expiry.NONE))); // the last value wins
             case Command.Expire x -> {
                 long at = at(x.amount(), x.unit(), w.time());
-                Entry e = state.get(x.key());
+                KeyState e = state.get(x.key());
                 if (at <= w.time()) {
                     state.remove(x.key());
                 } else if (e != null) {
@@ -771,21 +1113,21 @@ final class HistoryChecker {
                 }
             }
             case Command.Persist p -> {
-                Entry e = state.get(p.key());
+                KeyState e = state.get(p.key());
                 if (e != null) {
                     state.put(p.key(), e.withExpiry(Expiry.NONE));
                 }
             }
             case Command.Incr c -> {
-                Entry e = live(state, c.key(), w.time());
+                KeyState e = live(state, c.key(), w.time());
                 if (!(incr(state, c, w.time()) instanceof Result.Int(long value))) {
                     return; // the model says it fails, so it changes nothing; noChange reported its seq
                 }
-                state.put(c.key(), new Entry(Long.toString(value).getBytes(StandardCharsets.US_ASCII),
+                state.put(c.key(), new KeyState(Long.toString(value).getBytes(StandardCharsets.US_ASCII),
                         e == null ? Expiry.NONE : e.at())); // the expiry is kept
             }
             case Command.Push p -> {
-                Entry e = live(state, p.key(), w.time());
+                KeyState e = live(state, p.key(), w.time());
                 if (e != null && e.list() == null) {
                     return; // noChange reported its seq
                 }
@@ -793,24 +1135,24 @@ final class HistoryChecker {
                 for (byte[] element : p.elements()) {
                     list.add(p.left() ? 0 : list.size(), element);
                 }
-                state.put(p.key(), new Entry(list, e == null ? Expiry.NONE : e.at()));
+                state.put(p.key(), new KeyState(list, e == null ? Expiry.NONE : e.at()));
             }
             case Command.Pop p -> {
                 if (popChangesNothing(state, p, w.time())) {
                     return; // noChange reported its seq
                 }
-                Entry e = state.get(p.key());
+                KeyState e = state.get(p.key());
                 int n = popped(e.list(), p).size();
                 int size = e.list().size();
                 List<byte[]> rest = new ArrayList<>(p.left() ? e.list().subList(n, size) : e.list().subList(0, size - n));
                 if (rest.isEmpty()) {
                     state.remove(p.key()); // the pop that empties a list deletes the key
                 } else {
-                    state.put(p.key(), new Entry(rest, e.at()));
+                    state.put(p.key(), new KeyState(rest, e.at()));
                 }
             }
             case Command.HashSet s -> {
-                Entry e = live(state, s.key(), w.time());
+                KeyState e = live(state, s.key(), w.time());
                 if (e != null && e.hash() == null) {
                     return; // noChange reported its seq
                 }
@@ -818,10 +1160,10 @@ final class HistoryChecker {
                 for (int i = 0; i < s.fields().length; i++) {
                     hash.put(s.fields()[i], s.values()[i]); // the last value wins
                 }
-                state.put(s.key(), new Entry(hash, e == null ? Expiry.NONE : e.at()));
+                state.put(s.key(), new KeyState(hash, e == null ? Expiry.NONE : e.at()));
             }
             case Command.HashDelete d -> {
-                Entry e = live(state, d.key(), w.time());
+                KeyState e = live(state, d.key(), w.time());
                 if (e == null || e.hash() == null) {
                     return; // noChange reported its seq
                 }
@@ -830,7 +1172,7 @@ final class HistoryChecker {
                 if (hash.isEmpty()) {
                     state.remove(d.key()); // the last field takes the key with it
                 } else {
-                    state.put(d.key(), new Entry(hash, e.at()));
+                    state.put(d.key(), new KeyState(hash, e.at()));
                 }
             }
             default -> throw new IllegalArgumentException("not a write: " + w.command());

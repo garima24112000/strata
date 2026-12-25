@@ -1,10 +1,10 @@
 package io.github.garima24112000.strata.engine;
 
+import io.github.garima24112000.strata.faults.GatedDisk;
+import io.github.garima24112000.strata.faults.PowerLossDisk;
+import io.github.garima24112000.strata.faults.RecordingDisk.Kind;
 import io.github.garima24112000.strata.storage.Directory;
-import io.github.garima24112000.strata.storage.ForgetfulDisk;
-import io.github.garima24112000.strata.storage.GatedDisk;
 import io.github.garima24112000.strata.storage.LogSettings;
-import io.github.garima24112000.strata.storage.RecordingDisk.Kind;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
@@ -24,18 +24,18 @@ public final class LogOnTestDisk {
     /** Stands still, so a sync that is not asked for never comes; not used at the level {@code always}. */
     final ManualLogClock clock = new ManualLogClock();
 
-    final ForgetfulDisk disk;
+    final PowerLossDisk disk;
     final GatedDisk gate;
     /** What the log warned about. */
     public final List<String> warnings = new CopyOnWriteArrayList<>();
     public final DurableLog log;
 
-    LogOnTestDisk(ForgetfulDisk disk, LogSettings settings, long maxLogBytes, UnaryOperator<Directory> between)
+    LogOnTestDisk(PowerLossDisk disk, LogSettings settings, long maxLogBytes, UnaryOperator<Directory> between)
             throws IOException {
         this(disk, settings, LogLimits.of(LogLevel.ALWAYS, maxLogBytes), between);
     }
 
-    LogOnTestDisk(ForgetfulDisk disk, LogSettings settings, LogLimits limits, UnaryOperator<Directory> between)
+    LogOnTestDisk(PowerLossDisk disk, LogSettings settings, LogLimits limits, UnaryOperator<Directory> between)
             throws IOException {
         this.limits = limits;
         this.disk = disk;
@@ -53,13 +53,13 @@ public final class LogOnTestDisk {
 
     /** With one log file whatever is written, so that only the sync thread syncs. */
     public static LogOnTestDisk createWithOneFile(LogLevel level) throws IOException {
-        return new LogOnTestDisk(new ForgetfulDisk(), new LogSettings(1L << 40, 1 << 16), LogLimits.of(level, NO_LIMIT),
+        return new LogOnTestDisk(new PowerLossDisk(), new LogSettings(1L << 40, 1 << 16), LogLimits.of(level, NO_LIMIT),
                 UnaryOperator.identity());
     }
 
     /** As {@link #createWithOneFile(LogLevel)}, and closing gives up on the disk after {@code closeWithin}. */
     public static LogOnTestDisk createWithOneFile(LogLevel level, Duration closeWithin) throws IOException {
-        return new LogOnTestDisk(new ForgetfulDisk(), new LogSettings(1L << 40, 1 << 16),
+        return new LogOnTestDisk(new PowerLossDisk(), new LogSettings(1L << 40, 1 << 16),
                 LogLimits.of(level, NO_LIMIT).withCloseWithin(closeWithin), UnaryOperator.identity());
     }
 
@@ -69,7 +69,7 @@ public final class LogOnTestDisk {
     }
 
     static LogOnTestDisk create(LogLimits limits) throws IOException {
-        return new LogOnTestDisk(new ForgetfulDisk(), SMALL, limits, UnaryOperator.identity());
+        return new LogOnTestDisk(new PowerLossDisk(), SMALL, limits, UnaryOperator.identity());
     }
 
     /** Moves the time by which the log syncs, warns and stops. */

@@ -1,8 +1,8 @@
 diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/RecordOutput.java b/storage/src/main/java/io/github/garima24112000/strata/storage/RecordOutput.java
 --- a/storage/src/main/java/io/github/garima24112000/strata/storage/RecordOutput.java
 +++ b/storage/src/main/java/io/github/garima24112000/strata/storage/RecordOutput.java
-@@ -54,6 +54,7 @@ public final class RecordOutput {
-         start.putInt(bodyBytes).put(LogFormat.WRITE).putLong(seq).putLong(time).putLong(synced).putInt(count);
+@@ -63,6 +63,7 @@ public final class RecordOutput {
+         tag.start(start.array(), 0);
          makeRoom(LogFormat.START_BYTES);
          buffer.put(start.flip());
 +        summedTo += LogFormat.LENGTH_BYTES;

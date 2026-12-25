@@ -4,7 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.garima24112000.strata.engine.CommitStageContract.Recorder;
-import io.github.garima24112000.strata.storage.RecordingDisk.Kind;
+import io.github.garima24112000.strata.faults.RecordingDisk.Kind;
 import java.time.Duration;
 import java.util.List;
 import java.util.function.BooleanSupplier;

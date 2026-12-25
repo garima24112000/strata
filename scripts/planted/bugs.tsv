@@ -122,3 +122,28 @@ W15	W15-failed-sync-under-everysec-only-logged.patch	:engine:test	LogFailureTest
 W19	W19-everysec-reports-before-the-write.patch	:server:test	CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill	fail	Under everysec a write is acknowledged 5 ms before it is written
 W22	W22-new-file-does-not-wait-for-a-sync.patch	:storage:test	LogWriterThreadsTest.aNewFileWaitsForARunningSync	fail	A new log file is started while the other thread syncs the old one
 W23	W23-close-on-a-stalled-disk-tells-nobody.patch	:server:test	StalledShutdownTest.waitingClientsAreToldAndTheNextStartIsRight	fail	Stopping on a stalled disk gives up without failing the writes that are left
+W24	W24-file-value-not-in-the-tag.patch	:storage:test	PowerLossScenariosTest.oldRecordsInFreedBlocksAreNeverTakenForNewOnes	fail	The value of the file is not in the tag, so a record of a deleted file is taken for a record of this one
+W25	W25-copy-keeps-the-old-file-value.patch	:storage:test	RecoveryTest.anOldRecordInAFreedBlockIsJunk	fail	The copy a start makes of the last file keeps the value of the original
+W26	W26-left-over-header-refused.patch	:storage:test	RecoveryTest.theHeaderOfADeletedFileInANewOneIsAnInterruptedCreation	fail	An empty last file with the header of a deleted log file is not taken for an unfinished one
+W27	W27-garbage-taken-for-a-newer-version.patch	:storage:test	RecoveryTest.aTornHeaderOfAnUnfinishedFileIsRemoved	fail	Garbage in the place of the format version of an unfinished log file stops the start
+H7	H7-directory-not-synced-after-the-rewrite.patch	:storage:test	PowerLossScenariosTest.theRewritingAtAStart	fail	The directory is not synced after a start has rewritten the last log file
+H8	H8-copy-renamed-before-its-sync.patch	:storage:test	PowerLossScenariosTest.theRewritingAtAStart	fail	The copy of the last log file takes its place before it is synced
+D1	D1-sync-covers-what-is-written-while-it-runs.patch	:faults:test	PowerLossDiskTest.whatIsWrittenDuringASyncIsNotCovered	fail	The simulated disk counts what is written during a sync as synced
+D2	D2-no-old-blocks.patch	:faults:test	PowerLossDiskTest.aMissingSectorCanShowABlockOfADeletedFile	fail	The simulated disk never shows a block of a deleted file
+D3	D3-sync-of-a-file-saves-its-name.patch	:faults:test	PowerLossDiskTest.aSyncOfANewFileDoesNotSaveItsName	fail	On the simulated disk the sync of a new file also saves its name
+H1	H1-batch-counted-as-synced-without-a-sync.patch	:server:test	PowerLossTest.nothingAcknowledgedIsLostUnderAlways	fail	A batch counts as synced without a sync
+H2	H2-first-record-of-the-last-file-applied-twice.patch	:server:test	PowerLossTest.theRecoveredStateIsAPrefix	fail	After recovery the first record of the last log file is applied once more
+H3	W3-mset-as-one-record-per-key.patch	:server:test	PowerLossTest.anMsetIsThereCompletelyOrNotAtAll	fail	An MSET is written as one record per key (the patch of W3)
+H4	W1-always-reports-before-its-sync.patch	:server:test	PowerLossTest.nothingAcknowledgedIsLostUnderAlways	fail	A batch is reported before its sync (the patch of W1)
+H5	H5-sync-returns-before-the-data-is-safe.patch	:server:test	PowerLossTest.nothingAcknowledgedIsLostUnderAlways	fail	The sync runs on another thread, and the log does not wait for it
+H6	W10-directory-not-synced-for-a-new-file.patch	:server:test	PowerLossTest.nothingAcknowledgedIsLostUnderAlways	fail	A new file is used without syncing the directory (the patch of W10)
+H7R	H7-directory-not-synced-after-the-rewrite.patch	:server:test	PowerLossRestartTest.whatFollowsARestartIsSafe	fail	The directory is not synced after a start has rewritten the last log file (the patch of H7, under a running server)
+H8R	H8-copy-renamed-before-its-sync.patch	:server:test	PowerLossRestartTest.whatFollowsARestartIsSafe	fail	The copy of the last log file takes its place before it is synced (the patch of H8, under a running server)
+H9	W12-gate-does-not-check-the-bytes.patch	:server:test	PowerLossTest.everysecLosesAtMostB	fail	The gate does not check how many acknowledged bytes are not synced (the patch of W12)
+H10	H10-torn-last-record-kept.patch	:server:test	PowerLossTest.theRecoveredStateIsAPrefix	fail	Recovery keeps the last record whatever its checksum and tag say
+H11	H11-replay-swaps-two-records.patch	:server:test	PowerLossTest.theRecoveredStateIsAPrefix	fail	Recovery applies every second record before the one in front of it
+H12	W11-new-file-before-the-old-one-is-synced.patch	:server:test	PowerLossTest.aStartNeverRefusesAfterAPowerFailure	fail	A new file is started before the old one is synced (the patch of W11)
+H13	W14-durable-point-read-after-the-sync.patch	:server:test	PowerLossTest.aStartNeverRefusesAfterAPowerFailure	fail	What was written during a sync counts as synced by it (the patch of W14)
+H14	W16-last-file-continued-in-place.patch	:server:test	PowerLossRestartTest.aFailedSyncThenARestartThenAPowerFailure	fail	The last file is continued in place, not rewritten (the patch of W16)
+H15	Q2-overlay-read-without-dependency.patch	:server:test	PowerLossTest.nothingAnyoneSawIsLostUnderAlways	fail	A read of a pending value records no dependency (the patch of Q2)
+H16	H16-expiry-counted-from-the-restart.patch	:server:test	PowerLossTest.theRecoveredStateIsAPrefix	fail	Recovery counts expiry times from the restart
