@@ -1,0 +1,12 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/TableFormat.java b/storage/src/main/java/io/github/garima24112000/strata/storage/TableFormat.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/TableFormat.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/TableFormat.java
+@@ -46,7 +46,7 @@
+      */
+     static void restart(CRC32C checksum, long logId, long fileValue, long offset) {
+         checksum.reset();
+-        checksum.update(ByteBuffer.allocate(3 * Long.BYTES).putLong(logId).putLong(fileValue).putLong(offset).flip());
++        checksum.update(ByteBuffer.allocate(2 * Long.BYTES).putLong(logId).putLong(offset).flip());
+     }
+ 
+     static int checksum(byte[] bytes, int from, int length) {

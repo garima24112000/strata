@@ -829,3 +829,12 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - That includes the answers to the two problems found in step 8.1: deleting log files can leave gaps, and the chain rule handles them; and the manifest stores a clock floor.
 - Added to its section 7, step 5: when the chain's first file starts at K + 1, the record at K is not in the log, and the first file's time floor is checked against the manifest's time of K instead.
 - ADR-004 and ADR-009 are amended in the steps that build each change, not now.
+
+### 2026-12-25 · Step 8.2 · Details of the table and manifest files
+- Decision: an entry of 4 KiB or more has a block of its own, so an open block is closed before it; the 4 KiB are counted without the checksum. ADR-011, section 3, could be read in two ways; now it says this.
+- The writer checks order, seq range and headers by the same code as the reader, and refuses a wrong entry. So a mistake in a flush shows when the table is written, not at the next start.
+- A manifest is also refused if its checksum is right but its tables do not join from 1 to K (T-2), list a number twice, or reach the next table number.
+- A wrong table or manifest is reported with file and offset (`DamagedFileException`). A newer version is named before any other check, because it may change everything behind the version.
+- The classes are visible only inside `storage` until the step that uses them. The server's behaviour has not changed.
+- The two stored examples (`table-v1.hex`, `manifest-v1.hex`) come from a separate program, like the log's.
+- Alternatives considered: a reader that trusts a right checksum (a bug in the writer would then be read as data).

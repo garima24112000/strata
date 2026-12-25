@@ -126,7 +126,7 @@ header | data block, checksum | data block, checksum | ... | index, checksum | f
 
 **Header, 48 bytes:** magic `STRATASS` (8), format version (4), header size (4), log id (8), table number (8), file value (8), reserved (4), CRC32C of the 44 bytes before it (4).
 
-**Data block.** Whole entries, in order, until the block has at least 4 KiB. A larger entry has a block of its own. An entry is never split.
+**Data block.** Whole entries, in order, until they have at least 4 KiB without the checksum. An entry of 4 KiB or more has a block of its own: a block that is open is closed before it. An entry is never split.
 
 **Entry:** kind (1), seq (8), key (4-byte length and bytes), then:
 
@@ -143,8 +143,10 @@ header | data block, checksum | data block, checksum | ... | index, checksum | f
 "No expiry" is −2^63, as in the log.
 
 **Order** (ADR-010): by key, bytes unsigned. For one key, first its one entry of kind 1 to 4, then its elements by signed index or its fields by name. A table holds each key, index and field at most once, and elements of one generation only.
+Every element stands behind the header of its key in the same table, has its generation, and for a list an index in [head, tail) (section 10). A table has at least one entry. The writer and the reader check all of this.
 
 **Index:** for each block its offset (8), its length with checksum (4), and the place of its last entry: kind (1), key, and for an element its generation and index or field. Section 9 searches it. Section 8 reads tables from front to back.
+The key is repeated whole, so a table of large keys has an index about as large as its keys.
 
 **Footer, 80 bytes:**
 
