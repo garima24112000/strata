@@ -165,6 +165,15 @@ The plan names `faults`, and the decision log (step 1.1) expected this change. T
 - **Found with it:** a torn header of an unfinished log file stopped the start ([journal](../journal.md), step 7.2). ADR-004, section 1, "Versions", has the rule now.
 - **Bugs planted in the disk:** D1 a sync covers what is written while it runs; D2 no old blocks; D3 the sync of a file saves its name. Caught by `PowerLossDiskTest`. H7 and H8 are caught by `PowerLossScenariosTest.theRewritingAtAStart`.
 
+### Settled while building (step 7.3)
+
+- **A power failure between two changes of the disk is tried once, at the last moment before the next change.** A reply that leaves, a report of the log and the beginning of a sync change nothing on the disk, so the states are the same. What clients had been told
+  only grows, so the last moment asks for the most. Nothing is lost by it, and there are about 5 times fewer states.
+- **A run has 600 commands,** not 1,000. Every state reads the whole log, so the time grows with the square of the length. One CI run is now about 65,000 to 70,000 states, close to the 60,000 planned.
+- **Restarts and failed syncs** (`PowerLossRestartTest`) use the sampled states everywhere.
+- **The real B** has one run of its own, with values of 500,000 bytes and only the state that keeps nothing unsynced. It is made once and not on both connection layers, because B belongs to the log.
+- **The run asks for enough:** it fails if too few places had several loose pieces, or if `everysec` never came near B.
+
 ## 3. The history
 
 ### What is recorded
@@ -201,12 +210,12 @@ and the seq it started from; a line for each end says how it ended.
 
 ```
 strata-history 1   start client op outcome seq position time sent received command reply
-start 1  always  from-seq 0
-1  3  17  OK         41  41  1766600000123  8123456  231004  SET k1 3.17  +OK
-1  5  9   OK         -   41  1766600000123  8130021  198220  GET k1       $3.17
-1  3  18  UNCERTAIN  ?   ?   ?              8391177  -       DEL k1       ~
-end 1    kill
-start 2  always  from-seq 41
+start 1  always  B 33554432  from-seq 0
+1  3  17  OK         41  41  1766600000123  8123456  8354460  SET k1 3.17  +OK
+1  5  9   OK         -   41  1766600000123  8130021  8328241  GET k1       $3.17
+1  3  18  UNCERTAIN  ?   ?   ?              8391177  -        DEL k1       ~
+end 1    kill  committed 41  failed-from -  lost-bytes 0
+start 2  always  B 33554432  from-seq 41
 ```
 
 | Option | |
@@ -219,6 +228,14 @@ start 2  always  from-seq 41
 - **Who writes it.** The client side knows command, reply and clocks. The server side knows seq, position and time, through the existing `ReplyObserver`, before a reply leaves. A run merges them by connection and place.
   With `kill -9` the server's part is a file, as in `CrashServer` today.
 - Kept only after a failure, and by the scripts.
+
+### Settled while building (step 7.3)
+
+- **Clocks:** sent and received are both times since the run began, not a time and a duration.
+- **The end of a start** says what R4 needs and no client knows: the highest seq reported committed, the seq at which the log failed and whether it was a write or a sync (`failed-from 42 sync`), and how many log bytes of committed records the next start did
+  not find. So a file can be judged on its own.
+- **Padding:** 16 or more `x` in a row are written as `%{n}`, their number.
+- **Replies** are written as in RESP2, `+ - : $ *`, with `$~` and `*~` for the two kinds of nil.
 
 ## 4. The rules
 
@@ -271,6 +288,13 @@ A read whose key was last written at or after F may still have either answer, `-
 
 It begins with S(e+1) = the state at P and seq P+1. Seqs above P of the old start are finished: those writes never appear again.
 Leaving them out, all starts together are one history, and it must satisfy R1 and R2 as a whole.
+
+### Settled while building (step 7.3)
+
+- **The time after a restart** may not be before the time of the last record that was found. That is what the server knows; reads after that record may have had a later time.
+- **After a failure at F,** the dependency of a read is at most F − 1, whatever its position says: it did not see the later writes (R6).
+- **Every problem names the promise it breaks:** a wrong state (R3), an acknowledged write lost, a seen write lost, more than B lost (R4), a start refused (R5). Each test asks for one of them.
+- **States with synced bytes destroyed** are judged by R3 only, or the start may refuse (section 1).
 
 ### Commands with unknown seqs
 
@@ -357,6 +381,8 @@ Checking any history of overlapping operations for a legal order takes exponenti
 
 - **H2, a finding:** applying *every* record twice in order changes nothing visible, because records hold results, not changes (ADR-010). The harmful form is an old record applied after newer ones.
 - **The prototype** already caught H1 or H5 (a sync that does nothing: 1,686 of 2,116 states wrong) and H6 together with H7 (3,331 of 4,523), and found no wrong state in 17 correct runs. The other bugs have not been tried.
+- **Built in step 7.3:** bugs marked * use the patch file of the older bug. H7 and H8 are in the list twice: H7 and H8 for the scenarios of `storage`, H7R and H8R for `PowerLossRestartTest`. H2 as built lets the store ignore a record that no longer fits.
+  H11 swaps neighbours only if both hold strings or deletions: with a list or a hash the store itself refuses the wrong order.
 - **The checker is checked too:** one hand-made wrong history for each rule R1 to R7, and the table of section 4.
 
 ## 7. LazyFS

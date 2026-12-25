@@ -58,6 +58,8 @@ final class PowerLossRun {
     private static final int ALL_STATES = 8;
     /** One place in this many also gets a state in which synced bytes were destroyed. */
     private static final int HARMED_EVERY = 4;
+    /** A run that has found a failure judges only this many more states: enough to see what else is wrong. */
+    private static final int MORE_AFTER_A_FAILURE = 1_000;
     private static final int CLIENTS = 8;
     private static final int MOST_AT_ONCE = 4;
     private static final int CALLS_SHOWN = 25;
@@ -138,6 +140,7 @@ final class PowerLossRun {
     private int nextClient;
     private final Map<Broken, List<String>> problems = new EnumMap<>(Broken.class);
     private Tally tally = Tally.NONE;
+    private int moreStates = MORE_AFTER_A_FAILURE;
 
     /** @param directory where a failure is kept, in a directory of its own */
     PowerLossRun(String name, Setting setting, long seed, Path directory) throws IOException {
@@ -361,11 +364,24 @@ final class PowerLossRun {
         }
     }
 
+    private interface Restart {
+        PowerLossMachine start() throws IOException;
+    }
+
+    /** R5: a start never refuses after a crash. */
+    private PowerLossMachine started(Restart restart, String after) {
+        try {
+            return restart.start();
+        } catch (IOException e) {
+            throw new AssertionError(name + ": start refused: " + after + save(starts.getLast().end(), null), e);
+        }
+    }
+
     /** The server starts again after a process crash. */
     void restart(PowerLossMachine.Crashed crashed) throws IOException {
         Promised promised = new Promised();
         promised.through(crashed.notes());
-        PowerLossMachine next = crashed.restart();
+        PowerLossMachine next = started(crashed::restart, "after a process crash");
         long seq = next.state().lastSeq();
         List<Problem> broken = checker.afterCrash(promised.crash(How.KILL), new Found(null, new State(seq, null)));
         assertEquals(List.of(), broken, name + ": after a process crash");
@@ -384,7 +400,7 @@ final class PowerLossRun {
         promised.through(cut.notes());
         List<LeftOver> states = cut.usual(random);
         LeftOver left = states.get(random.nextInt(states.size()));
-        PowerLossMachine next = left.restart();
+        PowerLossMachine next = started(left::restart, left.what());
         long seq = next.state().lastSeq();
         List<Problem> broken = checker.afterCrash(promised.crash(How.POWER), new Found(null, new State(seq, null)));
         assertEquals(List.of(), broken, name + ": " + left.what());
@@ -423,6 +439,9 @@ final class PowerLossRun {
         Promised promised = new Promised();
         Tally[] seen = {new Tally(1, 0, 0, 0, 0, 0, 0, 0, 0)};
         machine.forEachCut(cut -> {
+            if (moreStates <= 0) {
+                return;
+            }
             promised.through(cut.notes());
             Crash crash = promised.crash(How.POWER);
             int pieces = cut.loosePieces();
@@ -468,6 +487,9 @@ final class PowerLossRun {
 
     /** @param harmed only a wrong state counts: no guarantee covers synced bytes that a drive destroyed */
     private long judge(Cut cut, Crash crash, Promised promised, LeftOver left, boolean harmed) {
+        if (!problems.isEmpty() && moreStates-- <= 0) {
+            return 0;
+        }
         Recovered recovered = left.recover();
         Found found = found(recovered);
         for (Problem problem : checker.afterCrash(crash, found)) {

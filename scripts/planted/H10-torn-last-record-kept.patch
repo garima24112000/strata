@@ -1,0 +1,16 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java b/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
+@@ -137,10 +137,10 @@ final class SegmentReader {
+                 filled = fill(file, offset, size);
+                 at = 0;
+             }
+-            if (!checksumIsRight(header.log(), bytes, at, body)) {
++            if (offset + total < size && !checksumIsRight(header.log(), bytes, at, body)) {
+                 return new Bad(offset, "the record's checksum is wrong");
+             }
+-            if (!tagIsRight(tag, bytes, at, body)) {
++            if (offset + total < size && !tagIsRight(tag, bytes, at, body)) {
+                 return new Bad(offset, "the record's tag is wrong");
+             }
+             take(name, offset, bytes, at, body);

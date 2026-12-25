@@ -90,7 +90,23 @@ public final class PowerCut {
 
     private static final Missing ZEROS = sector -> null;
 
-    private record Content(byte[] bytes, String what) {
+    /**
+     * What a file holds: the first {@code from} bytes of {@code sure}, then {@code rest}. Many of them are kept at a time, and they
+     * differ only behind what is sure.
+     */
+    private record Content(byte[] sure, int from, byte[] rest, String what) {
+        Content(byte[] bytes, String what) {
+            this(bytes, 0, bytes, what);
+        }
+
+        byte[] bytes() {
+            if (from == 0) {
+                return rest;
+            }
+            byte[] bytes = Arrays.copyOf(sure, from + rest.length);
+            System.arraycopy(rest, 0, bytes, from, rest.length);
+            return bytes;
+        }
     }
 
     private final Map<Integer, OnDisk> files = new HashMap<>();
@@ -314,7 +330,12 @@ public final class PowerCut {
      * @param versions for each of {@code sectors}: 0 if it was lost, n if it is as its nth version was
      */
     private byte[] build(OnDisk file, List<Sector> sectors, int size, int[] versions, Missing missing) {
-        byte[] bytes = Arrays.copyOf(file.sure, size);
+        return build(file, sectors, 0, size, versions, missing);
+    }
+
+    /** The same without the first {@code start} bytes, which no sector may touch. */
+    private byte[] build(OnDisk file, List<Sector> sectors, int start, int size, int[] versions, Missing missing) {
+        byte[] bytes = Arrays.copyOfRange(file.sure, start, size);
         for (int i = 0; i < versions.length; i++) {
             Sector sector = sectors.get(i);
             int to = Math.min(size, sector.from() + SECTOR);
@@ -324,7 +345,7 @@ public final class PowerCut {
             if (versions[i] == 0) {
                 byte[] old = missing.in(sector);
                 if (old != null) {
-                    System.arraycopy(old, 0, bytes, sector.from(), to - sector.from());
+                    System.arraycopy(old, 0, bytes, sector.from() - start, to - sector.from());
                 }
                 continue;
             }
@@ -333,7 +354,7 @@ public final class PowerCut {
                 int from = Math.max(write.from(), sector.from());
                 int end = Math.min(write.end(), to);
                 if (write.at() <= through && from < end) {
-                    System.arraycopy(write.bytes(), from - write.from(), bytes, from, end - from);
+                    System.arraycopy(write.bytes(), from - write.from(), bytes, from - start, end - from);
                 }
             }
         }
@@ -394,7 +415,7 @@ public final class PowerCut {
     }
 
     private static List<ByteBuffer> bytesOf(Collection<Content> contents) {
-        return contents.stream().map(content -> ByteBuffer.wrap(content.bytes())).toList();
+        return contents.stream().map(content -> ByteBuffer.wrap(content.rest())).toList();
     }
 
     private void combine(Map<String, Integer> names, List<Integer> open, Map<Integer, List<Content>> contents,
@@ -424,14 +445,15 @@ public final class PowerCut {
     private List<Content> contents(int number, Missing missing) {
         OnDisk file = files.get(number);
         List<Sector> sectors = sectors(number);
+        int start = Math.min(file.sure.length, sectors.stream().mapToInt(Sector::from).min().orElse(file.sure.length));
         Set<ByteBuffer> seen = new HashSet<>();
         List<Content> contents = new ArrayList<>();
         for (int size : sizes(file)) {
             int[] versions = new int[(int) sectors.stream().filter(sector -> sector.from() < size).count()];
             do {
-                byte[] bytes = build(file, sectors, size, versions, missing);
-                if (seen.add(ByteBuffer.wrap(bytes))) {
-                    contents.add(new Content(bytes, describe(size, sectors, versions)));
+                byte[] rest = build(file, sectors, start, size, versions, missing);
+                if (seen.add(ByteBuffer.wrap(rest))) {
+                    contents.add(new Content(file.sure, start, rest, describe(size, sectors, versions)));
                 }
             } while (next(versions, sectors));
         }

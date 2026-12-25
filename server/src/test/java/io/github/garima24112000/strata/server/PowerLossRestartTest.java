@@ -7,6 +7,7 @@ import io.github.garima24112000.strata.engine.PowerLossMachine;
 import io.github.garima24112000.strata.server.PowerLossRun.Events;
 import io.github.garima24112000.strata.server.PowerLossRun.Setting;
 import io.github.garima24112000.strata.server.PowerLossRun.Tally;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
@@ -21,8 +22,8 @@ import org.junit.jupiter.api.Timeout;
 class PowerLossRestartTest {
     private static final int COMMANDS = 160;
 
-    private static Setting setting(Persistence.Durability level) {
-        return new Setting(level, TestServer.taskLayer(), PowerLossTest.SMALL_B, 5_000, 1_000, 100_000);
+    static Setting setting(Persistence.Durability level, ServerConfig.Layer layer) {
+        return new Setting(level, layer, PowerLossTest.SMALL_B, 5_000, 1_000, 100_000);
     }
 
     /** Load, process crash, load, power failure, load, process crash, load; then the power fails everywhere. Planted H7 and H8. */
@@ -31,16 +32,16 @@ class PowerLossRestartTest {
         for (Persistence.Durability level : PowerLossTest.LEVELS) {
             Tally tally = Tally.NONE;
             for (int i = 0; i < 3; i++) {
-                tally = tally.plus(restarts(setting(level), new Random().nextLong()));
+                tally = tally.plus(restarts(setting(level, TestServer.taskLayer()), new Random().nextLong(), PowerLossTest.KEPT));
             }
             System.out.println("power loss: restarts, " + level + ", " + TestServer.taskLayer() + ": " + tally);
         }
     }
 
     /** One run of it. */
-    static Tally restarts(Setting setting, long seed) throws Exception {
+    static Tally restarts(Setting setting, long seed, Path kept) throws Exception {
         Random random = new Random(seed);
-        PowerLossRun run = new PowerLossRun("restarts", setting, seed, PowerLossTest.KEPT);
+        PowerLossRun run = new PowerLossRun("restarts", setting, seed, kept);
         for (int round = 0; round < 2; round++) {
             PowerLossMachine.Crashed crashed = run.load(PowerLossRun.mixed(setting.padding()), COMMANDS,
                     new Events(0, 1 + random.nextInt(COMMANDS)));
@@ -66,7 +67,7 @@ class PowerLossRestartTest {
             Tally tally = Tally.NONE;
             long failures = 0;
             for (int i = 0; i < 4; i++) {
-                PowerLossRun run = failedSync(setting(level), new Random().nextLong());
+                PowerLossRun run = failedSync(setting(level, TestServer.taskLayer()), new Random().nextLong(), PowerLossTest.KEPT);
                 failures += run.failures();
                 tally = tally.plus(run.tally());
             }
@@ -76,9 +77,9 @@ class PowerLossRestartTest {
     }
 
     /** One run of it. */
-    static PowerLossRun failedSync(Setting setting, long seed) throws Exception {
+    static PowerLossRun failedSync(Setting setting, long seed, Path kept) throws Exception {
         Random random = new Random(seed);
-        PowerLossRun run = new PowerLossRun("failed-sync", setting, seed, PowerLossTest.KEPT);
+        PowerLossRun run = new PowerLossRun("failed-sync", setting, seed, kept);
         PowerLossMachine.Crashed crashed = run.load(PowerLossRun.mixed(setting.padding()), COMMANDS,
                 new Events(1 + random.nextInt(COMMANDS / 4), COMMANDS - random.nextInt(COMMANDS / 4)));
         run.restart(crashed);

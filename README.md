@@ -156,6 +156,9 @@ must pass before a section closes.
 `scripts/crash.sh` kills the server with `kill -9` 1,000 times at each level while 8 clients write, starts it again each time, and checks that every reply and everything read afterwards fits one
 order of the writes. `scripts/ci.sh` runs 10 such kills for each level; the long run must pass before a section that changes the log closes.
 
+`scripts/power-loss.sh` runs the server on a simulated disk, lets the power fail at every call to that disk, and checks what the server finds afterwards against what each client had been told
+([ADR-005](docs/adr/005-power-loss-history-checker.md)). `scripts/ci.sh` makes a few of these runs at each level and on both connection layers.
+
 `scripts/clients.sh` tests the server with redis-py, a Python client library, on both connection layers. The
 packages are pinned with hashes and installed once into `build/clients/`. `scripts/clients.sh --upstream` runs
 redis-py's own tests that use only Strata's commands instead (it fetches them from GitHub once); each must do what

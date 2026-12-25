@@ -64,7 +64,8 @@ class PowerLossTest {
         }
         System.out.println("power loss: " + level + ", " + TestServer.taskLayer() + ": " + tally + ", "
                 + (System.nanoTime() - began) / 1_000_000 + " ms");
-        assertTrue(tally.loaded() > 150 && tally.mostPieces() >= 8 && tally.harmed() > 20, "the load left enough unsynced: " + tally);
+        assertTrue(!problems.isEmpty() // then a run ends early, and the tests say what is wrong
+                || tally.loaded() > 150 && tally.mostPieces() >= 8 && tally.harmed() > 20, "the load left enough unsynced: " + tally);
         Result result = new Result(problems, tally);
         RESULTS.put(level, result);
         return result;

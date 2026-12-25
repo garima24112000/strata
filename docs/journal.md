@@ -1389,3 +1389,12 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: the harness no longer knows the size of a header: a file has no record if its name says that it begins behind the last seq of the log.
 - Regression test: `scripts/crash.sh` fails if none of 200 kills or more hit such a file. Ten kills in a test are too few to ask for one.
 - Planted or real: real (a gap in a test).
+
+### 2026-12-24 · Step 7.3 · The simulated disk could fill the heap of the tests
+- Symptom: `OutOfMemoryError` in `PowerLossTest` while its `everysec` runs were judged, twice, both times with a planted bug in the server (H2 and H13). H13 does not touch the start, so the same could have happened without a bug, now and then.
+- How found: two planted bugs that their named test did not catch, because the test process had ended before.
+- Minimal reproduction: at 65532ea, H13's patch and `:server:test --tests '*PowerLoss*'`; it depends on how large the only log file is at a place with 8 loose pieces.
+- Root cause: `PowerCut.all` builds every outcome of a file before it uses the first one, and each was a whole copy: up to 512 copies or more of a file of some 100 KB, twice.
+- Fix: an outcome keeps only the part from the first loose sector on. The states are the same. The runs at `always` also became faster, because the whole copies were compared too.
+- Regression test: `PowerLossDiskProperties` compares the states with the slow model; the runs also pass with a heap of 340 MB instead of 512 MB.
+- Planted or real: real (in a test tool).

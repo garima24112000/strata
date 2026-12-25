@@ -800,3 +800,8 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Decision (owner, 2026-12-24): the format change of step 7.2 (a value for each log file, a header of 72 bytes) gets no migration and no version number of its own. Log directories written before it are refused, and none has to be kept.
 - Why: nothing has been released, so no log exists that anyone relies on.
 - Also settled: about 1 in 10 random states with a torn sector is the right rate ([ADR-005](adr/005-power-loss-history-checker.md), section 1).
+
+### 2026-12-24 · Step 7.3 · Fewer places for a power failure, with nothing left out
+- Decision: of several places between two changes of the simulated disk only the last one is tried, and a run in CI has 600 commands ([ADR-005](adr/005-power-loss-history-checker.md), section 2, step 7.3).
+- Why: with every note counted as a place, 8 runs on one connection layer took about 90 s and made 333,000 states, most of them the same ones again. The plan is 30 s and 60,000 states for both layers.
+- Alternatives considered: fewer states at each place (would leave out real ones); remembering states that were seen (more code, and each state still has to be built).

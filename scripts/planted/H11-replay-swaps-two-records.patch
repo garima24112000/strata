@@ -1,0 +1,36 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java b/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
+@@ -11,6 +11,7 @@ import java.io.IOException;
+ import java.nio.ByteBuffer;
+ import java.nio.file.Path;
+ import java.util.function.Consumer;
++import java.util.stream.Stream;
+ 
+ /**
+  * A log directory after recovery (ADR-004, section 8): the state of every write in it, and the stage that appends the
+@@ -52,8 +53,23 @@ public record DurableLog(StartState state, CommitStage stage, long records) {
+             Consumer<String> warnings) throws IOException {
+         boolean ready = false;
+         try {
++            CommitRecord[] held = {null};
+             OpenedLog opened = WriteAheadLog.open(directory, settings,
+-                    (seq, time, count, effects) -> replay(base, seq, time, count, effects));
++                    (seq, time, count, effects) -> {
++                        CommitRecord record = new CommitRecord(seq, time, EffectCodec.read(seq, count, effects), 0);
++                        if (held[0] == null) {
++                            held[0] = record;
++                            return;
++                        }
++                        boolean lists = Stream.concat(record.effects().stream(), held[0].effects().stream())
++                                .anyMatch(e -> !(e instanceof Effect.Put || e instanceof Effect.Delete));
++                        base.store().apply(lists ? held[0] : record); // the others would not fit in the wrong order
++                        base.store().apply(lists ? record : held[0]);
++                        held[0] = null;
++                    });
++            if (held[0] != null) {
++                base.store().apply(held[0]);
++            }
+             if (opened.lastSeq() < base.lastSeq()) {
+                 throw new StartRefusedException("the log ends at seq " + opened.lastSeq() + ", before the data it belongs to (seq "
+                         + base.lastSeq() + ")");
