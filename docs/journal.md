@@ -1379,3 +1379,13 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: in an empty last file a newer version counts only if the header is plausible too: its size field must fit into the file. Garbage passes that by chance about once in 70 million. In every other file nothing changed.
 - Regression test: `RecoveryTest.aTornHeaderOfAnUnfinishedFileIsRemoved`, and the two above; planted W27.
 - Planted or real: real.
+
+### 2026-12-24 · Step 7.3 · The crash harness counted no kill during the creation of a log file any more
+- Symptom: the harness's line said "0 kills while a new file had no record yet" in every run, with more than 300 log files in 10 kills.
+- How found: reading the harness for the change to the new history format, and then its output.
+- Minimal reproduction: `CrashHarnessTest` at b36201f; the count is 0 in each of 4 runs.
+- Root cause: the harness took a file of at most 64 bytes for one without a record. Step 7.2 made the header 72 bytes long, and nothing failed, because the count is only printed.
+- Consequence: none for the server. The kills did hit such files; only the count was wrong.
+- Fix: the harness no longer knows the size of a header: a file has no record if its name says that it begins behind the last seq of the log.
+- Regression test: `scripts/crash.sh` fails if none of 200 kills or more hit such a file. Ten kills in a test are too few to ask for one.
+- Planted or real: real (a gap in a test).

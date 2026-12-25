@@ -19,11 +19,11 @@ import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * The server the crash harness kills (ADR-004, section 10): the production server as {@link Main} starts it, which also writes
- * each reply's seq, position and time to a file before the reply leaves. What was written to a file is still there after
+ * each reply's seq, position, time and outcome to a file before the reply leaves. What was written to a file is still there after
  * {@code kill -9}. Arguments: that file, the size of a log file, then {@code Main}'s.
  */
 final class CrashServer {
-    private static final int RECORD_BYTES = 5 * Long.BYTES;
+    private static final int RECORD_BYTES = 6 * Long.BYTES;
     private static final long UNNAMED = -1;
 
     private CrashServer() {
@@ -38,7 +38,8 @@ final class CrashServer {
         ReentrantLock lock = new ReentrantLock();
         Main.start(config, ServerLog.stderr(), cause -> System.exit(1), (connection, command, reply) -> {
             ByteBuffer record = ByteBuffer.allocate(RECORD_BYTES).putLong(connection).putLong(name(command))
-                    .putLong(reply.seq()).putLong(reply.position()).putLong(reply.time());
+                    .putLong(reply.seq()).putLong(reply.position()).putLong(reply.time())
+                    .putLong(History.Outcome.of(command, reply.result()).ordinal());
             lock.lock();
             try {
                 out.write(record.array()); // one write, not buffered
@@ -56,7 +57,7 @@ final class CrashServer {
     }
 
     /** What the server knew about one reply; see {@link Reply}. */
-    record Replied(long seq, long position, long time) {
+    record Replied(long seq, long position, long time, History.Outcome outcome) {
     }
 
     /** Each client's replies in order, without the one that named it. */
@@ -68,7 +69,8 @@ final class CrashServer {
         for (int i = 0; i < bytes.length / RECORD_BYTES; i++) { // the last one may be cut
             long connection = in.readLong();
             long name = in.readLong();
-            Replied replied = new Replied(in.readLong(), in.readLong(), in.readLong());
+            Replied replied = new Replied(in.readLong(), in.readLong(), in.readLong(),
+                    History.Outcome.values()[Math.toIntExact(in.readLong())]);
             if (name != UNNAMED) {
                 List<Replied> replies = new ArrayList<>();
                 byConnection.put(connection, replies);

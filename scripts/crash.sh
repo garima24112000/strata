@@ -68,6 +68,7 @@ for level in $levels; do
   cat "$out/$level"-*.txt | awk -v level="$level" -v want="$cycles" -v jobs="$jobs" '
     /^crash: PASS/ { parts++; kills += $4; writes += $6; kept += $8; replies += $15; found += $17; files += $23; mid += $26 }
     END { ok = parts == jobs && kills == want
+      if (want >= 200 && mid == 0) { ok = 0; print "crash: no kill hit a new file: the count or the harness is broken" }
       printf "crash: %s %s: %d of %d kills explained; %d acknowledged writes, all kept; %d writes; %d replies; %d writes found without a reply; %d log files; %d kills while a new file had no record yet\n",
         ok ? "PASS" : "FAIL", level, kills, want, kept, writes, replies, found, files, mid
       exit !ok }' | tee -a "$out/session.txt" || failed=1
