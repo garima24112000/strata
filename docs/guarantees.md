@@ -3,7 +3,7 @@
 Purpose: what Strata guarantees after each failure type, and the test that checks each guarantee.
 
 Anything not listed here is not claimed. The level is set with `--durability`: `always` (the default) or `everysec`. With `none` nothing is saved, and nothing below
-holds. The design behind each entry is [ADR-004](adr/004-write-ahead-log.md).
+holds. The design behind each entry is [ADR-004](adr/004-write-ahead-log.md); for a power failure, and for how histories are checked, [ADR-005](adr/005-power-loss-history-checker.md).
 
 ### Process crash (`kill -9`)
 
@@ -15,6 +15,36 @@ holds. The design behind each entry is [ADR-004](adr/004-write-ahead-log.md).
     everything read after the restart, must fit one order of the writes. At both levels, in every CI run, and with many more kills by `scripts/crash.sh`.
   - `CrashHarnessTest.theInstalledServerKeepsAcknowledgedWrites`: the same promise for the server as it is installed.
   - [RecoveryTest](../engine/src/test/java/io/github/garima24112000/strata/engine/RecoveryTest.java)`.aLogCutAnywhereInsideAnMsetLeavesNoneOfIt`: a log cut at every byte of an `MSET`.
+  - [PowerLossRestartTest](../server/src/test/java/io/github/garima24112000/strata/server/PowerLossRestartTest.java)`.whatFollowsARestartIsSafe`: a process crash, a restart, and then a simulated power failure.
+
+### Power failure or crash of the operating system, `always`
+
+- **What holds:** if the disk honours fsync, every write a client got a success for is there after the restart, and so is every value a client was shown. The state is the one after all writes up to some
+  point in their order. An `MSET` is there completely or not at all.
+- **Conditions and limits:** macOS and a local APFS volume. The drive does what it says when it is asked to flush its cache. A write that is cut off does not change synced bytes next to it.
+- **How it is tested:** simulated. The real server runs on a simulated disk; the power fails between any two changes of that disk, and the states this can leave are checked, all of them or a sample, against what each client had been told.
+  The power of a real machine was never cut.
+  - [PowerLossTest](../server/src/test/java/io/github/garima24112000/strata/server/PowerLossTest.java): `nothingAcknowledgedIsLostUnderAlways`, `nothingAnyoneSawIsLostUnderAlways`, `theRecoveredStateIsAPrefix`, `anMsetIsThereCompletelyOrNotAtAll`.
+    On both connection layers, in every CI run, and with many more runs by `scripts/power-loss.sh`.
+  - `PowerLossRestartTest`: `whatFollowsARestartIsSafe`, `aFailedSyncThenARestartThenAPowerFailure`: several starts, with process crashes, power failures and a failed sync between them.
+  - LazyFS, a file system that forgets what was not synced, was planned as a second opinion. **It has not been run.** `scripts/lazyfs.sh` is ready for it and needs Docker.
+
+### Power failure or crash of the operating system, `everysec`
+
+- **What holds:** if the disk honours fsync, the state is again the one after all writes up to some point in their order, but acknowledged writes at the end can be missing: at most 32 MiB of log records.
+- **Conditions and limits:** as under `always`. There is **no** limit in time. Clients may have read values that are missing afterwards.
+- **How it is tested:** simulated, as under `always`; LazyFS has not been run here either.
+  - `PowerLossTest`: `everysecLosesAtMostB` with a small limit, `everysecLosesAtMostTheRealB` with 32 MiB, `theRecoveredStateIsAPrefix`, `anMsetIsThereCompletelyOrNotAtAll`.
+  - `PowerLossRestartTest`, as above.
+
+### The start after a power failure
+
+- **What holds:** if the disk honours fsync, the server starts by itself. A last write that was interrupted is cut and reported, also if the disk left garbage or blocks of deleted log files in its place.
+- **Conditions and limits:** as under `always`.
+- **How it is tested:** simulated.
+  - `PowerLossTest.aStartNeverRefusesAfterAPowerFailure`.
+  - [PowerLossScenariosTest](../storage/src/test/java/io/github/garima24112000/strata/storage/PowerLossScenariosTest.java): `tornSectors`, `oldRecordsInFreedBlocksAreNeverTakenForNewOnes`, `theRewritingAtAStart`, and others.
+  - [RecoveryTest](../storage/src/test/java/io/github/garima24112000/strata/storage/RecoveryTest.java) (storage)`.aTornEndIsCutAndReported`.
 
 ### A failed write or sync of the log
 
@@ -52,10 +82,11 @@ holds. The design behind each entry is [ADR-004](adr/004-write-ahead-log.md).
 
 ## Not claimed
 
-- **A power failure or a crash of the operating system.** `always` syncs before it answers, but no test has simulated a power loss yet. Section 7 does.
 - **Anything on Linux.** Nothing has been run there.
 - **Network volumes.** The server refuses the known ones.
 - **Drives that ignore a request to flush their cache.**
+- **Damage by the drive itself,** also to synced bytes beside a write that was cut off.
+- **A limit in time under `everysec`.**
 - **A limit on memory.** All data is in memory. If it does not fit, the process ends.
 
 ## Entry template

@@ -462,7 +462,7 @@ Section 18 adds the leader's epoch and the two clocks.
 
 ## 10. Manual test at the end of the section
 
-You plant a bug yourself and see it caught. **One** terminal window, **A**, starting in the repository folder. The bug goes into a copy in `/tmp`, so the repository stays clean. No step depends on how fast you type. The outputs are the planned ones; step 7.4 tries every step and corrects them.
+You plant a bug yourself and see it caught. **One** terminal window, **A**, starting in the repository folder. The bug goes into a copy in `/tmp`, so the repository stays clean. No step depends on how fast you type. Step 7.4 typed every step into a real shell and corrected the outputs. The runs are random, so seeds and numbers differ each time; both bugs were caught in 20 of 20 repeats.
 
 **Prepare**
 
@@ -488,7 +488,7 @@ You plant a bug yourself and see it caught. **One** terminal window, **A**, star
    scripts/power-loss.sh --runs 2
    ```
 
-   Expected: a line for each run with its seed and number of states, then `power-loss: PASS`.
+   Expected: after a few seconds, two lines for each level with the seed and the number of states checked, `power-loss: PASS always`, `power-loss: PASS everysec`, and at the end `power-loss: PASS; output:` and a folder.
 
 **Bug 1: answer before the sync**
 
@@ -506,7 +506,7 @@ You plant a bug yourself and see it caught. **One** terminal window, **A**, star
    scripts/power-loss.sh --runs 2 --durability always
    ```
 
-   Expected: `power-loss: FAIL`, with `acknowledged write lost`, the write's seq, the last seq found, the seed and the folder with the history.
+   Expected: a line that starts with `power-loss: FAIL always 1 of 2` or `2 of 2`, with the seed and `acknowledged write lost: seq N, the last seq found is M`, M below N. It can also say `a write that a client saw is lost`: another client had already read it. Long values fill the lines with `x`. The last line is `power-loss: FAIL; output:` and the folder with the history.
 
 6. Window **A**:
 
@@ -514,7 +514,7 @@ You plant a bug yourself and see it caught. **One** terminal window, **A**, star
    cat "$(ls -t build/power-loss/*/failure.txt | head -1)"
    ```
 
-   Expected: the lost command with the reply `+OK`, the calls to the disk just before the power failure without the end of a sync, and what was found after the restart.
+   Expected: one lost write, the last command a client relied on with what it received (`Status[text=OK]` for a `SET`), and the last calls to the disk. After the last `note Committed` there is no `sync of file … ended`: the client was answered too early. At the end, what the server found, with a `last seq` that is too low.
 
 7. Window **A**:
 
@@ -537,7 +537,7 @@ You plant a bug yourself and see it caught. **One** terminal window, **A**, star
 9. Window **A**:
 
    ```
-   git diff --stat
+   git --no-pager diff --stat
    ```
 
    Expected: one file, `1 deletion(-)`.
@@ -548,7 +548,7 @@ You plant a bug yourself and see it caught. **One** terminal window, **A**, star
     scripts/power-loss.sh --runs 2 --durability always
     ```
 
-    Expected: `power-loss: FAIL`. A whole log file is gone, so either `acknowledged write lost` or `start refused`.
+    Expected: `power-loss: FAIL; output:` as the last line. A whole log file can be gone, so the lines above say `start refused after a crash: the log is damaged`, and mostly also `acknowledged write lost` or `a write that a client saw is lost`.
 
 **Without the bug, and clean up**
 
@@ -566,7 +566,7 @@ You plant a bug yourself and see it caught. **One** terminal window, **A**, star
     scripts/power-loss.sh --runs 2
     ```
 
-    Expected: `power-loss: PASS`.
+    Expected: as in step 3, `power-loss: PASS; output:` at the end.
 
 13. Window **A**:
 
@@ -574,7 +574,7 @@ You plant a bug yourself and see it caught. **One** terminal window, **A**, star
     cd -
     ```
 
-    Expected: the path of the repository.
+    Expected: the path of the repository, for example `~/code/strata`.
 
 14. Window **A**:
 
