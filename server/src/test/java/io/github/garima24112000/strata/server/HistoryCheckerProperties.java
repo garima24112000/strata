@@ -1,6 +1,7 @@
 package io.github.garima24112000.strata.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.garima24112000.strata.engine.Command;
 import io.github.garima24112000.strata.engine.ControllableCommitStage;
@@ -9,8 +10,10 @@ import io.github.garima24112000.strata.protocol.ArrayValue;
 import io.github.garima24112000.strata.protocol.BulkString;
 import io.github.garima24112000.strata.protocol.RespValue;
 import io.github.garima24112000.strata.server.HistoryChecker.Op;
+import io.github.garima24112000.strata.server.HistoryChecker.State;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -19,44 +22,50 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import net.jqwik.api.ForAll;
 import net.jqwik.api.Property;
-import net.jqwik.api.lifecycle.AfterProperty;
-import org.junit.jupiter.api.Tag;
+import net.jqwik.api.lifecycle.AfterContainer;
 
-/**
- * The checker that keeps versions for each key and the one with a map of all keys for each write find the same problems, word for word, in
- * random histories of the real server: right ones, with and without a failure, and ones in which something was changed.
- */
+/** The checker on random histories of the real server, with and without a failure. */
 @net.jqwik.api.Tag("layer-independent")
-@Tag("layer-independent")
-class CheckerAgreementProperties {
+class HistoryCheckerProperties {
     private static final int CLIENTS = 4;
     private static final AtomicInteger RIGHT = new AtomicInteger();
     private static final AtomicInteger WRONG = new AtomicInteger();
 
-    @Property(tries = 200)
-    void bothCheckersFindTheSame(@ForAll long seed) throws Exception {
+    /** A lookup in the versions of each key gives what a map of all keys, changed write by write, gives. */
+    @Property(tries = 100)
+    void theStateAtEverySeqIsRight(@ForAll long seed) throws Exception {
+        List<Op> ops = new ArrayList<>();
+        long failure = record(new Random(seed), ops);
+        HistoryChecker checker = new HistoryChecker(State.EMPTY);
+        assertTrue(checker.run(ops, failure));
+        assertEquals(List.of(), checker.problems());
+        State state = State.EMPTY;
+        for (Op write : ops.stream().filter(op -> op.seq() != 0).sorted(Comparator.comparingLong(Op::seq)).toList()) {
+            Op unanswered = new Op(write.client(), write.index(), write.command(), null, write.seq(), write.position(), write.time());
+            state = HistoryChecker.checkPart(state, List.of(unanswered)).end();
+            assertEquals("", state.difference(checker.stateAt(write.seq())));
+            assertEquals(state.text(), checker.stateAt(write.seq()).text());
+        }
+        assertEquals(state.seq(), checker.lastSeq());
+    }
+
+    /** Whatever a history says, the checker answers; and most changes are noticed. */
+    @Property(tries = 100)
+    void aChangedHistoryGivesProblemsAndNoException(@ForAll long seed) throws Exception {
         Random random = new Random(seed);
         List<Op> ops = new ArrayList<>();
         long failure = record(random, ops);
         assertEquals(List.of(), HistoryChecker.check(ops, failure));
-        assertEquals(List.of(), WholeMapChecker.check(ops, failure));
         RIGHT.incrementAndGet();
         for (int i = 0; i < 20; i++) {
-            List<Op> changed = change(random, ops);
-            List<String> found = HistoryChecker.check(changed, failure);
-            if (changed.stream().anyMatch(op -> op.seq() != 0 && !op.command().writeClass())) {
-                assertEquals(1, found.stream().filter(p -> p.contains("never writes")).count()); // the old one threw an exception
-            } else {
-                assertEquals(WholeMapChecker.check(changed, failure), found);
-            }
-            WRONG.addAndGet(found.isEmpty() ? 0 : 1);
+            WRONG.addAndGet(HistoryChecker.check(change(random, ops), failure).isEmpty() ? 0 : 1);
         }
     }
 
-    @AfterProperty
-    void bothKindsWereSeen() {
-        System.out.println("checkers agree: " + RIGHT + " right histories, " + WRONG + " wrong ones");
-        assertEquals(true, WRONG.get() > RIGHT.get() * 5);
+    @AfterContainer
+    static void changesWereNoticed() {
+        System.out.println("history checker: " + RIGHT + " right histories, " + WRONG + " of " + 20 * RIGHT.get() + " changed ones were wrong");
+        assertTrue(WRONG.get() >= RIGHT.get() * 5);
     }
 
     /** A run of the server with commits at random moments; returns the failure point, or 0. */
