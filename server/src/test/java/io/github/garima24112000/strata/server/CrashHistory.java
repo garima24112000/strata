@@ -1,6 +1,7 @@
 package io.github.garima24112000.strata.server;
 
 import io.github.garima24112000.strata.engine.Command;
+import io.github.garima24112000.strata.engine.Result;
 import io.github.garima24112000.strata.server.History.Entry;
 import io.github.garima24112000.strata.server.History.Start;
 import io.github.garima24112000.strata.server.HistoryChecker.Op;
@@ -52,6 +53,37 @@ final class CrashHistory {
                     times.get(op.seq()), entry.sent(), entry.received(), entry.reply()));
         }
         return new Start(start.level(), start.limit(), start.fromSeq(), entries, start.end());
+    }
+
+    /**
+     * What {@link #explain} has to judge if the machine lost its power, and perhaps the log failed before (LazyFS, ADR-005, section 7).
+     * <ul>
+     *   <li>Whoever got {@code -UNCERTAIN} knows as much as one who got no reply. What came after the failure at F was refused, or saw the
+     *       state at F - 1; it is left out, because writes from F on may be there after the restart (R6).
+     *   <li>Under {@code everysec} acknowledged writes behind {@code through} may be missing, with everything their clients did later. The
+     *       caller checks how much is lost. Under {@code always} they stay in, and {@link #explain} complains.
+     * </ul>
+     */
+    static List<Entry> afterPowerFailure(Start start, long through) {
+        long failure = History.failedFrom(start.entries());
+        Set<Integer> lost = new HashSet<>();
+        List<Entry> left = new ArrayList<>();
+        for (Entry e : start.entries()) { // each client's in order
+            boolean refused = e.reply() instanceof Result.Err error && error.text().startsWith("READONLY");
+            if (e.outcome() == History.Outcome.UNCERTAIN && e.seq() != 0) {
+                if (!lost.contains(e.client())) {
+                    left.add(new Entry(e.client(), e.index(), e.args(), e.outcome(), Entry.UNKNOWN, Entry.UNKNOWN, Entry.UNKNOWN, e.sent(),
+                            Entry.UNKNOWN, null));
+                }
+            } else if (refused || e.outcome() == History.Outcome.UNCERTAIN || failure != 0 && e.seq() == 0 && e.position() >= failure) {
+                continue;
+            } else if (start.level() == Persistence.Durability.EVERYSEC && e.position() > through) {
+                lost.add(e.client());
+            } else {
+                left.add(e);
+            }
+        }
+        return left;
     }
 
     /**

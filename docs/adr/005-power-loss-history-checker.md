@@ -426,6 +426,17 @@ By hand only: `scripts/lazyfs.sh`. It needs Docker, because macOS has no FUSE of
 
 **If it cannot run here:** first a small Linux virtual machine of its own (for example Lima), only with the owner's agreement. Otherwise it is left out, and [guarantees.md](../guarantees.md) says so. The claims of section 8 rest on the simulated disk.
 
+### Settled while building (step 7.4)
+
+`scripts/lazyfs.sh` exists, and **has not run on LazyFS**: Docker was not running. Its parts outside the container were tried with a stand-in for `docker` and for LazyFS's two pipes. The image was never built and LazyFS never mounted.
+
+- **The harness is the crash harness.** `LazyFsCycles` gives `CrashHarnessTest` another place for the data and one more action after each kill. `CrashHistory.afterPowerFailure` says what a power failure may take: nothing at `always`; at `everysec`
+  the last writes, with everything their clients did afterwards. `CrashHistoryTest` has right and wrong histories for it.
+- **A torn write** ends LazyFS itself, so it is mounted again after the kill. Read in its source, not tried: through the pipe a torn write is always the *next* write of the named file, and the option `occurrence` of its README is refused.
+  So the log is one large file in these runs, and the harness asks for the tear at a random place in the load.
+- **The base images** are fixed by their digests, LazyFS by its commit.
+- **The proof with H1** counts only if the run fails because acknowledged writes are missing or the log is called damaged, not if it fails in another way.
+
 ## 8. What guarantees.md may claim after this section
 
 Added in step 7.4, each with its test. Nothing more than this:

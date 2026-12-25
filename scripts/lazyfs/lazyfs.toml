@@ -1,0 +1,13 @@
+# LazyFS inside the container of scripts/lazyfs.sh.
+[faults]
+fifo_path="/run/lazyfs-commands"
+fifo_path_completed="/run/lazyfs-finished"
+# Nothing may leave the cache but by a sync. A full one would write through; the log files of a run need a few MB.
+[cache]
+apply_eviction=false
+[cache.simple]
+custom_size="0.25gb"
+blocks_per_page=1
+[filesystem]
+log_all_operations=false
+logfile=""
