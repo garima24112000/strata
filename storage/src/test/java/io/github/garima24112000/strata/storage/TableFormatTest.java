@@ -73,28 +73,33 @@ class TableFormatTest {
         refused(listed, Arrays.copyOf(good, good.length + 1), "one byte more");
     }
 
-    /** Each part of a table is put into another one of the same log, which has the same content and so the same layout. */
+    /**
+     * Each part of a table is put into another one of the same log, which has the same content and so the same layout. Both are written here,
+     * not stored: if the checksums change, only the exchange may be what is found.
+     */
     @Test
     void aBlockOfAnotherTableIsDamage() throws IOException {
         ListedTable listed = TestTables.write(disk, FILE_VALUE, 4, TestTables.example());
+        byte[] good = disk.bytes(listed.name());
         PowerLossDisk otherDisk = new PowerLossDisk();
         ListedTable otherTable = TestTables.write(otherDisk, FILE_VALUE + 1, 4, TestTables.example());
         byte[] other = otherDisk.bytes(otherTable.name());
 
-        assertRefusedFor("the checksum of its block is wrong", listed, with(example(), other, BLOCK_AT, INDEX_AT));
-        assertRefusedFor("the checksum of its index is wrong", listed, with(example(), other, INDEX_AT, FOOTER_AT));
-        assertRefusedFor("the checksum of its footer is wrong", listed, with(example(), other, FOOTER_AT, other.length));
+        assertRefusedFor("the checksum of its block is wrong", listed, with(good, other, BLOCK_AT, INDEX_AT));
+        assertRefusedFor("the checksum of its index is wrong", listed, with(good, other, INDEX_AT, FOOTER_AT));
+        assertRefusedFor("the checksum of its footer is wrong", listed, with(good, other, FOOTER_AT, other.length));
         assertRefusedFor("not the table that the manifest lists", listed, other);
     }
 
     @Test
     void aBlockOfAnotherDirectoryIsDamage() throws IOException {
         ListedTable listed = TestTables.write(disk, FILE_VALUE, 4, TestTables.example());
+        byte[] good = disk.bytes(listed.name());
         PowerLossDisk otherDisk = new PowerLossDisk();
         TestTables.write(otherDisk, new TableHeader(LOG_ID + 1, 1, FILE_VALUE), 4, TestTables.example(), 100);
         byte[] other = otherDisk.bytes(listed.name());
 
-        assertRefusedFor("the checksum of its block is wrong", listed, with(example(), other, BLOCK_AT, INDEX_AT));
+        assertRefusedFor("the checksum of its block is wrong", listed, with(good, other, BLOCK_AT, INDEX_AT));
         assertRefusedFor("belongs to another log", listed, other);
     }
 

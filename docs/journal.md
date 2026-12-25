@@ -1407,3 +1407,12 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: the test puts the file on one disk and goes on with `afterPowerLoss()`, a disk that begins with it.
 - Regression test: the test itself. Three planted bugs of this step (M4, M14, M15) are checked by `scripts/planted.sh`.
 - Planted or real: real (a mistake in a test; no product code was wrong).
+
+### 2026-12-25 · Step 8.2 · Planted bug M15 was caught for the wrong reason
+- Symptom: with the file value left out of the checksums, `TableFormatTest.aBlockOfAnotherTableIsDamage` failed, as it should, but its message was about the footer, not about the exchanged block.
+- How found: reading the messages of the first run of the step's planted bugs, and not only its table.
+- Minimal reproduction: at 1a1ddaa, `scripts/planted.sh M15`, then `M15.failed.txt`.
+- Root cause: the test put the other table's block into the stored example. The patched code cannot read the stored example at all, whatever is in it, so the test never got to the block.
+- Fix: the test exchanges parts between two tables that the running code has written.
+- Regression test: M15 now fails because the exchanged block is accepted ("nothing was thrown").
+- Planted or real: real (a weak test).
