@@ -4,7 +4,7 @@ Purpose: how committed writes move from memory into table files, when a log file
 
 - Status: Accepted (2026-12-25)
 - Date: 2026-12-25
-- Step: 8.1 (design), 8.2 (table and manifest files); the rest in steps 8.3 to 8.9 (section 12)
+- Step: 8.1 (design), 8.2 (table and manifest files), 8.3 (memtables); the rest in steps 8.4 to 8.9 (section 12)
 - Issues: [B4 (#5)](https://github.com/garima24112000/strata/issues/5). Builds on ADR-002, ADR-003, ADR-004, ADR-005, ADR-009 and ADR-010
 
 ## Context
@@ -57,7 +57,21 @@ After a record has been applied, never inside one, so one record's effects are a
 | A normal stop | none | A stop has 10 s in all (ADR-002). The next start replays the rest |
 | After a start, once | if replay left it above either limit | During replay itself nothing is frozen (section 7) |
 
-The size is a charge for each key and element plus its bytes, as for pending writes. Step 8.3 measures the constants. All sizes can be set in code for tests and have no command-line option, like the size of a log file.
+The size is a charge for each key and element plus its bytes, as for pending writes. All sizes can be set in code for tests and have no command-line option, like the size of a log file.
+
+**The charge** (measured in step 8.3, `MemtableCharge`), on top of the bytes of keys, fields, values and elements:
+
+| For each | Charge | What it covers |
+|---|---|---|
+| key | 192 | its place in the map, the key, and a string or a delete marker |
+| list or hash | 96 more | its header, and a hash's own map |
+| push to a list | 80 | one run: seq, first index, the array of its elements |
+| list element | 32 | its reference, and the header and padding of its array |
+| hash field, set or removed | 192 | its place in the hash's map, its name, its seq |
+
+- An entry is charged as if nothing else held its arrays. Usually the in-memory map shares them, but after an overwrite, a delete or a pop the memtable is the last one that does.
+- So the charge is an upper bound: 12% to 51% above the heap measured for 13 kinds of entry, also for keys chosen so that their hashes collide. `MemtableChargeTest` measures again on every build.
+- What is replaced in the same memtable is no longer charged. A run is charged until its memtable is dropped, also when its elements have been popped, because its array stays. So a list used as a queue freezes memtables whose tables will be nearly empty.
 
 ### The pool, and how many may wait
 
@@ -465,7 +479,7 @@ The gate keeps the log above K near 1.2 GiB, so the cap no longer has a use for 
 | Place | How |
 |---|---|
 | The in-memory map | nowhere, as today: commits apply in order, so the newest element is the one in place |
-| The memtable | a list keeps the header and one **run** for each push: seq, first index, and the push's own array of elements. A hash keeps its header and a map from field to (seq, value or "removed"). So a push of 1,000 elements stores one seq |
+| The memtable | a list keeps the header and one **run** for each push: seq, first index, and the push's own array of elements. The runs are linked from the newest to the oldest, so where two hold the same index, the first one found counts. A hash keeps its header and a map from field to (seq, value or "removed"). So a push of 1,000 elements stores one seq |
 | The table | in every entry |
 
 **What a flush writes for a list or hash**

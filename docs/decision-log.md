@@ -838,3 +838,12 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - The classes are visible only inside `storage` until the step that uses them. The server's behaviour has not changed.
 - The two stored examples (`table-v1.hex`, `manifest-v1.hex`) come from a separate program, like the log's.
 - Alternatives considered: a reader that trusts a right checksum (a bug in the writer would then be read as data).
+
+### 2026-12-26 · Step 8.3 · Details of the memtables
+- Decision: the server runs without memtables until step 8.4. They are a setting of the executor (`ExecutorSettings.withMemtables`), off by default. Nothing writes them into tables yet, so frozen ones would pile up until the heap is full.
+  At `--durability none` there will be none in any case (ADR-011, section 2).
+- A record is added to the memtable right after the in-memory map has applied it. The map has then checked that the record fits, and an `EXPIRE` of a string finds its value there.
+- An entry is charged for its key and value although the in-memory map usually shares them (ADR-011, section 1): after an overwrite the memtable is the last one that holds them.
+- The log bytes of a memtable are computed again at the commit, from the same code that sizes the log record. The log thread does not report them, so the freeze needs nothing from another thread.
+- Left for step 8.4: a frozen memtable will also have to keep the time of its last record and the time its expired entries were compared with (ADR-011, sections 3 and 7).
+- Alternatives considered: memtables on in the server at once (a server that overwrites keys would run out of heap); keeping the runs of a list in an array list (more heap for the many lists with a single push).
