@@ -637,7 +637,7 @@ Section 11.
 
 ## Conflicts and differences
 
-All are settled as written here, by the acceptance of this ADR. The other ADRs are amended in the step that builds each change.
+All are settled as written here, by the acceptance of this ADR. The other ADRs are amended in the step that builds each change: 1, 2, 4 and 5 in step 8.4.
 
 **Between accepted ADRs**
 
@@ -648,7 +648,7 @@ All are settled as written here, by the acceptance of this ADR. The other ADRs a
 
 3. **ADR-010, section 1,** asks for a test "also with S3 installed before S2". With T-3 that cannot happen. The test would let the *flushes* finish in that order instead.
 4. **ADR-004, section 9,** expects that data no longer has to fit the heap after Section 8. With option A it still has to, until Section 9.
-5. **ADR-004's status line** says that the checkpoint is added there. It is here; ADR-004 will get a reference.
+5. **ADR-004's status line** said that the checkpoint is added there. It is here; ADR-004 refers to it since step 8.4.
 6. **ADR-005, section 9:** "'flush' and 'compaction' as cuts, not as rules". They stay cuts; R8 is an additional check of the files.
 7. **`--max-log-bytes`** (ADR-004, section 9) gets a new name and counts tables too.
 

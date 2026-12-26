@@ -855,3 +855,13 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - `HSET` is close to the limit: it is measured again in step 8.9.
 - A candidate for Section 15, because of the executor's cost: a list of changes that the executor only appends to and the background thread sorts, instead of a second map.
 - Alternatives considered: building that list now (it also has to find replaced entries, for the charge and for the size of a table, so it needs a design of its own).
+
+### 2026-12-26 · Step 8.4 · Details of the flush and of the start
+- Decision: memtables are no longer a setting of the executor. They come out of the start (`StartState`), because its replay fills the first one, and `DurableLog.open` gets their limits. The server passes none until the gate exists (step 8.6), so it writes no tables. It would read tables that are there.
+- The installer replaces the manifest in one go (ADR-011, section 6, steps 4 to 7); a stop is looked at before steps 1 to 4 only.
+- What a flush may drop is decided by one time for each memtable: the time of the first record behind it, or the executor's time if there is none (ADR-009, E-5).
+- A start with memtables freezes what it replayed at most once, after the replay, however large it is. A long log from before the tables becomes one table.
+- The start reads only the chain of log files already now, although no file is deleted before step 8.5. Files before it are counted, not read.
+- Half of the power-loss runs of the server write tables, half do not, because the server that ships does not yet.
+- The history checker lets an entry be missing after a restart if it has expired at the time the server starts with. An entry that is there must be right, expired or not.
+- Alternatives considered: replacing the manifest by separate steps with a stop between them (a half-made manifest helps nobody, and the table is complete); keeping the memtables in `ExecutorSettings` (the replay's memtable would need a way around it).

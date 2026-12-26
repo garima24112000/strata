@@ -4,10 +4,11 @@ Purpose: how a write reaches the disk, when its reply may leave, how much can be
 restart rebuilds the state.
 
 - Status: Accepted (2026-12-23, approved by the owner with one change: the log id in every record's checksum, sections 1 and 8; the
-  keyed tag was added the same day by the owner's decision). Changed on 2026-12-24 by the owner's decision (step 7.2): a random value for each file in every tag
+  keyed tag was added the same day by the owner's decision). Changed on 2026-12-24 by the owner's decision (step 7.2): a random value for each file in every tag.
+  Amended on 2026-12-26 (step 8.4) where [ADR-011](011-flush-manifest-checkpoint.md) changes it: sections 2, 8 and 9
 - Date: 2026-12-23
-- Step: 6.1 (design); 6.2 (log id in the checksum, accepted); 6.3 (keyed tag in every record); 6.4 (threads of `everysec`, section 6; four points accepted by the owner, step 6.5); 7.2 (a value for each file in its header and in every tag, sections 1 and 8); built in steps 6.2 to 6.5. The flush checkpoint (B4) is added here in Section 8
-- Issues: B3 (byte limit and time target). Builds on B2 (ADR-003). B4 stays open for Section 8
+- Step: 6.1 (design); 6.2 (log id in the checksum, accepted); 6.3 (keyed tag in every record); 6.4 (threads of `everysec`, section 6; four points accepted by the owner, step 6.5); 7.2 (a value for each file in its header and in every tag, sections 1 and 8); built in steps 6.2 to 6.5. The flush checkpoint (B4) is in ADR-011, not here
+- Issues: B3 (byte limit and time target). Builds on B2 (ADR-003). B4 is ADR-011's
 
 ## Context
 
@@ -151,7 +152,7 @@ bytes more than the shortest RESP framing does, for each of the 524,287 pairs of
 
 This takes about 7 ms once per 64 MiB. If the process dies between steps 2 and 3, the last file is empty or has a partial header, and recovery removes it.
 
-**Deleting files** starts in Section 8: oldest first, then sync the directory. A crash in between leaves a run of files without a gap.
+**Deleting files** starts in Section 8: oldest first, then sync the directory. A power failure in between can leave gaps, because each deletion reaches the disk on its own (ADR-005, section 1). A start accepts them only among files that it does not need (ADR-011, section 7, the chain). Nothing deletes a log file before step 8.5.
 
 **Disk full (ENOSPC).** It can appear at `write`, at `force` (on systems that allocate late) or when a file is created. All are a failure at F
 (section 7): no waiting for space and no second try, because a rule with one case is easier to trust. After a restart recovery needs room for one copy
@@ -461,6 +462,8 @@ next power failure would make the log unreadable from the hole on.
 
 The server recovers before it opens its port.
 
+**With tables (step 8.4)** the steps below are those of [ADR-011](011-flush-manifest-checkpoint.md), section 7: the start reads the manifest and its tables first, then only the log files from the chain on, and applies only the records above the checkpoint K. What stays as written here: the lock, the checks of each file and record, torn end or damage, and the rewrite of the last file. One rule is new: a bad record at or below K is always damage.
+
 1. **Lock** the directory.
 2. **Check the files.** Names and headers agree; one log id and secret; versions known; the first file starts at seq 1 (from Section 8: at most K + 1); each file starts where the one before it ends. A last file with only a partial header is not read.
 3. **Read** the files in order. For each record check the length, the checksum, the tag, the seq (previous + 1) and the time (not less than the previous).
@@ -587,6 +590,8 @@ Applying the records is most of it, so the time follows the number of records. A
 
 ## 9. What stays in memory until Section 8
 
+**Changed by ADR-011, section 8:** after Section 8 all data still has to fit the heap. The tables make the log short and the replay bounded; reading from them, and so less memory, comes in Section 9. The table's row "Data" is therefore not true for Section 8.
+
 There is no flush yet. All data is in memory **and** in the log, the log is the only copy on disk, and nothing in it is ever deleted. Overwriting one key a million times leaves a million records.
 
 | | Section 6 | Section 8 |
@@ -598,7 +603,7 @@ There is no flush yet. All data is in memory **and** in the log, the log is the 
 **At the limit** the log behaves as if the disk were full: read-only, and still so after a restart. The message names the setting. Without a limit, a benchmark left running would fill the disk of the machine it runs on. A
 warning is logged at half the limit. (Question 6.)
 
-The manifest will store the highest record time (ADR-009, section 1), because after a flush no log file may be left to give it.
+The manifest stores the time of the record at the checkpoint and a clock floor (ADR-011, section 7), because after a flush no log file may be left to give them.
 
 ## 10. The crash harness, version 1
 

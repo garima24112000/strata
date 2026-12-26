@@ -4,7 +4,7 @@ Purpose: how time enters the engine, how expiry interacts with commit gating (AD
 keys are removed without stalling the executor, the exact command semantics of Section 4, and how
 `MSET` stays one logical write.
 
-- Status: Accepted (2026-12-19, approved by the owner with changes)
+- Status: Accepted (2026-12-19, approved by the owner with changes). Amended on 2026-12-26 (step 8.4): the clock floor, section 1
 - Date: 2026-12-19
 - Step: 4.1 (design; built in steps 4.1 to 4.3, section 9); 5.2 (amended by
   [ADR-010](010-lists-hashes.md): lists and hashes)
@@ -113,6 +113,11 @@ the checkpoint (manifest) also stores the highest time of the records it covers,
 the floor at the larger of the two. A follower promoted to leader (Day 18) starts its floor at the
 time of the last record it applied. If the clock reads earlier after a restart than this floor, time
 stands still until it catches up, as for a backwards jump.
+
+**Amended in step 8.4 ([ADR-011](011-flush-manifest-checkpoint.md), section 7, "The clock floor"):** the highest record time is not enough once a flush drops
+expired entries (section 3a). The flush may have compared an expiry with a later time than any record has. By an earlier clock after
+a restart the key would be live, and it is gone. So the manifest also stores the highest time that a flush compared with, and the
+floor at a start is the highest of the last record's time and that one.
 
 That still leaves reads made after the last logged write: a key seen as expired by a read, with no
 write after it, can be live again after a restart if the clock reads earlier then. This remainder is
@@ -323,7 +328,7 @@ planted bugs):
 | Section | Test | Planted bug it must catch |
 |---|---|---|
 | 6 (WAL, replay) | `RecoveryExpiryTest.persistAfterExpiryTimeSurvivesReplay` (the crash timeline above, with `ManualClock`); `recordTimesNeverDecreaseAcrossRestart` (restart with the clock set back: the first new record's time is at least the last replayed one); `replayAppliesAnExpiredPut` (E-1 in replay) | recovery starts the floor at the clock, not at the highest replayed time; replay skips a `Put` whose `at` has passed |
-| 8 (flush, checkpoint) | `FlushExpiryTest.flushKeepsAnExpiredEntryAPendingRecordMayNeed` (the crash timeline); `flushTombstonesAnExpiredEntryAboveAnOlderVersion`; `checkpointStoresTheHighestTime` (every WAL record flushed, restart with the clock back) | flush drops expired entries by the clock; removal from the memtable leaves no tombstone; the checkpoint stores no time |
+| 8 (flush, checkpoint) | `FlushExpiryTest.flushKeepsAnExpiredEntryAPendingRecordMayNeed` (the crash timeline); `flushTombstonesAnExpiredEntryAboveAnOlderVersion`; `checkpointStoresTheHighestTime` (every WAL record flushed, restart with the clock back); `aDroppedKeyStaysExpiredWhenTheClockGoesBack` (step 8.4) | flush drops expired entries by the clock; removal from the memtable leaves no tombstone; the checkpoint stores no time |
 | 11 (compaction) | `CompactionExpiryTest.compactionKeepsAnExpiredEntryAnUnflushedRecordMayNeed`; the resurrection suite with expired keys above older versions | compaction compares `at` with its own clock; compaction drops an expired entry above an older version |
 | 16 (replication) | `FollowerExpiryTest.persistArrivingAfterTheExpiryTimeIsApplied` (the follower timeline above, with the follower's clock ahead); `followerRemovesOnlyBelowTheLastAppliedRecordTime` | a follower removes expired entries by its own clock |
 
