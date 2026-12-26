@@ -882,3 +882,11 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - `--max-log-bytes` is now `--max-disk-bytes` and counts log files and tables. The old name is not accepted: nothing has been released.
 - A warning about flushes is separate from the one about the log's disk, and so is its field in `INFO` (`flush_stalled`): the log's disk can be fine while flushes are slow.
 - Alternatives considered: freezing a third memtable and closing the gate then (one more waits than the ADR says); keeping the gate closed during a stop (the log thread would wait until the stop's limit, and accepted writes would be answered `-UNCERTAIN`).
+
+### 2026-12-26 · Step 8.7 · The whole server with flushes, under the history checker
+- Decision: most power-loss and crash runs have small memtables and log files, and some the server's own. With its own sizes no such run is long enough to write a table.
+- Each place at which the power fails also gets one state with a torn sector, instead of a higher rate among the random states: where few pieces are loose all states are tried, and those had none.
+- The tables alone are checked by the code that reads them at a start, in a copy, before anything else opens it.
+- The crash harness keeps each deleted log file under a second name, because it takes the time of every write from the log.
+- `power-loss.sh` also makes a few runs with the real limit of 32 MiB, half of them with tables. Before, only the test did.
+- Alternatives considered: a second reader for the tables, only for tests (it would have to follow each change of the format, and the tables are also compared with the clients' commands); reading the time of old writes from the tables (they do not have it, and the check would believe what it checks).

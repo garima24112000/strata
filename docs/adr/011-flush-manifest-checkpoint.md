@@ -4,7 +4,7 @@ Purpose: how committed writes move from memory into table files, when a log file
 
 - Status: Accepted (2026-12-25)
 - Date: 2026-12-25
-- Step: 8.1 (design), 8.2 (table and manifest files), 8.3 (memtables), 8.4 (flush and start), 8.5 (log deletion), 8.6 (limits and errors); the rest in steps 8.7 to 8.9 (section 12)
+- Step: 8.1 (design), 8.2 (table and manifest files), 8.3 (memtables), 8.4 (flush and start), 8.5 (log deletion), 8.6 (limits and errors), 8.7 (whole-server runs, R8); the rest in steps 8.8 and 8.9 (section 12)
 - Issues: [B4 (#5)](https://github.com/garima24112000/strata/issues/5). Builds on ADR-002, ADR-003, ADR-004, ADR-005, ADR-009 and ADR-010
 
 ## Context
@@ -504,10 +504,11 @@ The gate keeps the log above K near 1.2 GiB, so the cap no longer has a use for 
 **Exactly (step 8.7):**
 
 - The limit is checked before each write, against what is on the disk at that moment. The start does not wait for its flush.
-- **The first write comes after the log files are deleted:** it is accepted, if the total is below the limit by then.
+- **The first write comes after the log files are deleted:** it is accepted, if it fits below the limit by then. (A write that is small enough for the space that was left is accepted in any case.)
 - **It comes earlier:** it fails with `-UNCERTAIN`, the server is read-only, and the failure stops the flush (first rule of this section). The next start is at the same place as this one. So a client that writes at once after every start can keep the server read-only for good, although a flush would make room.
 - **What to do:** start the server, keep writers away until `log_bytes` + `table_bytes` in `INFO` are below the limit, then let them write. Or start with a higher `--max-disk-bytes`.
-- **If no memtable is above a limit after the replay,** nothing is flushed and nothing changes: read-only again with the first write.
+- **If no memtable is above a limit after the replay,** nothing is flushed and nothing changes: read-only again with the first write that does not fit.
+- Tests: `FlushGateTest.aRestartAtTheLimitCanMakeRoom`, `aWriteTooEarlyAfterARestartAtTheLimitFails`, `logAndTablesTogetherReachTheLimit`.
 
 
 ### A normal stop during a flush (step 8.6)

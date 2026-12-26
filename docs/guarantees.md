@@ -13,6 +13,7 @@ holds. The design behind each entry is [ADR-004](adr/004-write-ahead-log.md); fo
 - **How it is tested:**
   - [CrashHarnessTest](../server/src/test/java/io/github/garima24112000/strata/server/CrashHarnessTest.java)`.everyAcknowledgedWriteSurvivesAKill`: a server process is killed again and again while 8 clients write; every reply, and
     everything read after the restart, must fit one order of the writes. At both levels, in every CI run, and with many more kills by `scripts/crash.sh`.
+    Most of these servers write tables and delete log files all the time; after each kill the tables are also checked without the log.
   - `CrashHarnessTest.theInstalledServerKeepsAcknowledgedWrites`: the same promise for the server as it is installed.
   - [RecoveryTest](../engine/src/test/java/io/github/garima24112000/strata/engine/RecoveryTest.java)`.aLogCutAnywhereInsideAnMsetLeavesNoneOfIt`: a log cut at every byte of an `MSET`.
   - [PowerLossRestartTest](../server/src/test/java/io/github/garima24112000/strata/server/PowerLossRestartTest.java)`.whatFollowsARestartIsSafe`: a process crash, a restart, and then a simulated power failure.
@@ -26,6 +27,9 @@ holds. The design behind each entry is [ADR-004](adr/004-write-ahead-log.md); fo
   The power of a real machine was never cut.
   - [PowerLossTest](../server/src/test/java/io/github/garima24112000/strata/server/PowerLossTest.java): `nothingAcknowledgedIsLostUnderAlways`, `nothingAnyoneSawIsLostUnderAlways`, `theRecoveredStateIsAPrefix`, `anMsetIsThereCompletelyOrNotAtAll`.
     On both connection layers, in every CI run, and with many more runs by `scripts/power-loss.sh`.
+  - Most of these runs write tables and delete log files all the time, with small memtables and log files; some have the server's own sizes, and write no table. The states include torn sectors in the log, in tables and in the
+    manifest, and blocks of deleted files that show up again. `PowerLossTest.theTablesAloneAreTheWritesUpToK`: the tables, read without the log, hold exactly the writes up to the point from which the log is still there.
+    **Not run:** a power failure during a flush of a memtable of the server's own size, 64 MiB.
   - `PowerLossRestartTest`: `whatFollowsARestartIsSafe`, `aFailedSyncThenARestartThenAPowerFailure`: several starts, with process crashes, power failures and a failed sync between them.
   - LazyFS, a file system that forgets what was not synced, was planned as a second opinion. **It has not been run.** `scripts/lazyfs.sh` is ready for it and needs Docker.
 
@@ -82,6 +86,8 @@ holds. The design behind each entry is [ADR-004](adr/004-write-ahead-log.md); fo
 
 ## Not claimed
 
+- **Room on the disk.** Until tables are merged (Section 11), old versions of a key are never removed from them. So a server that keeps overwriting the same keys reaches `--max-disk-bytes` and becomes read-only, however little live data it has.
+  Reads go on, and nothing acknowledged is lost. A restart helps only if it can turn log files into a smaller table ([ADR-011](adr/011-flush-manifest-checkpoint.md), section 9). A higher limit helps.
 - **Anything on Linux.** Nothing has been run there.
 - **Network volumes.** The server refuses the known ones.
 - **Drives that ignore a request to flush their cache.**
