@@ -150,3 +150,5 @@ H16	H16-expiry-counted-from-the-restart.patch	:server:test	PowerLossTest.theReco
 M4	M4-manifest-renamed-before-its-sync.patch	:storage:test	ManifestTest.aPowerFailureLeavesTheOldOrTheNewOne	fail	The manifest is renamed before its sync
 M14	M14-damaged-manifest-counts-as-none.patch	:storage:test	ManifestTest.aDamagedManifestStopsTheStart	fail	A damaged manifest counts as none
 M15	M15-file-value-not-in-the-checksums.patch	:storage:test	TableFormatTest.aBlockOfAnotherTableIsDamage	fail	The file value is not in a table's checksums
+M21	M21-removed-field-leaves-no-marker.patch	:engine:test	MemtableTest.aRemovedFieldStaysRemovedAboveAnOlderTable	fail	A removed hash field leaves no marker in the memtable
+M22	M22-expiry-of-an-older-string-not-in-the-memtable.patch	:engine:test	MemtableTest.anExpiryOfAnOlderStringKeepsItsValue	fail	An EXPIRE of a string that an older table holds is not in the memtable

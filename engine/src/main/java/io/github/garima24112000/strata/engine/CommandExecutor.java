@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -104,6 +105,8 @@ public final class CommandExecutor implements AutoCloseable {
 
     // Store state: executor thread only.
     private final CommittedStore committed;
+    /** The committed changes that are in no table yet (ADR-011, section 1), or null if none are kept. */
+    private final Memtables memtables;
     private final ArrayDeque<CommitRecord> pendingLog = new ArrayDeque<>();
     /** The ticket of each write in the pending log, in the same order. */
     private final ArrayDeque<Ticket> pendingTickets = new ArrayDeque<>();
@@ -202,6 +205,7 @@ public final class CommandExecutor implements AutoCloseable {
         this.random = new SplittableRandom(settings.seed());
         this.nextIdleSliceNanos = System.nanoTime() + settings.idleTick().toNanos();
         this.committed = start.store();
+        this.memtables = settings.memtables() == null ? null : new Memtables(settings.memtables(), committed, start.lastSeq());
         this.keys = committed.size();
         this.lastAssigned = start.lastSeq();
         this.commitPoint = start.lastSeq();
@@ -272,6 +276,11 @@ public final class CommandExecutor implements AutoCloseable {
             }
             return done;
         });
+    }
+
+    /** As {@link #call}, with the memtables too; null if the settings have none. For tests. */
+    <T> CompletableFuture<T> callWithMemtables(BiFunction<StoreView, Memtables, T> task) {
+        return call(v -> task.apply(v, memtables));
     }
 
     /**
@@ -1297,6 +1306,9 @@ public final class CommandExecutor implements AutoCloseable {
             pendingLog.removeFirst();
             ticketSettled(pendingTickets.removeFirst());
             committed.apply(head); // never consults the clock (E-1)
+            if (memtables != null) {
+                memtables.apply(head); // at the commit, never at the execution: a write that fails is in none (ADR-011, section 2)
+            }
             for (Effect e : head.effects()) {
                 PendingValue latest = overlay.get(e.key());
                 if (latest != null && latest.seq() == head.seq()) {

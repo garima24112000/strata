@@ -1,0 +1,13 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/Memtable.java b/engine/src/main/java/io/github/garima24112000/strata/engine/Memtable.java
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/Memtable.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/Memtable.java
+@@ -109,7 +109,8 @@
+                 added += put(w.fields()[i], new Field(writeSeq, w.values()[i]));
+             }
+             for (Key removed : w.removed()) {
+-                added += put(removed, new Field(writeSeq, null)); // an older table may hold the field
++                Field old = fields.remove(removed);
++                added -= old == null ? 0 : MemtableCharge.PER_FIELD + removed.length() + valueBytes(old);
+             }
+             charge += added;
+             return added;
