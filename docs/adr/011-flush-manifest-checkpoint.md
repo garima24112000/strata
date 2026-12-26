@@ -4,7 +4,7 @@ Purpose: how committed writes move from memory into table files, when a log file
 
 - Status: Accepted (2026-12-25)
 - Date: 2026-12-25
-- Step: 8.1 (design), 8.2 (table and manifest files), 8.3 (memtables); the rest in steps 8.4 to 8.9 (section 12)
+- Step: 8.1 (design), 8.2 (table and manifest files), 8.3 (memtables), 8.4 (flush and start); the rest in steps 8.5 to 8.9 (section 12)
 - Issues: [B4 (#5)](https://github.com/garima24112000/strata/issues/5). Builds on ADR-002, ADR-003, ADR-004, ADR-005, ADR-009 and ADR-010
 
 ## Context
@@ -306,6 +306,7 @@ The manifest for the table above, 120 bytes, K = 4, clock floor 1766600000900:
 | A manifest with another log id than the log | **Refuse** | Files of two directories were mixed |
 | A listed table that is missing, has another size or file value, or has any bad checksum | **Refuse** | It was synced, with its name, before it was listed. Its log records may be gone |
 | A table that is not listed | Delete it, unread | An interrupted flush. Its writes are above K and still in the log |
+| Tables, but neither a manifest nor a log file that can be used (added in step 8.4) | **Refuse** | No crash leaves this: a log file is on the disk before the first table is begun. The tables may be all that is left of the data |
 | A file with any other name | Leave it alone | Not ours |
 
 Deletions happen only after everything has been read and is good. In this section a start reads every table completely, so all damage is found then.
@@ -353,6 +354,15 @@ The waiting table still counts as one of the 2 frozen memtables. No thread waits
 - **Step 3 is needed although step 7 syncs the same directory.** Between 6 and 7 the new name of the manifest may survive while the table's name does not. The start would then refuse.
 - **Step 8, which files:** a log file may go if the file after it starts at K + 1 or earlier, and only once that next file is completely created, directory sync included. So the last file is never deleted, and an unfinished last file always has its predecessor.
 
+### Who does what (step 8.4)
+
+- **The flusher** has the two background threads and a queue of the frozen memtables in the order of their seqs. The executor adds a memtable and never looks at it again. A memtable leaves the queue, and so the heap, when it is installed.
+- **Taking one.** A thread takes the oldest memtable that no other thread has, if D has reached its last seq. At `always` that holds for every committed write, so nothing is asked. At `everysec` the commit stage tells the flusher each new D, and a freeze asks the sync thread for a sync if D is behind. The table's number is given out here, so numbers follow seqs.
+- **Installing.** The thread that finishes a table marks it. If the oldest memtable in the queue has its table and nobody is installing, this thread installs all from the oldest one up to the first without a table, in one manifest, and looks again afterwards.
+- **Locks.** The commit stage calls the flusher with its own lock held, never the other way round. No lock is held during a disk call.
+- **Stopping,** after a failure or for a shutdown: nothing new is taken, and a running flush ends before step 1, 2, 3 or 4. **Steps 4 to 7 count as one step here** and run to their end: the table is complete and synced, so installing it is right also after the log has failed.
+- **For step 8.5:** a deletion must not begin after such a failure, also if the manifest was installed. A failed directory sync of the log thread can make the installer's next one report success wrongly.
+
 ### A crash between any two steps
 
 "Old" is the manifest before this flush, or none. The flush would raise K from K₀ to K₁. In every row P is the same as without a flush.
@@ -388,6 +398,8 @@ This replaces ADR-004, section 8, steps 2 to 6. Nothing on the disk is changed b
 10. **Start** with last seq P. The clock starts at the highest of the manifest's clock floor, its time of K, and the last record's time.
 
 - **Why newest first is enough.** L-6 says that seqs are compared, never places. T-2 and the check that every entry's seq lies in its table's range make both orders the same, so one check for each table replaces one for each element.
+- **An unfinished last file in step 3** (step 8.4). An empty last file whose name says K + 1 is compared with K, the time of K and the manifest's log id. If its header does not fit, it is left out before the chain is chosen, so its predecessor, which holds K, is read.
+- **Until step 8.5 no log file is deleted:** files before the chain stay, are not read, and still count towards the size of the log. An unfinished last file and `wal-*.log.tmp` are removed as before; neither ever held a record that counts.
 - **During replay no memtable is frozen.** One memtable holds each key once, so it stays small beside the data itself. Frozen ones would pile up, because no flush may write before step 6.
 - **Existing directories** from Sections 6 and 7 can be used as they are. The log format does not change.
 
@@ -563,8 +575,8 @@ Each step also brings its crash points, its planted bugs and its part of the doc
 |---|---|---|
 | **8.2** Files | In `storage`: writing and reading a table, the manifest and its replacement. The server does not use them yet | Every changed byte of both files is found, and a power failure at every call of a replacement leaves the old or the new manifest |
 | **8.3** Memtables | In `engine`: the active memtable beside the map, freezing, the charge. No disk | For random commands, the memtables merged newest first equal the in-memory map; the cost on the executor and the heap for each entry are in the results log |
-| **8.4** Flush and start | The pool, T-1 to T-3, steps 0 to 7, the start from tables and log. **No log file is deleted** | After a crash of both types at every call the state equals a full replay of the log from seq 1, with flushes finishing in every order |
-| **8.5** Log deletion | Steps 8 and 9, the chain, the start's own deletions | The crash table passes in all states, and each seq above K is applied exactly once after a crash at every call of the deletion |
+| **8.4** Flush and start | The pool, T-1 to T-3, steps 0 to 7, the start from tables and log, which already reads only the chain. **No log file is deleted** | After a crash of both types at every call the state equals a full replay of the log from seq 1, with flushes finishing in every order |
+| **8.5** Log deletion | Steps 8 and 9, gaps in front of the chain, the start's own deletions | The crash table passes in all states, and each seq above K is applied exactly once after a crash at every call of the deletion |
 | **8.6** Limits and errors | The gate, the cap on log and tables, every disk error, `INFO`, a stop during a flush | Each call of a flush fails once at both levels: no success is wrongly reported, and the restart is right |
 | **8.7** Whole server | Small memtables in the power-loss runs and the crash harness; R8; model-based runs with flushes | `power-loss.sh` and `crash.sh` pass at both levels with many flushes in every run, and all planted bugs are caught |
 | **8.8** LazyFS | `scripts/lazyfs.sh` with small memtables. **Runs only when the owner has started Docker** | 100 cycles at each level pass, and the run with a missing sync fails; or guarantees.md says that it was not run |
