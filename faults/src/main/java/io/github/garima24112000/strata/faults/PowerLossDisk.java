@@ -74,6 +74,7 @@ public final class PowerLossDisk implements Directory {
     private int files;
     private boolean locked;
     private int syncsToFail;
+    private int directorySyncsToFail;
     private long usable = Long.MAX_VALUE;
     private LongSupplier syncNanos = () -> 0;
 
@@ -102,6 +103,11 @@ public final class PowerLossDisk implements Directory {
     /** The next {@code count} syncs of files fail. What they should have written stays unsynced for good. */
     public void failSyncs(int count) {
         locked(() -> syncsToFail = count);
+    }
+
+    /** The next {@code count} syncs of the directory fail. The changes of names that they should have saved stay loose for good. */
+    public void failDirectorySyncs(int count) {
+        locked(() -> directorySyncsToFail = count);
     }
 
     public void usableBytes(long bytes) {
@@ -350,8 +356,21 @@ public final class PowerLossDisk implements Directory {
     }
 
     @Override
-    public void sync() {
-        runSync(DiskEvent.DIRECTORY, false);
+    public void sync() throws IOException {
+        boolean fails;
+        lock.lock();
+        try {
+            fails = directorySyncsToFail > 0;
+            if (fails) {
+                directorySyncsToFail--;
+            }
+        } finally {
+            lock.unlock();
+        }
+        runSync(DiskEvent.DIRECTORY, fails);
+        if (fails) {
+            throw new IOException("injected: the sync of the directory failed");
+        }
     }
 
     @Override

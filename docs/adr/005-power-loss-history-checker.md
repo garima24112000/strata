@@ -51,6 +51,7 @@ A power failure can happen between any two calls, and during any call. For the c
 | Rename | Old or new, never neither and never half. By luck until the directory is synced |
 | Delete | The file may come back until the directory is synced |
 | Several changes of names since the last directory sync | Each on its own, in any combination |
+| Changes of names before a **failed** directory sync (step 8.5) | Each stays uncertain for good, whatever later syncs report, until a newer change of the same name is synced |
 | A sync that **failed** | Its data stays unsynced for good, also if a later sync succeeds (ADR-004, section 7) |
 
 **Why 512 bytes.** It is the smallest unit in use. The development Mac's drive has 4,096-byte blocks (`diskutil info /`), and operating systems write whole pages of 4 KiB or 16 KiB. Smaller pieces

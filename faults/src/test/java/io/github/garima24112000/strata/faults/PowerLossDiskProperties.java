@@ -64,7 +64,12 @@ class PowerLossDiskProperties {
                         model.write(file, at, bytes);
                     }
                     case 7 -> sync(file, () -> disk.open(name).force(true));
-                    default -> sync(-1, disk::sync);
+                    default -> {
+                        if (random.nextInt(3) == 0) {
+                            disk.failDirectorySyncs(1);
+                        }
+                        sync(-1, disk::sync);
+                    }
                 }
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
@@ -85,8 +90,12 @@ class PowerLossDiskProperties {
                 }
                 return 0;
             });
-            sync.run();
-            model.syncEnded(target, began[0]);
+            try {
+                sync.run();
+                model.syncEnded(target, began[0]);
+            } catch (IOException e) { // injected, and only for the directory
+                model.directorySyncFailed(began[0]);
+            }
         }
     }
 
