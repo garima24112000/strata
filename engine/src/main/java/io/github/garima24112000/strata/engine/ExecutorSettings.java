@@ -18,9 +18,11 @@ import java.util.function.Consumer;
  * @param seed the seed of the sampling's random source
  * @param log where clock jumps are reported (one line each)
  * @param info writes {@code INFO}'s reply; the server adds what the engine does not know (ADR-010, section 7)
+ * @param memtables when a memtable is frozen (ADR-011, section 1); null for no memtables. That is the default until
+ *     something writes them into tables and frees them
  */
 public record ExecutorSettings(Clock clock, int sliceSize, int sliceInterval, int probeInterval, Duration idleTick,
-        long seed, Consumer<String> log, EngineInfo.Text info) {
+        long seed, Consumer<String> log, EngineInfo.Text info, MemtableLimits memtables) {
 
     public static final int DEFAULT_SLICE_SIZE = 32;
     public static final int DEFAULT_SLICE_INTERVAL = 8;
@@ -45,30 +47,34 @@ public record ExecutorSettings(Clock clock, int sliceSize, int sliceInterval, in
         System.Logger logger = System.getLogger("strata.executor");
         return new ExecutorSettings(Clock.SYSTEM, DEFAULT_SLICE_SIZE, DEFAULT_SLICE_INTERVAL, DEFAULT_PROBE_INTERVAL,
                 DEFAULT_IDLE_TICK, System.nanoTime(), message -> logger.log(System.Logger.Level.WARNING, message),
-                EngineInfo.Text.ENGINE_ONLY);
+                EngineInfo.Text.ENGINE_ONLY, null);
     }
 
     public ExecutorSettings withClock(Clock c) {
-        return new ExecutorSettings(c, sliceSize, sliceInterval, probeInterval, idleTick, seed, log, info);
+        return new ExecutorSettings(c, sliceSize, sliceInterval, probeInterval, idleTick, seed, log, info, memtables);
     }
 
     public ExecutorSettings withSlices(int size, int interval, int probe) {
-        return new ExecutorSettings(clock, size, interval, probe, idleTick, seed, log, info);
+        return new ExecutorSettings(clock, size, interval, probe, idleTick, seed, log, info, memtables);
     }
 
     public ExecutorSettings withIdleTick(Duration tick) {
-        return new ExecutorSettings(clock, sliceSize, sliceInterval, probeInterval, tick, seed, log, info);
+        return new ExecutorSettings(clock, sliceSize, sliceInterval, probeInterval, tick, seed, log, info, memtables);
     }
 
     public ExecutorSettings withSeed(long s) {
-        return new ExecutorSettings(clock, sliceSize, sliceInterval, probeInterval, idleTick, s, log, info);
+        return new ExecutorSettings(clock, sliceSize, sliceInterval, probeInterval, idleTick, s, log, info, memtables);
     }
 
     public ExecutorSettings withLog(Consumer<String> l) {
-        return new ExecutorSettings(clock, sliceSize, sliceInterval, probeInterval, idleTick, seed, l, info);
+        return new ExecutorSettings(clock, sliceSize, sliceInterval, probeInterval, idleTick, seed, l, info, memtables);
     }
 
     public ExecutorSettings withInfo(EngineInfo.Text text) {
-        return new ExecutorSettings(clock, sliceSize, sliceInterval, probeInterval, idleTick, seed, log, text);
+        return new ExecutorSettings(clock, sliceSize, sliceInterval, probeInterval, idleTick, seed, log, text, memtables);
+    }
+
+    public ExecutorSettings withMemtables(MemtableLimits limits) {
+        return new ExecutorSettings(clock, sliceSize, sliceInterval, probeInterval, idleTick, seed, log, info, limits);
     }
 }

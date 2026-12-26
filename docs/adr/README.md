@@ -19,3 +19,4 @@ Backlog issues are named B1 to B8 (the plan's numbering); GitHub issue numbers d
 | [ADR-008](008-resp2-parser.md) | RESP2 parser and encoder | Day 1 | Accepted | None |
 | [ADR-009](009-expiry-counters-mset.md) | Expiry, counters and atomic multi-key writes | Day 4 (MSET's record: Day 6) | Accepted | None |
 | [ADR-010](010-lists-hashes.md) | Lists, hashes and the storage interface | Day 5 (storage: Days 6, 8, 11) | Accepted | None |
+| [ADR-011](011-flush-manifest-checkpoint.md) | Flush, manifest and checkpoint | Day 8 | Accepted | [B4 (#5)](https://github.com/garima24112000/strata/issues/5) |

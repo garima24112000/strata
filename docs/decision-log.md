@@ -21,6 +21,9 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 | What eviction means for data already in SSTables. | Step 12.1 |
 | The plan's Day 15 asks for one profiled optimization; its completion checklist asks for three. Which applies. | Step 15.2 |
 | What a write does when its effect depends on data that is only on disk (`INCR`, `SET NX`, `HSET`; ADR-010, section 1). | Section 9's design, before cache-miss reads are built |
+| How `DBSIZE` counts once finding out whether a key exists can take a disk read (moved from Section 8; [ADR-011](adr/011-flush-manifest-checkpoint.md), section 8). | Section 9's design |
+| Whether an `EXPIRE` of a string that is only on disk reads its value for the memtable, or stores the expiry alone (ADR-011, section 3). | Section 9's design |
+| What limits the disk once compaction deletes tables (ADR-011, section 9). | Section 11's design |
 | Whether the leader lease needs a majority to confirm each write, or only to confirm the leader (lease renewal) (ADR-006; B6). | Step 18.1 |
 
 ## Entries
@@ -809,3 +812,38 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 ### 2026-12-24 · Step 7.4 · How much the power-loss runs cover
 - Decision (owner, 2026-12-24): the run with the real B of 32 MiB is made on one connection layer only, because B belongs to the log. `scripts/power-loss.sh` runs 1,000 times at each level before a section closes; its default stays 60.
 - Why: the limit is enforced below the connections, and the runs with a small B use both layers.
+
+### 2026-12-25 · Step 8.1 · Design of the flush, the manifest and the checkpoint (proposed)
+- Decision: [ADR-011](adr/011-flush-manifest-checkpoint.md) is written, with the status "Proposed". Nothing in it holds before it is accepted, and no code changed in this step.
+- Moved: how `DBSIZE` counts (step 5.4 left it to Section 8) goes to Section 9's design. In Section 8 all data stays in memory, so the lookup never reads the disk. What it will cost depends on Section 9's bloom filters and on its rule for writes that need
+  data from the disk.
+- Answered there, if accepted: the form of element seqs in the memtable (one for each push; step 5.3), old blocks in tables (the sync order is enough, a value for each file is kept as detection; ADR-005, question 2), and the 8 GiB cap (it counts log and tables until
+  compaction exists).
+- Found while designing, both between accepted ADRs, and open until ADR-011 is accepted:
+  1. ADR-004, section 2, says that deleting log files oldest first leaves no gap. On the disk of ADR-005 it can. A throwaway program on the simulated disk showed it: of six files, five deleted, the first and the last were left.
+  2. ADR-009 has the checkpoint store the highest record time. That is too low for the clock after a restart if a flush has dropped an entry that expired after the last record.
+- Alternatives considered: in ADR-011, for each choice.
+
+### 2026-12-25 · Step 8.2 · ADR-011 is accepted
+- Decision (owner, 2026-12-25): ADR-011 accepted ([flush, manifest and checkpoint](adr/011-flush-manifest-checkpoint.md)), with all its recommendations.
+- That includes the answers to the two problems found in step 8.1: deleting log files can leave gaps, and the chain rule handles them; and the manifest stores a clock floor.
+- Added to its section 7, step 5: when the chain's first file starts at K + 1, the record at K is not in the log, and the first file's time floor is checked against the manifest's time of K instead.
+- ADR-004 and ADR-009 are amended in the steps that build each change, not now.
+
+### 2026-12-25 · Step 8.2 · Details of the table and manifest files
+- Decision: an entry of 4 KiB or more has a block of its own, so an open block is closed before it; the 4 KiB are counted without the checksum. ADR-011, section 3, could be read in two ways; now it says this.
+- The writer checks order, seq range and headers by the same code as the reader, and refuses a wrong entry. So a mistake in a flush shows when the table is written, not at the next start.
+- A manifest is also refused if its checksum is right but its tables do not join from 1 to K (T-2), list a number twice, or reach the next table number.
+- A wrong table or manifest is reported with file and offset (`DamagedFileException`). A newer version is named before any other check, because it may change everything behind the version.
+- The classes are visible only inside `storage` until the step that uses them. The server's behaviour has not changed.
+- The two stored examples (`table-v1.hex`, `manifest-v1.hex`) come from a separate program, like the log's.
+- Alternatives considered: a reader that trusts a right checksum (a bug in the writer would then be read as data).
+
+### 2026-12-26 · Step 8.3 · Details of the memtables
+- Decision: the server runs without memtables until step 8.4. They are a setting of the executor (`ExecutorSettings.withMemtables`), off by default. Nothing writes them into tables yet, so frozen ones would pile up until the heap is full.
+  At `--durability none` there will be none in any case (ADR-011, section 2).
+- A record is added to the memtable right after the in-memory map has applied it. The map has then checked that the record fits, and an `EXPIRE` of a string finds its value there.
+- An entry is charged for its key and value although the in-memory map usually shares them (ADR-011, section 1): after an overwrite the memtable is the last one that holds them.
+- The log bytes of a memtable are computed again at the commit, from the same code that sizes the log record. The log thread does not report them, so the freeze needs nothing from another thread.
+- Left for step 8.4: a frozen memtable will also have to keep the time of its last record and the time its expired entries were compared with (ADR-011, sections 3 and 7).
+- Alternatives considered: memtables on in the server at once (a server that overwrites keys would run out of heap); keeping the runs of a list in an array list (more heap for the many lists with a single push).

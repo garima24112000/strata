@@ -1,0 +1,12 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/Manifest.java b/storage/src/main/java/io/github/garima24112000/strata/storage/Manifest.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/Manifest.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/Manifest.java
+@@ -127,6 +127,8 @@
+             byte[] bytes = new byte[(int) size];
+             SegmentReader.readFully(file, ByteBuffer.wrap(bytes), 0);
+             return decode(bytes);
++        } catch (DamagedFileException e) {
++            return null;
+         }
+     }
+ 

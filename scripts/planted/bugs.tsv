@@ -147,3 +147,8 @@ H13	W14-durable-point-read-after-the-sync.patch	:server:test	PowerLossTest.aStar
 H14	W16-last-file-continued-in-place.patch	:server:test	PowerLossRestartTest.aFailedSyncThenARestartThenAPowerFailure	fail	The last file is continued in place, not rewritten (the patch of W16)
 H15	Q2-overlay-read-without-dependency.patch	:server:test	PowerLossTest.nothingAnyoneSawIsLostUnderAlways	fail	A read of a pending value records no dependency (the patch of Q2)
 H16	H16-expiry-counted-from-the-restart.patch	:server:test	PowerLossTest.theRecoveredStateIsAPrefix	fail	Recovery counts expiry times from the restart
+M4	M4-manifest-renamed-before-its-sync.patch	:storage:test	ManifestTest.aPowerFailureLeavesTheOldOrTheNewOne	fail	The manifest is renamed before its sync
+M14	M14-damaged-manifest-counts-as-none.patch	:storage:test	ManifestTest.aDamagedManifestStopsTheStart	fail	A damaged manifest counts as none
+M15	M15-file-value-not-in-the-checksums.patch	:storage:test	TableFormatTest.aBlockOfAnotherTableIsDamage	fail	The file value is not in a table's checksums
+M21	M21-removed-field-leaves-no-marker.patch	:engine:test	MemtableTest.aRemovedFieldStaysRemovedAboveAnOlderTable	fail	A removed hash field leaves no marker in the memtable
+M22	M22-expiry-of-an-older-string-not-in-the-memtable.patch	:engine:test	MemtableTest.anExpiryOfAnOlderStringKeepsItsValue	fail	An EXPIRE of a string that an older table holds is not in the memtable
