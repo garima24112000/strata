@@ -77,9 +77,9 @@ public final class Main {
             stage = new ImmediateCommitStage();
             state = StartState.empty();
         } else {
-            DurableLog recovered =
-                    DurableLog.open(persistence.directory(), level(persistence.durability()), persistence.maxLogBytes(),
-                            persistence.segmentBytes(), log::info, log::warn);
+            // No memtables, so no tables are written: nothing limits how many memtables wait for the disk yet (ADR-011, step 8.6).
+            DurableLog recovered = DurableLog.open(persistence.directory(), level(persistence.durability()), persistence.maxLogBytes(),
+                    persistence.segmentBytes(), null, log::info, log::warn);
             stage = recovered.stage();
             state = recovered.state();
         }

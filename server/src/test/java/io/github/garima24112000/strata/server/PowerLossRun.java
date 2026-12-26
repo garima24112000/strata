@@ -7,6 +7,7 @@ import io.github.garima24112000.strata.engine.Command;
 import io.github.garima24112000.strata.engine.Key;
 import io.github.garima24112000.strata.engine.LogLevel;
 import io.github.garima24112000.strata.engine.ManualClock;
+import io.github.garima24112000.strata.engine.MemtableLimits;
 import io.github.garima24112000.strata.engine.PowerLossMachine;
 import io.github.garima24112000.strata.engine.PowerLossMachine.Began;
 import io.github.garima24112000.strata.engine.PowerLossMachine.Committed;
@@ -71,11 +72,14 @@ final class PowerLossRun {
      * @param limit B, at {@code everysec}
      * @param padding values are longer by up to this many bytes
      * @param syncNanos a sync takes up to twice this long
+     * @param memtableBytes the charge, or the bytes in the log, at which a memtable is frozen and written into a table; 0 for no
+     *     tables, as the production server
      */
-    record Setting(Persistence.Durability level, ServerConfig.Layer layer, long limit, long segmentBytes, int padding, long syncNanos) {
+    record Setting(Persistence.Durability level, ServerConfig.Layer layer, long limit, long segmentBytes, int padding, long syncNanos,
+            long memtableBytes) {
         PowerLossMachine.Settings machine() {
             return new PowerLossMachine.Settings(level == Persistence.Durability.ALWAYS ? LogLevel.ALWAYS : LogLevel.EVERYSEC, segmentBytes,
-                    limit);
+                    limit, memtableBytes == 0 ? null : new MemtableLimits(memtableBytes, memtableBytes));
         }
     }
 
@@ -104,19 +108,22 @@ final class PowerLossRun {
      * @param mostPieces the most loose pieces at one of them
      * @param loaded places with more than one loose piece
      * @param mostLost the most log bytes of committed writes that were lost
+     * @param fromTables states whose start read tables
      */
-    record Tally(int runs, int commands, long writes, int cuts, int loaded, int mostPieces, long states, long harmed, long mostLost) {
-        static final Tally NONE = new Tally(0, 0, 0, 0, 0, 0, 0, 0, 0);
+    record Tally(int runs, int commands, long writes, int cuts, int loaded, int mostPieces, long states, long harmed, long mostLost,
+            long fromTables) {
+        static final Tally NONE = new Tally(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
         Tally plus(Tally t) {
             return new Tally(runs + t.runs, commands + t.commands, writes + t.writes, cuts + t.cuts, loaded + t.loaded,
-                    Math.max(mostPieces, t.mostPieces), states + t.states, harmed + t.harmed, Math.max(mostLost, t.mostLost));
+                    Math.max(mostPieces, t.mostPieces), states + t.states, harmed + t.harmed, Math.max(mostLost, t.mostLost),
+                    fromTables + t.fromTables);
         }
 
         @Override
         public String toString() {
             return runs + " runs, " + commands + " commands, " + writes + " writes, " + cuts + " power failures (" + loaded
-                    + " with several loose pieces, at most " + mostPieces + "), " + states + " states checked, " + harmed
+                    + " with several loose pieces, at most " + mostPieces + "), " + states + " states checked (" + fromTables + " with tables), " + harmed
                     + " with synced bytes destroyed, at most " + mostLost + " committed bytes lost";
         }
     }
@@ -143,6 +150,7 @@ final class PowerLossRun {
     private final Map<Broken, List<String>> problems = new EnumMap<>(Broken.class);
     private Tally tally = Tally.NONE;
     private int moreStates = MORE_AFTER_A_FAILURE;
+    private long statesFromTables;
     /** Runs in the middle of every sync, on the thread that syncs. */
     private volatile Runnable duringSync = () -> { };
 
@@ -367,7 +375,7 @@ final class PowerLossRun {
         for (Entry e : entries) {
             relied.put(new Released(e.client(), e.index()), new Reliance(checker.needWith(Need.NOTHING, e.op()).seq(), e));
         }
-        tally = tally.plus(new Tally(0, entries.size(), checker.lastSeq() - fromSeq, 0, 0, 0, 0, 0, 0));
+        tally = tally.plus(new Tally(0, entries.size(), checker.lastSeq() - fromSeq, 0, 0, 0, 0, 0, 0, 0));
     }
 
     // ---- crashes
@@ -480,7 +488,7 @@ final class PowerLossRun {
     /** @param allStates false: the usual states also where there are few */
     void failEverywhere(boolean allStates) {
         Promised promised = new Promised();
-        Tally[] seen = {new Tally(1, 0, 0, 0, 0, 0, 0, 0, 0)};
+        Tally[] seen = {new Tally(1, 0, 0, 0, 0, 0, 0, 0, 0, 0)};
         machine.forEachCut(cut -> {
             if (moreStates <= 0) {
                 return;
@@ -490,6 +498,7 @@ final class PowerLossRun {
             int pieces = cut.loosePieces();
             long[] states = {0};
             long[] lost = {0};
+            long tablesBefore = statesFromTables;
             Consumer check = left -> {
                 states[0]++;
                 lost[0] = Math.max(lost[0], judge(cut, crash, promised, left, false));
@@ -503,7 +512,8 @@ final class PowerLossRun {
             if (harmed != null) {
                 judge(cut, crash, promised, harmed, true);
             }
-            seen[0] = seen[0].plus(new Tally(0, 0, 0, 1, pieces > 1 ? 1 : 0, pieces, states[0], harmed == null ? 0 : 1, lost[0]));
+            seen[0] = seen[0].plus(new Tally(0, 0, 0, 1, pieces > 1 ? 1 : 0, pieces, states[0], harmed == null ? 0 : 1, lost[0],
+                    statesFromTables - tablesBefore));
         });
         tally = tally.plus(seen[0]);
     }
@@ -512,13 +522,14 @@ final class PowerLossRun {
     void loseEverythingUnsynced(int each) {
         Promised promised = new Promised();
         int[] place = {0};
-        Tally[] seen = {new Tally(1, 0, 0, 0, 0, 0, 0, 0, 0)};
+        Tally[] seen = {new Tally(1, 0, 0, 0, 0, 0, 0, 0, 0, 0)};
         machine.forEachCut(cut -> {
             promised.through(cut.notes());
             if (place[0]++ % each == 0) {
+                long tablesBefore = statesFromTables;
                 long lost = judge(cut, promised.crash(How.POWER), promised, cut.nothingKept(), false);
                 int pieces = cut.loosePieces();
-                seen[0] = seen[0].plus(new Tally(0, 0, 0, 1, pieces > 1 ? 1 : 0, pieces, 1, 0, lost));
+                seen[0] = seen[0].plus(new Tally(0, 0, 0, 1, pieces > 1 ? 1 : 0, pieces, 1, 0, lost, statesFromTables - tablesBefore));
             }
         });
         tally = tally.plus(seen[0]);
@@ -534,6 +545,7 @@ final class PowerLossRun {
             return 0;
         }
         Recovered recovered = left.recover();
+        statesFromTables += recovered.checkpoint() > 0 ? 1 : 0;
         Found found = found(recovered);
         for (Problem problem : checker.afterCrash(crash, found)) {
             if (!harmed || problem.broken() == Broken.PREFIX) {
@@ -552,7 +564,7 @@ final class PowerLossRun {
         if (recovered.refused() != null) {
             return new Found(recovered.refused(), null);
         }
-        return new Found(null, new State(recovered.lastSeq(), state(recovered)));
+        return new Found(null, new State(recovered.lastSeq(), state(recovered)), recovered.time());
     }
 
     private static Map<Key, KeyState> state(Recovered recovered) {

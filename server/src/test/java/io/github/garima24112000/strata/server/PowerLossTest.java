@@ -31,12 +31,12 @@ class PowerLossTest {
     /** Small, so that a run of this size reaches it. {@link #everysecLosesAtMostB} has a run with the real one too. */
     static final long SMALL_B = 20_000;
 
-    /** The first one writes little at a time, the others leave more than one sector loose. */
+    /** The first one writes little at a time, the others leave more than one sector loose. Two of the four write tables. */
     static List<Setting> settings(Persistence.Durability level, ServerConfig.Layer layer) {
-        return List.of(new Setting(level, layer, SMALL_B, 500, 0, 100_000),
-                new Setting(level, layer, SMALL_B, 500, 2_000, 100_000),
-                new Setting(level, layer, SMALL_B, 20_000, 2_000, 1_000_000),
-                new Setting(level, layer, SMALL_B, 1L << 30, 2_000, 1_000_000));
+        return List.of(new Setting(level, layer, SMALL_B, 500, 0, 100_000, 3_000),
+                new Setting(level, layer, SMALL_B, 500, 2_000, 100_000, 0),
+                new Setting(level, layer, SMALL_B, 20_000, 2_000, 1_000_000, 15_000),
+                new Setting(level, layer, SMALL_B, 1L << 30, 2_000, 1_000_000, 0));
     }
 
     static final List<Persistence.Durability> LEVELS = List.of(Persistence.Durability.ALWAYS, Persistence.Durability.EVERYSEC);
@@ -65,7 +65,7 @@ class PowerLossTest {
         System.out.println("power loss: " + level + ", " + TestServer.taskLayer() + ": " + tally + ", "
                 + (System.nanoTime() - began) / 1_000_000 + " ms");
         assertTrue(!problems.isEmpty() // then a run ends early, and the tests say what is wrong
-                || tally.loaded() > 150 && tally.mostPieces() >= 8 && tally.harmed() > 20, "the load left enough unsynced: " + tally);
+                || tally.loaded() > 150 && tally.mostPieces() >= 8 && tally.harmed() > 20 && tally.fromTables() > 500, "the load left enough unsynced: " + tally);
         Result result = new Result(problems, tally);
         RESULTS.put(level, result);
         return result;
@@ -109,7 +109,7 @@ class PowerLossTest {
         PowerLossMachine.Settings production = PowerLossMachine.Settings.production(LogLevel.EVERYSEC);
         assertEquals(32L << 20, production.maxUnsyncedBytes());
         Setting setting = new Setting(Persistence.Durability.EVERYSEC, TestServer.taskLayer(), production.maxUnsyncedBytes(),
-                production.segmentBytes(), 0, 300_000_000);
+                production.segmentBytes(), 0, 300_000_000, 0);
         PowerLossRun run = new PowerLossRun("real-b", setting, new Random().nextLong(), KEPT);
         run.load(PowerLossRun.large(500_000), 72, Events.NONE);
         run.loseEverythingUnsynced(5);
@@ -122,7 +122,7 @@ class PowerLossTest {
     @Test
     void anMsetIsThereCompletelyOrNotAtAll() throws Exception {
         for (Persistence.Durability level : LEVELS) {
-            Setting setting = new Setting(level, TestServer.taskLayer(), SMALL_B, 20_000, 700, 500_000);
+            Setting setting = new Setting(level, TestServer.taskLayer(), SMALL_B, 20_000, 700, 500_000, 5_000);
             PowerLossRun run = new PowerLossRun("mset", setting, new Random().nextLong(), KEPT);
             run.load(PowerLossRun.msets(setting.padding()), 200, Events.NONE);
             run.failEverywhere();
@@ -139,7 +139,7 @@ class PowerLossTest {
      */
     @Test
     void aStartNeverRefusesAfterAPowerFailure() throws Exception {
-        Setting setting = new Setting(Persistence.Durability.EVERYSEC, TestServer.taskLayer(), SMALL_B, 1L << 30, 0, 0);
+        Setting setting = new Setting(Persistence.Durability.EVERYSEC, TestServer.taskLayer(), SMALL_B, 1L << 30, 0, 0, 0);
         PowerLossRun run = new PowerLossRun("write-during-sync", setting, new Random().nextLong(), KEPT);
         run.writeDuringASync();
         run.failEverywhere();

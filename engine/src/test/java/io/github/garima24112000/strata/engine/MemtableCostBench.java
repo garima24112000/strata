@@ -67,7 +67,8 @@ public final class MemtableCostBench {
     }
 
     private static CommandExecutor executor(MemtableLimits limits, List<Throwable> fatals) {
-        return new CommandExecutor(new ImmediateCommitStage(), fatals::add, ExecutorSettings.defaults().withMemtables(limits));
+        return new CommandExecutor(new ImmediateCommitStage(), fatals::add, ExecutorSettings.defaults(),
+                StartState.empty().withMemtables(limits));
     }
 
     private static Session started(CommandExecutor executor) {

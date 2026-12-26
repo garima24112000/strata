@@ -29,11 +29,14 @@ import java.util.function.LongSupplier;
  * {@link #note}s. One machine is one start of the server; {@link #afterProcessCrash} and {@link LeftOver#restart} give the next one.
  */
 public final class PowerLossMachine {
-    /** @param maxUnsyncedBytes B, at {@link LogLevel#EVERYSEC} */
-    public record Settings(LogLevel level, long segmentBytes, long maxUnsyncedBytes) {
-        /** What the production server has. */
+    /**
+     * @param maxUnsyncedBytes B, at {@link LogLevel#EVERYSEC}
+     * @param memtables when committed writes go into tables; null for never
+     */
+    public record Settings(LogLevel level, long segmentBytes, long maxUnsyncedBytes, MemtableLimits memtables) {
+        /** What the production server has: no memtables yet (ADR-011, step 8.6). */
         public static Settings production(LogLevel level) {
-            return new Settings(level, LogSettings.DEFAULT.segmentBytes(), LogLimits.of(level, Long.MAX_VALUE).maxUnsyncedBytes());
+            return new Settings(level, LogSettings.DEFAULT.segmentBytes(), LogLimits.of(level, Long.MAX_VALUE).maxUnsyncedBytes(), null);
         }
     }
 
@@ -53,8 +56,15 @@ public final class PowerLossMachine {
     public record Content(Key key, byte[] string, List<byte[]> list, TreeMap<Key, byte[]> hash, long at) {
     }
 
-    /** @param refused why the server did not start, or null; then the rest is what it found */
-    public record Recovered(String refused, long lastSeq, List<Content> contents) {
+    /**
+     * @param refused why the server did not start, or null; then the rest is what it found
+     * @param checkpoint the writes up to this seq came from tables
+     * @param time where the executor's time starts
+     */
+    public record Recovered(String refused, long lastSeq, long checkpoint, long time, List<Content> contents) {
+        private static Recovered not(String reason) {
+            return new Recovered(reason, 0, 0, 0, null);
+        }
     }
 
     private final PowerLossDisk disk;
@@ -88,8 +98,8 @@ public final class PowerLossMachine {
 
     private static DurableLog open(PowerLossDisk disk, Settings settings, Consumer<String> warnings) throws IOException {
         return DurableLog.openIn(disk, new LogSettings(settings.segmentBytes(), 1 << 16),
-                LogLimits.of(settings.level(), Long.MAX_VALUE).withMaxUnsyncedBytes(settings.maxUnsyncedBytes()), LogClock.SYSTEM, StartState.empty(),
-                warnings);
+                LogLimits.of(settings.level(), Long.MAX_VALUE).withMaxUnsyncedBytes(settings.maxUnsyncedBytes()), settings.memtables(),
+                LogClock.SYSTEM, StartState.empty(), warnings);
     }
 
     /** The log, for one server. */
@@ -99,6 +109,11 @@ public final class PowerLossMachine {
 
     public StartState state() {
         return log.state();
+    }
+
+    /** What the start found. Only before the first command, because the store goes on from there. */
+    public Recovered found() {
+        return new Recovered(null, log.state().lastSeq(), log.checkpoint(), log.state().lastTime(), contents(log.state().store()));
     }
 
     /** Records something that happens now, such as a reply that is about to leave. */
@@ -132,6 +147,11 @@ public final class PowerLossMachine {
             this.left = left;
         }
 
+        /** The lines of the disk's record so far. */
+        public int calls() {
+            return left.calls();
+        }
+
         /** Everything noted before the process died. */
         public List<Object> notes() {
             return left.cutAt(left.calls()).notes();
@@ -139,6 +159,47 @@ public final class PowerLossMachine {
 
         public PowerLossMachine restart() throws IOException {
             return new PowerLossMachine(left, settings, syncNanos, bytesThrough);
+        }
+
+        /** Reads the log alone, from seq 1, as {@link LeftOver#recoverFromTheLogAlone}. */
+        public Recovered recoverFromTheLogAlone() {
+            Map<String, byte[]> files = new TreeMap<>();
+            left.list().forEach(name -> files.put(name, left.bytes(name)));
+            return fromTheLogAlone(files);
+        }
+    }
+
+    /**
+     * What the next process finds if this one died after {@code calls} lines of the disk's record.
+     *
+     * @param inTheNext it died in the middle of the next line, if that is a write
+     */
+    public Crashed processCrashAt(int calls, boolean inTheNext) {
+        return new Crashed(disk.afterProcessCrashAt(calls, inTheNext));
+    }
+
+    /** Waits until every frozen memtable that may be written is in a table that the manifest lists. */
+    public void awaitFlushes() throws InterruptedException {
+        ((LogCommitStage) log.stage()).flusher().await(Flusher::isIdle);
+    }
+
+    private Recovered fromTheLogAlone(Map<String, byte[]> files) {
+        Map<String, byte[]> logs = new TreeMap<>(files);
+        logs.keySet().removeIf(name -> name.startsWith("table-") || name.startsWith("MANIFEST"));
+        return recover(new DiskState("the log alone", logs, List.of(), false).disk());
+    }
+
+    private Recovered recover(PowerLossDisk left) {
+        try {
+            DurableLog found = open(left, settings, warning -> { });
+            StartState state = found.state();
+            List<Content> contents = contents(state.store());
+            found.stage().close();
+            return new Recovered(null, state.lastSeq(), found.checkpoint(), state.lastTime(), contents);
+        } catch (StartRefusedException e) {
+            return Recovered.not(e.getMessage());
+        } catch (IOException | RuntimeException e) { // no start either
+            return Recovered.not("it failed: " + e);
         }
     }
 
@@ -224,16 +285,15 @@ public final class PowerLossMachine {
 
         /** Starts the log on it, and closes it again. */
         public Recovered recover() {
-            try {
-                DurableLog found = open(state.disk(), settings, warning -> { });
-                List<Content> contents = contents(found.state().store());
-                found.stage().close();
-                return new Recovered(null, found.state().lastSeq(), contents);
-            } catch (StartRefusedException e) {
-                return new Recovered(e.getMessage(), 0, null);
-            } catch (IOException | RuntimeException e) { // no start either
-                return new Recovered("it failed: " + e, 0, null);
-            }
+            return PowerLossMachine.this.recover(state.disk());
+        }
+
+        /**
+         * What the log says without the tables and the manifest, from seq 1. Until log files are deleted (ADR-011, step 8.5) this must be
+         * what {@link #recover} finds, but for entries that a flush dropped because they had expired.
+         */
+        public Recovered recoverFromTheLogAlone() {
+            return fromTheLogAlone(state.files());
         }
 
         /** The machine after the power is back. */

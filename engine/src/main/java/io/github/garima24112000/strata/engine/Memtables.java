@@ -3,35 +3,56 @@ package io.github.garima24112000.strata.engine;
 import java.util.ArrayDeque;
 
 /**
- * The active memtable, and the frozen ones that wait to be written into tables (ADR-011, section 1). Their ranges of seqs join
- * without a gap. Nothing writes tables yet, so a frozen memtable stays until its owner takes it out. Executor thread only.
+ * The active memtable, and what becomes of the frozen ones (ADR-011, section 1). Their ranges of seqs join without a gap. Used by the
+ * start until the log is read, and then by the executor thread only.
  */
 final class Memtables {
     private final MemtableLimits limits;
     private final CommittedStore committed;
+    /** Writes the frozen ones into tables, or null in tests without a disk. */
+    private final Flusher flusher;
+    /** Without a flusher they stay here, the oldest first. */
     private final ArrayDeque<Memtable> frozen = new ArrayDeque<>();
     private Memtable active;
 
-    /** @param lastSeq the last seq already in {@code committed}: the first memtable begins with the next one */
-    Memtables(MemtableLimits limits, CommittedStore committed, long lastSeq) {
+    /**
+     * @param active has the changes that are in {@code committed} and in no table yet; empty, or from the start's replay
+     * @param flusher null to keep the frozen memtables here
+     */
+    Memtables(MemtableLimits limits, CommittedStore committed, Memtable active, Flusher flusher) {
         this.limits = limits;
         this.committed = committed;
-        this.active = new Memtable(lastSeq + 1);
+        this.flusher = flusher;
+        this.active = active;
     }
 
-    /** Adds a record that the committed store has just applied. A memtable is frozen only here, behind a whole record. */
+    /** Adds a record that the committed store has just applied. */
     void apply(CommitRecord record) {
         active.apply(record, committed);
-        if (active.charge() >= limits.chargeBytes() || active.logBytes() >= limits.logBytes()) {
-            freeze();
-        }
     }
 
-    /** The active memtable no longer changes, and a new one takes its place. Does nothing if it is empty. */
-    void freeze() {
-        if (!active.isEmpty()) {
-            frozen.addLast(active);
-            active = new Memtable(active.lastSeq() + 1);
+    /** Whether the active memtable has reached a limit. Asked behind a whole record, never inside one. */
+    boolean isFull() {
+        return active.charge() >= limits.chargeBytes() || active.logBytes() >= limits.logBytes();
+    }
+
+    /**
+     * The active memtable no longer changes, and a new one takes its place. Does nothing if it is empty.
+     *
+     * @param expiryTime the time of the first record behind it, or if there is none yet, a time that no later record can be before
+     *     (ADR-009, E-5)
+     */
+    void freeze(long expiryTime) {
+        if (active.isEmpty()) {
+            return;
+        }
+        Memtable full = active;
+        full.freeze(expiryTime);
+        active = new Memtable(full.lastSeq() + 1);
+        if (flusher != null) {
+            flusher.add(full);
+        } else {
+            frozen.addLast(full);
         }
     }
 
@@ -39,7 +60,7 @@ final class Memtables {
         return active;
     }
 
-    /** The frozen memtables, the oldest first. */
+    /** The frozen memtables that nobody writes into tables, the oldest first. */
     ArrayDeque<Memtable> frozen() {
         return frozen;
     }

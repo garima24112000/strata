@@ -145,6 +145,8 @@ final class Memtable {
 
     private final long firstSeq;
     private long lastSeq;
+    private long lastTime;
+    private long expiryTime;
     private final HashMap<Key, Entry> entries = new HashMap<>();
     private long charge;
     private long logBytes;
@@ -194,6 +196,7 @@ final class Memtable {
             }
         }
         lastSeq = seq;
+        lastTime = record.time();
         logBytes += LogWriter.bytesOf(EffectCodec.toLog(record));
     }
 
@@ -213,6 +216,25 @@ final class Memtable {
     /** The last seq in it; the one before {@link #firstSeq} if it is empty. */
     long lastSeq() {
         return lastSeq;
+    }
+
+    /** The time of the record at {@link #lastSeq}. */
+    long lastTime() {
+        return lastTime;
+    }
+
+    /**
+     * It no longer changes.
+     *
+     * @param expiryTime no record behind this memtable has a lower time
+     */
+    void freeze(long expiryTime) {
+        this.expiryTime = expiryTime;
+    }
+
+    /** Set when it was frozen. An entry that had expired by then may leave the memtable as a delete marker (ADR-009, E-5). */
+    long expiryTime() {
+        return expiryTime;
     }
 
     /** What the entries are charged ({@link MemtableCharge}). */

@@ -23,7 +23,7 @@ final class MemtableKit {
 
     static Harness harness(MemtableLimits limits) {
         return new Harness(ControllableCommitStage.paused(),
-                Harness.settings(ManualClock.frozenAt(Harness.START)).withMemtables(limits));
+                Harness.settings(ManualClock.frozenAt(Harness.START)), StartState.empty().withMemtables(limits));
     }
 
     static <T> T memtables(Harness h, Function<Memtables, T> task) {
@@ -44,7 +44,7 @@ final class MemtableKit {
 
     static void freeze(Harness h) {
         memtables(h, m -> {
-            m.freeze();
+            m.freeze(Harness.START);
             return null;
         });
     }

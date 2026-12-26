@@ -32,6 +32,7 @@ public final class RecordingDisk implements Directory {
 
     private final Directory disk;
     private final List<Call> calls = new CopyOnWriteArrayList<>();
+    private final List<String> opened = new CopyOnWriteArrayList<>();
     private final AtomicLong bytesRead = new AtomicLong();
 
     public RecordingDisk(Directory disk) {
@@ -40,6 +41,11 @@ public final class RecordingDisk implements Directory {
 
     public List<Call> calls() {
         return List.copyOf(calls);
+    }
+
+    /** The names of the files that were opened, in order; those that were created are not among them. */
+    public List<String> opened() {
+        return List.copyOf(opened);
     }
 
     public long bytesRead() {
@@ -69,7 +75,9 @@ public final class RecordingDisk implements Directory {
 
     @Override
     public StorageFile open(String name) throws IOException {
-        return new RecordingFile(disk.open(name), name);
+        StorageFile file = disk.open(name);
+        opened.add(name);
+        return new RecordingFile(file, name);
     }
 
     @Override

@@ -230,8 +230,16 @@ final class HistoryChecker {
         }
     }
 
-    /** What a server shows after a restart: why it refused to start, or its last seq and everything in its store. The others are null or 0. */
-    record Found(String refused, State state) {
+    /**
+     * What a server shows after a restart: why it refused to start, or its last seq and everything in its store. The others are null or 0.
+     *
+     * @param time where the server's time starts: entries that have expired by then may be missing, because a flush may drop them
+     *     (ADR-009, E-5). {@link Long#MIN_VALUE} if none may be
+     */
+    record Found(String refused, State state, long time) {
+        Found(String refused, State state) {
+            this(refused, state, Long.MIN_VALUE);
+        }
     }
 
     /** The highest seq that a released reply relied on, and that command. */
@@ -431,7 +439,9 @@ final class HistoryChecker {
             return List.of(new Problem(Broken.PREFIX, "the last seq found is " + seq + ", but the last write had seq " + last));
         }
         if (found.state().entries() != null) {
-            String difference = new State(seq, state(seq)).difference(found.state());
+            Map<Key, KeyState> expected = new HashMap<>(state(seq));
+            expected.entrySet().removeIf(e -> !Expiry.live(e.getValue().at(), found.time()) && !found.state().entries().containsKey(e.getKey()));
+            String difference = new State(seq, expected).difference(found.state());
             if (!difference.isEmpty()) {
                 broken.add(new Problem(Broken.PREFIX, "the state found is not the one after the writes up to seq " + seq
                         + ", the last seq found: " + difference));

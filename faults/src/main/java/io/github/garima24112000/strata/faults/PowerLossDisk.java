@@ -9,6 +9,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.FileAlreadyExistsException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -158,6 +159,48 @@ public final class PowerLossDisk implements Directory {
         } finally {
             lock.unlock();
         }
+    }
+
+    /**
+     * The same for a process that died after the first {@code calls} lines of the record.
+     *
+     * @param inTheNext if the next line is a write, the process died in the middle of it: its first half is there
+     */
+    public PowerLossDisk afterProcessCrashAt(int calls, boolean inTheNext) {
+        List<DiskEvent> all = recorded();
+        List<DiskEvent> until = new ArrayList<>(all.subList(0, calls));
+        if (inTheNext && calls < all.size() && all.get(calls) instanceof DiskEvent.Write next) {
+            until.add(new DiskEvent.Write(next.file(), next.from(), Arrays.copyOf(next.bytes(), next.bytes().length / 2)));
+        }
+        PowerLossDisk next = new PowerLossDisk(until, initial, freed);
+        Map<Integer, Shown> byNumber = new HashMap<>();
+        for (DiskEvent.Put put : initial) {
+            next.show(put, byNumber);
+        }
+        for (DiskEvent event : until) {
+            switch (event) {
+                case DiskEvent.Put put -> next.show(put, byNumber);
+                case DiskEvent.Create create -> {
+                    Shown file = new Shown(create.file(), new byte[0], false);
+                    byNumber.put(create.file(), file);
+                    next.names.put(create.name(), file);
+                }
+                case DiskEvent.Write write -> byNumber.get(write.file()).write(write.bytes(), write.from());
+                case DiskEvent.Rename rename -> next.names.put(rename.to(), next.names.remove(rename.from()));
+                case DiskEvent.Delete delete -> next.names.remove(delete.name());
+                case DiskEvent.SyncBegan began -> { }
+                case DiskEvent.SyncEnded ended -> { }
+                case DiskEvent.Note note -> { }
+            }
+        }
+        next.files = byNumber.keySet().stream().mapToInt(number -> number + 1).max().orElse(0);
+        return next;
+    }
+
+    private void show(DiskEvent.Put put, Map<Integer, Shown> byNumber) {
+        Shown file = new Shown(put.file(), put.bytes(), true);
+        byNumber.put(put.file(), file);
+        names.put(put.name(), file);
     }
 
     /** The plainest power failure, now: everything that was not synced is gone. */

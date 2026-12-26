@@ -49,10 +49,10 @@ final class PowerLossRuns {
 
     private static Tally run(Persistence.Durability level, ServerConfig.Layer layer, int kind, long seed, Path kept) throws Exception {
         if (kind == SETTINGS.length) {
-            return PowerLossRestartTest.restarts(PowerLossRestartTest.setting(level, layer), seed, kept);
+            return PowerLossRestartTest.restarts(PowerLossRestartTest.setting(level, layer, new Random(seed).nextInt(2)), seed, kept);
         }
         if (kind > SETTINGS.length) {
-            return PowerLossRestartTest.failedSync(PowerLossRestartTest.setting(level, layer), seed, kept).tally();
+            return PowerLossRestartTest.failedSync(PowerLossRestartTest.setting(level, layer, new Random(seed).nextInt(2)), seed, kept).tally();
         }
         Setting setting = PowerLossTest.settings(level, layer).get(SETTINGS[kind]);
         PowerLossRun run = new PowerLossRun("load", setting, seed, kept);

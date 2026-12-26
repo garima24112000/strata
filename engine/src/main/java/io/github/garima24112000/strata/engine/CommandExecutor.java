@@ -205,7 +205,7 @@ public final class CommandExecutor implements AutoCloseable {
         this.random = new SplittableRandom(settings.seed());
         this.nextIdleSliceNanos = System.nanoTime() + settings.idleTick().toNanos();
         this.committed = start.store();
-        this.memtables = settings.memtables() == null ? null : new Memtables(settings.memtables(), committed, start.lastSeq());
+        this.memtables = start.memtables();
         this.keys = committed.size();
         this.lastAssigned = start.lastSeq();
         this.commitPoint = start.lastSeq();
@@ -278,7 +278,7 @@ public final class CommandExecutor implements AutoCloseable {
         });
     }
 
-    /** As {@link #call}, with the memtables too; null if the settings have none. For tests. */
+    /** As {@link #call}, with the memtables too; null if none are kept. For tests. */
     <T> CompletableFuture<T> callWithMemtables(BiFunction<StoreView, Memtables, T> task) {
         return call(v -> task.apply(v, memtables));
     }
@@ -1308,6 +1308,11 @@ public final class CommandExecutor implements AutoCloseable {
             committed.apply(head); // never consults the clock (E-1)
             if (memtables != null) {
                 memtables.apply(head); // at the commit, never at the execution: a write that fails is in none (ADR-011, section 2)
+                if (memtables.isFull()) {
+                    // The next record to be applied, if there is one, has the lowest time of all that follow (ADR-009, E-5).
+                    CommitRecord next = pendingLog.peekFirst();
+                    memtables.freeze(next == null ? now : next.time());
+                }
             }
             for (Effect e : head.effects()) {
                 PendingValue latest = overlay.get(e.key());

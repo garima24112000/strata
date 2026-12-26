@@ -12,6 +12,7 @@ dependencies {
     testFixturesImplementation(project(":faults"))
     testFixturesImplementation(testFixtures(project(":storage")))
     testImplementation(project(":faults"))
+    testImplementation(testFixtures(project(":storage")))
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.jqwik)

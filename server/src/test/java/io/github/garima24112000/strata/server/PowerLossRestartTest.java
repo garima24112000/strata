@@ -22,8 +22,9 @@ import org.junit.jupiter.api.Timeout;
 class PowerLossRestartTest {
     private static final int COMMANDS = 160;
 
-    static Setting setting(Persistence.Durability level, ServerConfig.Layer layer) {
-        return new Setting(level, layer, PowerLossTest.SMALL_B, 5_000, 1_000, 100_000);
+    /** @param run every second one writes tables */
+    static Setting setting(Persistence.Durability level, ServerConfig.Layer layer, int run) {
+        return new Setting(level, layer, PowerLossTest.SMALL_B, 5_000, 1_000, 100_000, run % 2 == 0 ? 5_000 : 0);
     }
 
     /** Load, process crash, load, power failure, load, process crash, load; then the power fails everywhere. Planted H7 and H8. */
@@ -32,7 +33,7 @@ class PowerLossRestartTest {
         for (Persistence.Durability level : PowerLossTest.LEVELS) {
             Tally tally = Tally.NONE;
             for (int i = 0; i < 3; i++) {
-                tally = tally.plus(restarts(setting(level, TestServer.taskLayer()), new Random().nextLong(), PowerLossTest.KEPT));
+                tally = tally.plus(restarts(setting(level, TestServer.taskLayer(), i), new Random().nextLong(), PowerLossTest.KEPT));
             }
             System.out.println("power loss: restarts, " + level + ", " + TestServer.taskLayer() + ": " + tally);
         }
@@ -67,7 +68,7 @@ class PowerLossRestartTest {
             Tally tally = Tally.NONE;
             long failures = 0;
             for (int i = 0; i < 4; i++) {
-                PowerLossRun run = failedSync(setting(level, TestServer.taskLayer()), new Random().nextLong(), PowerLossTest.KEPT);
+                PowerLossRun run = failedSync(setting(level, TestServer.taskLayer(), i), new Random().nextLong(), PowerLossTest.KEPT);
                 failures += run.failures();
                 tally = tally.plus(run.tally());
             }

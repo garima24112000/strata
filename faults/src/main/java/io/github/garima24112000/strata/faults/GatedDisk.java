@@ -5,28 +5,37 @@ import io.github.garima24112000.strata.storage.Directory;
 import io.github.garima24112000.strata.storage.StorageFile;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
 /**
- * Passes every call on, one at a time, and lets a test hold the calls of some kinds, or make the next call of a kind fail. It is safe
+ * Passes every call on, one at a time, and lets a test hold the calls of some kinds, also only those to some files, or make the next call of a kind
+ * fail. It is safe
  * while a log thread uses it: {@link #between} looks at the disk behind it between two calls.
  */
 public final class GatedDisk implements Directory {
     private final Directory disk;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
-    private final EnumSet<Kind> held = EnumSet.noneOf(Kind.class);
+    private final Set<Gate> held = new HashSet<>();
     private int waiting;
-    private Kind failNext;
+    private Gate failNext;
     private int worksBefore;
     private int calls;
 
     public GatedDisk(Directory disk) {
         this.disk = disk;
+    }
+
+    /** Calls of one kind to the files whose names begin with {@code names}; a sync of the directory has the empty name. */
+    private record Gate(Kind kind, String names) {
+        private boolean covers(Kind called, String name) {
+            return kind == called && name.startsWith(names);
+        }
     }
 
     private interface Action<T> {
@@ -40,7 +49,12 @@ public final class GatedDisk implements Directory {
 
     /** From now on a call of this kind waits until {@link #release}, and calls of other kinds go on. */
     public void hold(Kind kind) {
-        set(() -> held.add(kind));
+        hold(kind, "");
+    }
+
+    /** The same only for files whose names begin with {@code names}. For a rename the new name counts. */
+    public void hold(Kind kind, String names) {
+        set(() -> held.add(new Gate(kind, names)));
     }
 
     public void release() {
@@ -49,18 +63,31 @@ public final class GatedDisk implements Directory {
 
     /** Lets the calls of this kind go on, and no others. */
     public void release(Kind kind) {
-        set(() -> held.remove(kind));
+        set(() -> held.removeIf(gate -> gate.kind() == kind));
+    }
+
+    /** Ends one {@link #hold(Kind, String)}. */
+    public void release(Kind kind, String names) {
+        set(() -> held.remove(new Gate(kind, names)));
     }
 
     /** The next call of this kind does nothing and fails; later ones work. */
     public void failNext(Kind kind) {
-        failAfter(0, kind);
+        failNext(kind, "");
+    }
+
+    /** The same only for files whose names begin with {@code names}. */
+    public void failNext(Kind kind, String names) {
+        set(() -> {
+            failNext = new Gate(kind, names);
+            worksBefore = 0;
+        });
     }
 
     /** The next {@code works} calls of this kind work, the one after them does nothing and fails, and later ones work. */
     public void failAfter(int works, Kind kind) {
         set(() -> {
-            failNext = kind;
+            failNext = new Gate(kind, "");
             worksBefore = works;
         });
     }
@@ -107,19 +134,23 @@ public final class GatedDisk implements Directory {
         return between(() -> calls);
     }
 
-    private <T> T change(Kind kind, Action<T> action) throws IOException {
+    private boolean isHeld(Kind kind, String name) {
+        return held.stream().anyMatch(gate -> gate.covers(kind, name));
+    }
+
+    private <T> T change(Kind kind, String name, Action<T> action) throws IOException {
         lock.lock();
         try {
             calls++;
-            if (held.contains(kind)) {
+            if (isHeld(kind, name)) {
                 waiting++;
                 changed.signalAll();
-                while (held.contains(kind)) {
+                while (isHeld(kind, name)) {
                     changed.awaitUninterruptibly();
                 }
                 waiting--;
             }
-            if (kind == failNext && worksBefore-- == 0) {
+            if (failNext != null && failNext.covers(kind, name) && worksBefore-- == 0) {
                 failNext = null;
                 throw new IOException("injected: " + kind + " failed");
             }
@@ -161,27 +192,27 @@ public final class GatedDisk implements Directory {
 
     @Override
     public StorageFile create(String name) throws IOException {
-        return new GatedFile(change(Kind.CREATE, () -> disk.create(name)));
+        return new GatedFile(change(Kind.CREATE, name, () -> disk.create(name)), name);
     }
 
     @Override
     public StorageFile open(String name) throws IOException {
-        return new GatedFile(look(() -> disk.open(name)));
+        return new GatedFile(look(() -> disk.open(name)), name);
     }
 
     @Override
     public void rename(String from, String to) throws IOException {
-        change(Kind.RENAME, of(() -> disk.rename(from, to)));
+        change(Kind.RENAME, to, of(() -> disk.rename(from, to)));
     }
 
     @Override
     public void delete(String name) throws IOException {
-        change(Kind.DELETE, of(() -> disk.delete(name)));
+        change(Kind.DELETE, name, of(() -> disk.delete(name)));
     }
 
     @Override
     public void sync() throws IOException {
-        change(Kind.SYNC_DIRECTORY, of(disk::sync));
+        change(Kind.SYNC_DIRECTORY, "", of(disk::sync));
     }
 
     @Override
@@ -196,14 +227,17 @@ public final class GatedDisk implements Directory {
 
     private final class GatedFile implements StorageFile {
         private final StorageFile file;
+        /** The name it was opened by. */
+        private final String name;
 
-        private GatedFile(StorageFile file) {
+        private GatedFile(StorageFile file, String name) {
             this.file = file;
+            this.name = name;
         }
 
         @Override
         public int write(ByteBuffer source, long position) throws IOException {
-            return change(Kind.WRITE, () -> file.write(source, position));
+            return change(Kind.WRITE, name, () -> file.write(source, position));
         }
 
         @Override
@@ -213,7 +247,7 @@ public final class GatedDisk implements Directory {
 
         @Override
         public void force(boolean metadata) throws IOException {
-            change(Kind.FORCE, of(() -> file.force(metadata)));
+            change(Kind.FORCE, name, of(() -> file.force(metadata)));
         }
 
         @Override

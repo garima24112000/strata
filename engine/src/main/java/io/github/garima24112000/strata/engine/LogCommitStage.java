@@ -22,7 +22,8 @@ import java.util.function.Consumer;
  *   <li>{@link LogLevel#EVERYSEC}: it reports after the write, and the sync thread syncs about once a second. A gate keeps the
  *       acknowledged writes that are not synced below a number of bytes, and stops acknowledging when the oldest is too old.
  * </ul>
- * A third thread only watches, because the other two may be stuck in a call to a disk that does not answer.
+ * With memtables, a {@link Flusher} has threads of its own; it hears of every sync, and its failure is one of this stage.
+ * <p>A third thread only watches, because the other two may be stuck in a call to a disk that does not answer.
  *
  * <p>The first failure of anything is final. The whole batch fails, also records of it that were written; nothing is
  * tried again, and nothing more is written or reported until a restart.
@@ -42,6 +43,8 @@ final class LogCommitStage implements CommitStage {
     private final boolean everysec;
     private final LogClock clock;
     private final Consumer<String> warnings;
+    /** Null if no tables are written. */
+    private final Flusher flusher;
     private final Thread logThread = Thread.ofPlatform().name("strata-log-writer").daemon(true).unstarted(this::write);
     private final Thread syncThread = Thread.ofPlatform().name("strata-log-sync").daemon(true).unstarted(this::sync);
     private final Thread watchThread = Thread.ofPlatform().name("strata-log-watch").daemon(true).unstarted(this::watch);
@@ -75,14 +78,18 @@ final class LogCommitStage implements CommitStage {
     private long logBytes;
     private int logSegments;
 
-    /** @param directory closed, and so unlocked, by {@link #close} */
-    LogCommitStage(LogWriter writer, Directory directory, LogLimits limits, LogClock clock, Consumer<String> warnings) {
+    /**
+     * @param directory closed, and so unlocked, by {@link #close}
+     * @param flusher started and stopped with this stage; null if no tables are written
+     */
+    LogCommitStage(LogWriter writer, Directory directory, LogLimits limits, LogClock clock, Consumer<String> warnings, Flusher flusher) {
         this.writer = writer;
         this.directory = directory;
         this.limits = limits;
         this.everysec = limits.level() == LogLevel.EVERYSEC;
         this.clock = clock;
         this.warnings = warnings;
+        this.flusher = flusher;
         this.lastSubmitted = writer.written().seq();
         this.unsynced = new UnsyncedWrites(writer.written());
         this.logBytes = writer.logBytes();
@@ -100,6 +107,26 @@ final class LogCommitStage implements CommitStage {
             syncThread.start();
         }
         watchThread.start();
+        if (flusher != null) {
+            // At always every committed write is synced, so a frozen memtable never waits (ADR-011, section 2).
+            flusher.start(everysec ? writer.synced().seq() : Long.MAX_VALUE, this::syncSoon, e -> fail(0, "a flush", e));
+        }
+    }
+
+    /** A frozen memtable waits for the sync of its last write. */
+    private void syncSoon() {
+        locked(() -> {
+            syncWanted = true;
+            syncDue.signal();
+        });
+    }
+
+    /** With {@link #lock} held: D has moved. */
+    private void noteSynced(long now) {
+        unsynced.synced(writer.synced(), now);
+        if (flusher != null) {
+            flusher.syncedThrough(writer.synced().seq());
+        }
     }
 
     @Override
@@ -133,7 +160,7 @@ final class LogCommitStage implements CommitStage {
                 try {
                     through = writeBatch();
                 } catch (Throwable e) { // also a bug: the thread must not end without a report
-                    fail(first.seq(), "writing", e);
+                    fail(first.seq(), "writing the log", e);
                     return;
                 }
                 if (!report(through)) {
@@ -218,7 +245,7 @@ final class LogCommitStage implements CommitStage {
                 return false;
             }
             long now = clock.nanoTime();
-            unsynced.synced(writer.synced(), now); // this thread syncs too, when it starts a new file
+            noteSynced(now); // this thread syncs too, when it starts a new file
             boolean first = unsynced.isEmpty();
             unsynced.acknowledged(through, now);
             logBytes = writer.logBytes();
@@ -253,12 +280,12 @@ final class LogCommitStage implements CommitStage {
             try {
                 writer.syncWritten();
             } catch (Throwable e) {
-                fail(0, "syncing", e);
+                fail(0, "syncing the log", e);
                 break;
             }
             locked(() -> {
                 noteStall();
-                unsynced.synced(writer.synced(), clock.nanoTime());
+                noteSynced(clock.nanoTime());
                 gate.signalAll();
             });
         }
@@ -304,16 +331,19 @@ final class LogCommitStage implements CommitStage {
 
     // ---- failure
 
-    /** @param batch the first seq of the batch that failed, or 0 if it was a sync of what is already reported */
+    /** @param batch the first seq of the batch that failed, or 0 if it was a sync of what is already reported, or a flush */
     private void fail(long batch, String what, Throwable cause) {
         locked(() -> {
             writing = false;
             if (!failed) {
                 failed = true;
                 queue.clear();
+                if (flusher != null) {
+                    flusher.stop();
+                }
                 unsynced.synced(writer.synced(), clock.nanoTime());
                 long seq = batch != 0 ? batch : unsynced.acknowledgedSeq() + 1;
-                warnings.accept(what + " the log failed at seq " + seq + "; no writes are accepted until a restart: " + cause);
+                warnings.accept(what + " failed at seq " + seq + "; no writes are accepted until a restart: " + cause);
                 listener.failedFrom(seq, cause);
             }
             gate.signalAll();
@@ -423,11 +453,14 @@ final class LogCommitStage implements CommitStage {
     public void close() {
         long deadline = System.nanoTime() + limits.closeWithin().toNanos();
         closing = true;
+        if (flusher != null) {
+            flusher.stop(); // what is not installed yet stays in the log, and the next start replays it
+        }
         LockSupport.unpark(logThread);
         locked(syncDue::signal);
         boolean finished;
         try {
-            finished = join(logThread, deadline) && join(syncThread, deadline);
+            finished = join(logThread, deadline) && join(syncThread, deadline) && joinFlusher(deadline);
             if (!finished) {
                 giveUp();
             }
@@ -466,6 +499,20 @@ final class LogCommitStage implements CommitStage {
             warnings.accept(line);
             gate.signalAll();
         });
+    }
+
+    private boolean joinFlusher(long deadline) {
+        try {
+            return flusher == null || flusher.join(deadline);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while closing the log", e);
+        }
+    }
+
+    /** For tests; null if no tables are written. */
+    Flusher flusher() {
+        return flusher;
     }
 
     /** Returns false if the thread is still running at the deadline. */

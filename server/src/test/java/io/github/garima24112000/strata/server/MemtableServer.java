@@ -8,7 +8,7 @@ import java.nio.file.Path;
 
 /**
  * The production server with or without memtables, for {@code scripts/bench-memtable.sh}: {@code on|off PORT DIRECTORY}, at
- * {@code everysec} on the event loop. Nothing frees a frozen memtable yet, so it is for short runs only. Test code; not a test.
+ * {@code everysec} on the event loop. With them it also writes tables (from step 8.4 on). Test code; not a test.
  */
 public final class MemtableServer {
     private MemtableServer() {
@@ -17,8 +17,8 @@ public final class MemtableServer {
     public static void main(String[] args) throws Exception {
         ServerLog log = ServerLog.stderr();
         DurableLog recovered = DurableLog.open(Path.of(args[2]), LogLevel.EVERYSEC, Persistence.DEFAULT.maxLogBytes(),
-                Persistence.DEFAULT.segmentBytes(), log::info, log::warn);
-        ExecutorSettings settings = StrataServer.executorSettings(log).withMemtables(args[0].equals("on") ? MemtableLimits.DEFAULT : null);
+                Persistence.DEFAULT.segmentBytes(), args[0].equals("on") ? MemtableLimits.DEFAULT : null, log::info, log::warn);
+        ExecutorSettings settings = StrataServer.executorSettings(log);
         StrataServer server = StrataServer.start(ServerConfig.defaults().withPort(Integer.parseInt(args[1])), recovered.stage(),
                 recovered.state(), settings, log, cause -> Runtime.getRuntime().halt(1), ReplyObserver.NONE);
         Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().unstarted(server::close));
