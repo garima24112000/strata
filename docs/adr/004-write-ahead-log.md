@@ -152,7 +152,7 @@ bytes more than the shortest RESP framing does, for each of the 524,287 pairs of
 
 This takes about 7 ms once per 64 MiB. If the process dies between steps 2 and 3, the last file is empty or has a partial header, and recovery removes it.
 
-**Deleting files** starts in Section 8: oldest first, then sync the directory. A power failure in between can leave gaps, because each deletion reaches the disk on its own (ADR-005, section 1). A start accepts them only among files that it does not need (ADR-011, section 7, the chain). Nothing deletes a log file before step 8.5.
+**Deleting files** starts in Section 8: oldest first, then sync the directory. A power failure in between can leave gaps, because each deletion reaches the disk on its own (ADR-005, section 1). A start accepts them only among files that it does not need (ADR-011, section 7, the chain). Which files go, and who deletes them: ADR-011, section 6.
 
 **Disk full (ENOSPC).** It can appear at `write`, at `force` (on systems that allocate late) or when a file is created. All are a failure at F
 (section 7): no waiting for space and no second try, because a rule with one case is easier to trust. After a restart recovery needs room for one copy

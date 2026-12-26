@@ -865,3 +865,12 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - Half of the power-loss runs of the server write tables, half do not, because the server that ships does not yet.
 - The history checker lets an entry be missing after a restart if it has expired at the time the server starts with. An entry that is there must be right, expired or not.
 - Alternatives considered: replacing the manifest by separate steps with a stop between them (a half-made manifest helps nobody, and the table is complete); keeping the memtables in `ExecutorSettings` (the replay's memtable would need a way around it).
+
+### 2026-12-26 · Step 8.5 · Who deletes log files, and what a failed directory sync means
+- Decision: the thread that installed a manifest deletes the log files behind it, before the next install. No thread of its own, no timer.
+- Every sync of the directory goes through one guard (`GuardedDirectory`). The first failure is final for the log thread and for the flushes, at once and not only after the commit stage has reported it.
+- After any failure no log file is deleted. The next start does it, behind a manifest that it has written again.
+- `INFO`'s size of the log no longer counts leftover files: a start deletes them.
+- The simulated disk can now fail a sync of the directory. The changes of names that it should have saved stay uncertain until a newer change of the same name is synced.
+- The crash tests no longer compare with a replay of the whole log, which is gone. They compare with the client's commands, run once more on a server without a disk.
+- Alternatives considered: only a flag that the installer looks at before it deletes (the failed sync of a flush could still make a new log file look safe); deleting on the log thread (its writes would wait for it).

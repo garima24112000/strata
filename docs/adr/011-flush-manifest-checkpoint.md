@@ -4,7 +4,7 @@ Purpose: how committed writes move from memory into table files, when a log file
 
 - Status: Accepted (2026-12-25)
 - Date: 2026-12-25
-- Step: 8.1 (design), 8.2 (table and manifest files), 8.3 (memtables), 8.4 (flush and start); the rest in steps 8.5 to 8.9 (section 12)
+- Step: 8.1 (design), 8.2 (table and manifest files), 8.3 (memtables), 8.4 (flush and start), 8.5 (log deletion); the rest in steps 8.6 to 8.9 (section 12)
 - Issues: [B4 (#5)](https://github.com/garima24112000/strata/issues/5). Builds on ADR-002, ADR-003, ADR-004, ADR-005, ADR-009 and ADR-010
 
 ## Context
@@ -361,7 +361,10 @@ The waiting table still counts as one of the 2 frozen memtables. No thread waits
 - **Installing.** The thread that finishes a table marks it. If the oldest memtable in the queue has its table and nobody is installing, this thread installs all from the oldest one up to the first without a table, in one manifest, and looks again afterwards.
 - **Locks.** The commit stage calls the flusher with its own lock held, never the other way round. No lock is held during a disk call.
 - **Stopping,** after a failure or for a shutdown: nothing new is taken, and a running flush ends before step 1, 2, 3 or 4. **Steps 4 to 7 count as one step here** and run to their end: the table is complete and synced, so installing it is right also after the log has failed.
-- **For step 8.5:** a deletion must not begin after such a failure, also if the manifest was installed. A failed directory sync of the log thread can make the installer's next one report success wrongly.
+- **Deleting log files (step 8.5).** The thread that has installed does steps 8 and 9 too, before anybody else may install. So there is one deletion at a time, always behind a manifest that is safe.
+- **Which files.** The log keeps a list of its finished files, each with its last seq. A file gets on the list only when the next one is completely created, directory sync included. So the last file is never on it, and "last seq ≤ K" is the whole rule.
+- **After any failure nothing is deleted.** Before each file the thread looks whether the flusher has stopped or the log has failed. If the failure comes in the middle, the files that are left stay for the next start.
+- **One guard for the directory (step 8.5).** The log thread and the flushes sync the same directory. A failed sync of one can make the next one of the other report success wrongly, before the failure has been reported. So these syncs run one after the other, and after the first failure every later sync and every deletion is refused, whoever asks.
 
 ### A crash between any two steps
 
@@ -382,6 +385,8 @@ The waiting table still counts as one of the 2 frozen memtables. No thread waits
 
 **The row 6–7 has a trap.** After a `kill -9` the start sees the new manifest, although no sync has made its name safe. If it deleted log files because of it, and the power then failed, the old manifest could come back without the log it needs. So a start always replaces the manifest once more, with all syncs, before it deletes a log file. ADR-004 rewrites the last log file at every start for the same reason.
 
+**When the second replacement is really needed (found in step 8.5).** The rewriting of the last log file syncs the directory too, before anything is deleted. So after a plain `kill -9` that sync alone would make the manifest's name safe. It does not help if the sync of step 7 had **failed**: then no later sync says anything about that name, and only a new rename puts it right. The replacement stays, and its test makes the sync fail.
+
 ## 7. Recovery
 
 This replaces ADR-004, section 8, steps 2 to 6. Nothing on the disk is changed before step 6.
@@ -399,7 +404,7 @@ This replaces ADR-004, section 8, steps 2 to 6. Nothing on the disk is changed b
 
 - **Why newest first is enough.** L-6 says that seqs are compared, never places. T-2 and the check that every entry's seq lies in its table's range make both orders the same, so one check for each table replaces one for each element.
 - **An unfinished last file in step 3** (step 8.4). An empty last file whose name says K + 1 is compared with K, the time of K and the manifest's log id. If its header does not fit, it is left out before the chain is chosen, so its predecessor, which holds K, is read.
-- **Until step 8.5 no log file is deleted:** files before the chain stay, are not read, and still count towards the size of the log. An unfinished last file and `wal-*.log.tmp` are removed as before; neither ever held a record that counts.
+- **Leftover log files are never read,** so what is in them does not matter, nor which of them came back. Before step 9 the start looks only at their names. An unfinished last file and `wal-*.log.tmp` are removed as before; neither ever held a record that counts.
 - **During replay no memtable is frozen.** One memtable holds each key once, so it stays small beside the data itself. Frozen ones would pile up, because no flush may write before step 6.
 - **Existing directories** from Sections 6 and 7 can be used as they are. The log format does not change.
 
@@ -524,7 +529,8 @@ The gate keeps the log above K near 1.2 GiB, so the cap no longer has a use for 
 |---|---|
 | Format | Encode and decode (property); every changed byte is found; the example of section 3 byte for byte; a block of another table or place is refused |
 | Order | Flushes held by `GatedDisk` finish in every order; K and the list are checked after each |
-| Oracle | Until step 8.5 no log file is deleted. So every recovered state is also compared with a full replay of the log from seq 1 |
+| Oracle | In step 8.4 no log file was deleted, and every recovered state was compared with a full replay of the log from seq 1. From step 8.5 on it is compared with the history of the clients' writes, run once more on a server without a disk |
+| Real disk | `RealDiskFlushTest`: small memtables in a real directory, writes of every type, several restarts; each reply is compared with a server that has no disk |
 | Applied once | The seqs given to the store are counted: each of K + 1 to P exactly once, none ≤ K, after a crash at every call of steps 8 and 9 |
 | Model | `FlushProperties`: random commands of all types, expiry, freezes, flushes finishing in random order, crashes and starts, over few keys |
 | Named by earlier ADRs | `FlushExpiryTest` and `FlushIndexReuseTest` with the cases of ADR-009, section 3a, and ADR-010, section 1 |
