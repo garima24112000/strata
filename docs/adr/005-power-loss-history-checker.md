@@ -80,6 +80,9 @@ S7 says that overwriting one sector was atomic on the systems tested, and S8 tha
 - **Not covered:** garbage in sectors that were not being written, and a whole sector of garbage without a write to it. That is damage by the drive itself.
 - **Rate:** about 1 in 10 random states has a torn sector. More would hide the plain losses, because everything behind a torn record is cut.
 
+**Amended in step 8.7: at every place, not at a low rate.** Where few pieces are loose, all states are tried, and those had no torn sectors at all. The random states had one in ten. Now each place with a loose sector also gets one random state in which
+one sector, chosen from all files, is torn. The runs count how many of these states have the torn sector in the log, in a table and in a manifest that is being written.
+
 ### Old blocks
 
 **The problem.** On a file system that can show old data in new parts of a file (ext4 with `data=writeback`), a lost record could be replaced by an **old record of the same log** at the

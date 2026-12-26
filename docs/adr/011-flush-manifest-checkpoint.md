@@ -501,6 +501,15 @@ The gate keeps the log above K near 1.2 GiB, so the cap no longer has a use for 
 
 **After a restart at the cap** the first write fails again. There is one exception. If the replay left a memtable above a limit, the start flushes it, and the log files that this deletes can bring the total below the cap. Then writes are accepted again, because there is room.
 
+**Exactly (step 8.7):**
+
+- The limit is checked before each write, against what is on the disk at that moment. The start does not wait for its flush.
+- **The first write comes after the log files are deleted:** it is accepted, if the total is below the limit by then.
+- **It comes earlier:** it fails with `-UNCERTAIN`, the server is read-only, and the failure stops the flush (first rule of this section). The next start is at the same place as this one. So a client that writes at once after every start can keep the server read-only for good, although a flush would make room.
+- **What to do:** start the server, keep writers away until `log_bytes` + `table_bytes` in `INFO` are below the limit, then let them write. Or start with a higher `--max-disk-bytes`.
+- **If no memtable is above a limit after the replay,** nothing is flushed and nothing changes: read-only again with the first write.
+
+
 ### A normal stop during a flush (step 8.6)
 
 - The flush ends before its next step (section 6), and the stop waits for that within its limit of 8 s. What is not installed stays in the log, and the next start removes the unlisted table.
@@ -554,6 +563,15 @@ The gate keeps the log above K near 1.2 GiB, so the cap no longer has a use for 
 - **R8, a check of the files:** at each power failure the tables of the manifest, read *without the log*, must equal the state after exactly the writes 1 to K, computed from the clients' commands. Entries that had expired by the clock floor may be missing. And K ≤ D. This finds a wrong table even while the log would still hide it.
 - The history's end line gains K.
 
+**As built (step 8.7):**
+
+- **R8 compares K with two other seqs** instead of D, which the disk's record does not say exactly. K is at most the last seq that was reported as committed, because a memtable takes a write only then. And K is at most the last seq the start finds, in every state, also in the one where nothing unsynced was kept. There the log ends at D, so K ≤ D follows.
+- **The tables are read by the code of the start,** and the check stops before the log is read. What is allowed to be missing is what had expired by the manifest's own clock floor, not by the later time at which the start begins.
+- **States in which a drive destroyed synced bytes** are judged by R8 only if the server starts.
+- **In a history file** the end line has one more field, `tables-through K`. It is left out if there were no tables, so older files can still be read. The next start may not go on from a seq below it.
+- **After a real `kill -9`** the tables are read from a copy of the directory, before the next start changes anything.
+- **Deleted log files are kept aside.** The crash harness needs the time of every write, and takes it from the log. Its server gives each log file a second name in another directory before it deletes it. So the harness still reads the whole log from seq 1, and does not have to believe the tables.
+
 ### Planted bugs
 
 | Bug | What the patch does | Must be caught by | Step |
@@ -583,7 +601,7 @@ The gate keeps the log above K near 1.2 GiB, so the cap no longer has a use for 
 | **M23** | A failed flush is only logged | `FlushFailureTest.aFailedFlushMakesTheNodeReadOnly` | 8.6 |
 | **M24** | The gate does not look at the waiting memtables | `FlushGateTest.writesWaitWhileTooManyMemtablesWait` | 8.6 |
 
-M1, M3, M5, M8 and M10 are planted again in step 8.7 and must then be caught through what clients were told, or by R8.
+M1, M3, M5, M8 and M10 are planted again in step 8.7 and must then be caught through what clients were told, or by R8. Their second rows in `bugs.tsv` are M1R, M3R, M5R, M8R and M10R.
 
 ## 12. Build split
 
