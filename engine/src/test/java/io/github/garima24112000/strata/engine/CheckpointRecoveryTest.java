@@ -28,12 +28,17 @@ import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.Timeout;
 
 /** What a start makes of manifest, tables and log (ADR-011, section 4 and section 7). */
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
 class CheckpointRecoveryTest {
+    /** Tag of a test that does not use {@link #files}. */
+    private static final String OWN_SERVER = "own-server";
+
     private static final LogLimits LIMITS = LogLimits.of(LogLevel.ALWAYS, Long.MAX_VALUE);
     private static final String MANIFEST = "MANIFEST";
 
@@ -42,7 +47,10 @@ class CheckpointRecoveryTest {
     private Map<String, String> content;
 
     @BeforeEach
-    void aServerWithTables() throws Exception {
+    void aServerWithTables(TestInfo test) throws Exception {
+        if (test.getTags().contains(OWN_SERVER)) {
+            return; // so that a wrong start fails in the test itself
+        }
         LogOnTestDisk log = LogOnTestDisk.create(LogLevel.ALWAYS, new MemtableLimits(Long.MAX_VALUE, Long.MAX_VALUE));
         log.gate.hold(Kind.FORCE, TableFiles.name(1)); // so that all three are installed at once
         log.gate.hold(Kind.DELETE, "wal-");
@@ -350,6 +358,7 @@ class CheckpointRecoveryTest {
      * deleted, or some of them are back.
      */
     @Test
+    @Tag(OWN_SERVER)
     void noRecordIsAppliedTwiceAfterACrashDuringLogDeletion() throws Exception {
         String big = "v".repeat(600);
         Deletion deletion = deletion(6, new Command[] {Cmd.set("a", big), Cmd.set("b", big), Cmd.set("a", big), Cmd.set("c", big),
@@ -372,6 +381,7 @@ class CheckpointRecoveryTest {
 
     /** Planted M11. Of six log files five are deleted, and each deletion reaches the disk on its own (ADR-005, section 1). */
     @Test
+    @Tag(OWN_SERVER)
     void aGapAmongDeletedLogFilesIsNotDamage() throws Exception {
         List<Command> writes = new ArrayList<>();
         for (int i = 1; i <= 5; i++) {
@@ -381,12 +391,13 @@ class CheckpointRecoveryTest {
         Map<String, String> all = FlushKit.content(deletion.log());
         assertEquals(4, all.size());
         Set<List<String>> left = new HashSet<>();
+        Set<Integer> afterwards = new TreeSet<>();
         deletion.log().disk.cutAt(deletion.from() + 5).all(state -> {
             left.add(logs(state.files().keySet()));
             try {
                 LogOnTestDisk found = start(state.files(), UnaryOperator.identity());
                 assertEquals(all, FlushKit.content(found), state::what);
-                assertEquals(1, logs(found.disk.list()).size(), "the start deletes what came back");
+                afterwards.add(logs(found.disk.list()).size());
             } catch (StartRefusedException e) {
                 throw new AssertionError(logs(state.files().keySet()) + ": " + e.getMessage(), e);
             } catch (Exception e) {
@@ -394,6 +405,7 @@ class CheckpointRecoveryTest {
             }
         });
         assertEquals(32, left.size(), "each of the five is there or not");
+        assertEquals(Set.of(1), afterwards, "each start deletes what came back");
         assertTrue(left.contains(List.of("wal-%019d.log".formatted(1), "wal-%019d.log".formatted(6))), "only the first and the last");
     }
 }
