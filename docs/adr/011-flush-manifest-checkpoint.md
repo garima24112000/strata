@@ -4,7 +4,7 @@ Purpose: how committed writes move from memory into table files, when a log file
 
 - Status: Accepted (2026-12-25)
 - Date: 2026-12-25
-- Step: 8.1 (design), 8.2 (table and manifest files), 8.3 (memtables), 8.4 (flush and start), 8.5 (log deletion); the rest in steps 8.6 to 8.9 (section 12)
+- Step: 8.1 (design), 8.2 (table and manifest files), 8.3 (memtables), 8.4 (flush and start), 8.5 (log deletion), 8.6 (limits and errors); the rest in steps 8.7 to 8.9 (section 12)
 - Issues: [B4 (#5)](https://github.com/garima24112000/strata/issues/5). Builds on ADR-002, ADR-003, ADR-004, ADR-005, ADR-009 and ADR-010
 
 ## Context
@@ -93,7 +93,10 @@ The size is a charge for each key and element plus its bytes, as for pending wri
 - **Memory of memtables:** at most 3 × 64 + 256 = 448 MiB of charge, plus one record. Usually about 64 MiB.
 - **Log above K:** at most 3 × 256 + 256 MiB, plus the file K is in: about 1.2 GiB.
 - **No deadlock.** The log thread waits for the pool. The pool waits for the disk and, at `everysec`, for D. D is moved by the sync thread, which waits only for the disk. At `always` a committed record is already synced. The pool never waits for the executor.
-- **Seen from outside:** a warning after 2 s, as for a stalled disk. `INFO` gains `checkpoint_seq`, `tables`, `table_bytes`, `memtable_bytes`, `frozen_memtables` and `flush_stalled`.
+- **How it works (step 8.6).** The executor does not freeze a full memtable while 2 frozen ones wait. It marks the gate as closed and goes on applying what is already written. The installer opens the gate when it has installed. The next record that commits then freezes the full memtable. A server without writes keeps it as it is.
+- **The log thread looks at the gate before each record,** also inside a batch: what it has taken so far is written, synced and reported first. While it waits it holds no lock, so the sync thread, the flushes and `INFO` go on.
+- **A failure or a stop opens the gate,** because nothing is installed any more after either. After a failure the log thread writes nothing. At a stop it writes what was accepted before; that is at most the pending-write credit, and it stays in the log for the next start.
+- **Seen from outside:** a warning after 2 s of waiting at the gate, again every 10 s, and a line when it is over, as for a stalled disk. `INFO` gains `checkpoint_seq`, `tables`, `table_bytes`, `memtable_bytes`, `frozen_memtables` and `flush_stalled`.
 
 ## 2. Which writes a table may hold
 
@@ -493,6 +496,15 @@ So each frozen memtable keeps the time it compared with: the time of the first p
 The gate keeps the log above K near 1.2 GiB, so the cap no longer has a use for the log. But **until compaction exists (Section 11), nothing deletes a table.** Overwriting the same keys for hours would fill the disk with tables, as it did with log.
 
 **Recommended:** the cap stays at 8 GiB and counts log files and tables together. The option is renamed from `--max-log-bytes` to `--max-disk-bytes`; nothing has been released. At the cap the server is read-only and stays so after a restart, as today, with a warning at half. The log thread checks it before each write. Flushes under way may pass it by the size of their tables. Section 11 decides again.
+
+**What is counted (step 8.6):** all log files, and every table that has been written, also one that is not installed yet. The manifest is left out: it takes some dozens of bytes for each table.
+
+**After a restart at the cap** the first write fails again. There is one exception. If the replay left a memtable above a limit, the start flushes it, and the log files that this deletes can bring the total below the cap. Then writes are accepted again, because there is room.
+
+### A normal stop during a flush (step 8.6)
+
+- The flush ends before its next step (section 6), and the stop waits for that within its limit of 8 s. What is not installed stays in the log, and the next start removes the unlisted table.
+- A call that never returns does not hold up the stop: it ends at the limit, with a warning, and the end of the process frees the directory. Every accepted write had already been written and reported, so no client is told `-UNCERTAIN` because of a flush.
 
 ## 10. Lists and hashes
 

@@ -874,3 +874,11 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - The simulated disk can now fail a sync of the directory. The changes of names that it should have saved stay uncertain until a newer change of the same name is synced.
 - The crash tests no longer compare with a replay of the whole log, which is gone. They compare with the client's commands, run once more on a server without a disk.
 - Alternatives considered: only a flag that the installer looks at before it deletes (the failed sync of a flush could still make a new log file look safe); deleting on the log thread (its writes would wait for it).
+
+### 2026-12-26 · Step 8.6 · The gate, the disk limit, and memtables on by default
+- Decision: the real server writes tables at `always` and `everysec`, with 64 MiB, 256 MiB, 2 threads and at most 2 waiting memtables. At `none` there are none. There is no option for these numbers.
+- A full memtable is frozen only when fewer than 2 wait. Until then it stays the active one, and the log thread waits before its next record.
+- A stop or a failure opens the gate, because nothing is installed after either.
+- `--max-log-bytes` is now `--max-disk-bytes` and counts log files and tables. The old name is not accepted: nothing has been released.
+- A warning about flushes is separate from the one about the log's disk, and so is its field in `INFO` (`flush_stalled`): the log's disk can be fine while flushes are slow.
+- Alternatives considered: freezing a third memtable and closing the gate then (one more waits than the ADR says); keeping the gate closed during a stop (the log thread would wait until the stop's limit, and accepted writes would be answered `-UNCERTAIN`).

@@ -597,8 +597,10 @@ There is no flush yet. All data is in memory **and** in the log, the log is the 
 | | Section 6 | Section 8 |
 |---|---|---|
 | Data | must fit the heap (default: a quarter of the machine's memory). If it does not, the process ends (ADR-002) and ends again at each start | flushed tables; memory is bounded in Section 12 |
-| Log size | grows until **8 GiB** (`--max-log-bytes`) | files are deleted once their data is in tables |
+| Log size | grows until **8 GiB** (`--max-disk-bytes`, called `--max-log-bytes` until step 8.6) | files are deleted once their data is in tables |
 | Start time | grows with everything ever written | only records after the checkpoint |
+
+**Since step 8.6** the limit counts log files and tables together (ADR-011, section 9).
 
 **At the limit** the log behaves as if the disk were full: read-only, and still so after a restart. The message names the setting. Without a limit, a benchmark left running would fill the disk of the machine it runs on. A
 warning is logged at half the limit. (Question 6.)
@@ -701,7 +703,7 @@ W19 checks the harness itself. More tests, by layer:
 | Step | What | Tests |
 |---|---|---|
 | **6.2** The log's files | In `storage`: the seam and its three test disks, record and segment format, creating files, reading, torn or damaged, rewriting, the lock | `RecordFormatTest`, `SegmentTest`, `LogDirectoryTest`, the parts of `RecoveryTest` that need no engine. Planted W4 to W6, W10, W11, W16, W17, W20, W21 |
-| **6.3** `always`, recovery, first crash runs | In `engine`: the effect encoding, the log thread, failure, `StartState`. In `server`: `--dir`, `--durability`, `--max-log-bytes`, recovery before listening. The crash harness for `always`, in `ci.sh` | `CommitStageContract`, `LogStageTest`, `LogFailureTest`, `RecoveryTest`, `RecoveryExpiryTest`, B2's checks end to end, `CrashHarnessTest`. Planted W1 to W3, W7 to W9, W18 |
+| **6.3** `always`, recovery, first crash runs | In `engine`: the effect encoding, the log thread, failure, `StartState`. In `server`: `--dir`, `--durability`, `--max-disk-bytes` (then `--max-log-bytes`), recovery before listening. The crash harness for `always`, in `ci.sh` | `CommitStageContract`, `LogStageTest`, `LogFailureTest`, `RecoveryTest`, `RecoveryExpiryTest`, B2's checks end to end, `CrashHarnessTest`. Planted W1 to W3, W7 to W9, W18 |
 | **6.4** `everysec` | The sync and watching threads, the gate, T_warn and T_stop, the `INFO` fields, the harness for `everysec` | `EverysecLimitTest`, the contract and failure tests at this level. Planted W12 to W15, W19 |
 | **6.5** Closing | 1,000 crash cycles, `bench-log.sh`, guarantees.md, README, compatibility.md, the manual test; full `planted.sh`, `compat.sh`, `clients.sh --upstream` | |
 
