@@ -1443,3 +1443,11 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: all syncs of the directory go through one guard. They run one after the other, and after the first failure every later sync and every deletion is refused (ADR-011, section 9).
 - Regression test: the test above, and the rest of `LogDeletionTest`.
 - Planted or real: real (product code; no released server wrote tables).
+
+### 2026-12-26 · Step 8.5 · The test of "applied once" had no record at or below K to skip
+- Symptom: planted bug M2 (a start also applies the log's records at or below K) was caught at first, then missed by the same test.
+- How found: the first catch was a failure in the setup that the test shared with others, not its own check. Without that setup, `planted.sh` reported M2 as missed.
+- Root cause: in the test's log the file behind K began exactly at K + 1. So the log that a start reads held no record at or below K, and half of the check could not fail.
+- Fix: K and K + 1 are now in one file, and the test checks that first.
+- Regression test: `CheckpointRecoveryTest.noRecordIsAppliedTwiceAfterACrashDuringLogDeletion`, with M2.
+- Planted or real: real, in a test.

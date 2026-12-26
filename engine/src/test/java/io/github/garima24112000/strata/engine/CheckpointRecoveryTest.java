@@ -362,9 +362,11 @@ class CheckpointRecoveryTest {
     void noRecordIsAppliedTwiceAfterACrashDuringLogDeletion() throws Exception {
         String big = "v".repeat(600);
         Deletion deletion = deletion(6, new Command[] {Cmd.set("a", big), Cmd.set("b", big), Cmd.set("a", big), Cmd.set("c", big),
-            Cmd.rpush("l", "x", "y"), Cmd.lpop("l")}, Cmd.rpush("l", "z"), Cmd.set("d", big + big));
+            Cmd.set("a", "v".repeat(300)), Cmd.lpush("l", "x")}, Cmd.rpush("l", "z"), Cmd.set("d", big + big));
         int states = 0;
         Set<Integer> logFiles = new TreeSet<>();
+        assertEquals(List.of(1L, 2L, 3L, 4L, 5L, 8L), logs(deletion.log().disk.afterProcessCrashAt(deletion.from(), false).list()).stream()
+                .map(name -> Long.parseLong(name.replaceAll("[^0-9]", ""))).toList(), "K and K + 1 are in one file");
         for (int calls = deletion.from(); calls <= deletion.to(); calls++) {
             List<PowerLossDisk> left = new ArrayList<>(List.of(deletion.log().disk.afterProcessCrashAt(calls, false)));
             deletion.log().disk.cutAt(calls).all(state -> left.add(state.disk()));
