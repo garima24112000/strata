@@ -152,3 +152,14 @@ M14	M14-damaged-manifest-counts-as-none.patch	:storage:test	ManifestTest.aDamage
 M15	M15-file-value-not-in-the-checksums.patch	:storage:test	TableFormatTest.aBlockOfAnotherTableIsDamage	fail	The file value is not in a table's checksums
 M21	M21-removed-field-leaves-no-marker.patch	:engine:test	MemtableTest.aRemovedFieldStaysRemovedAboveAnOlderTable	fail	A removed hash field leaves no marker in the memtable
 M22	M22-expiry-of-an-older-string-not-in-the-memtable.patch	:engine:test	MemtableTest.anExpiryOfAnOlderStringKeepsItsValue	fail	An EXPIRE of a string that an older table holds is not in the memtable
+M1	M1-table-installed-before-earlier-ones.patch	:engine:test	FlushOrderTest.kNeverPassesAnUnflushedRange	fail	K passes an unflushed range: a finished table is installed without waiting for earlier ones (the check of the manifest is off too)
+M5	M5-table-not-synced.patch	:engine:test	FlushScenariosTest.aPowerFailureAtEveryStepStarts	fail	A table is not synced before the manifest names it
+M7	M7-directory-not-synced-after-the-table.patch	:engine:test	FlushScenariosTest.aPowerFailureAtEveryStepStarts	fail	The directory is not synced after a table is written
+M8	M8-memtable-filled-at-the-execution.patch	:engine:test	FlushFailureTest.noTableHoldsAWriteFromFOn	fail	The memtable is filled at the execution, not at the commit, so a flush holds a write past F
+M9	M9-flush-does-not-wait-for-the-sync.patch	:engine:test	FlushOrderTest.noTableIsBegunBeforeItsWritesAreSynced	fail	At everysec a flush does not wait until its writes are synced in the log
+M13	M13-unlisted-table-is-loaded.patch	:engine:test	CheckpointRecoveryTest.aTableThatIsNotListedIsRemovedUnread	fail	A table that is not listed is loaded
+M16	M16-start-ignores-the-manifests-times.patch	:engine:test	FlushExpiryTest.checkpointStoresTheHighestTime	fail	A start ignores the manifest's times, so the clock starts too early
+M17	M17-clock-floor-is-only-the-time-of-k.patch	:engine:test	FlushExpiryTest.aDroppedKeyStaysExpiredWhenTheClockGoesBack	fail	The clock floor is only the time of the last record in the tables
+M18	M18-flush-drops-expired-entries-by-the-clock.patch	:engine:test	FlushExpiryTest.flushKeepsAnExpiredEntryAPendingRecordMayNeed	fail	A flush drops expired entries by the clock, also those that a pending record may need
+M19	M19-expired-entry-leaves-no-marker.patch	:engine:test	FlushExpiryTest.flushTombstonesAnExpiredEntryAboveAnOlderVersion	fail	A flush drops an expired entry without a delete marker
+M20	M20-oldest-entry-at-a-reused-index-wins.patch	:engine:test	FlushIndexReuseTest.theNewestEntryAtAReusedIndexWins	fail	A list index that was written again is resolved by the oldest entry

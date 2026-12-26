@@ -1,0 +1,12 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
+@@ -1311,7 +1311,7 @@
+                 if (memtables.isFull()) {
+                     // The next record to be applied, if there is one, has the lowest time of all that follow (ADR-009, E-5).
+                     CommitRecord next = pendingLog.peekFirst();
+-                    memtables.freeze(next == null ? now : next.time());
++                    memtables.freeze(now);
+                 }
+             }
+             for (Effect e : head.effects()) {

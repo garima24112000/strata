@@ -1,0 +1,12 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java b/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/DurableLog.java
+@@ -69,7 +69,7 @@
+                         + cut.offset() + ", from seq " + cut.seq() + " on): " + cut.reason()
+                         + ". A write that was interrupted leaves this");
+             }
+-            long lastTime = Math.max(Math.max(base.lastTime(), opened.lastTime()), opened.tables().clockFloor());
++            long lastTime = Math.max(base.lastTime(), opened.lastTime());
+             Flusher flusher = null;
+             Memtables memtables = null;
+             if (memtableLimits != null) {

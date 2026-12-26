@@ -1,0 +1,11 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/TableWriter.java b/storage/src/main/java/io/github/garima24112000/strata/storage/TableWriter.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/TableWriter.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/TableWriter.java
+@@ -120,7 +120,6 @@
+      * @return what the manifest says about the table
+      */
+     ListedTable sync() throws IOException {
+-        file.force(true);
+         return written;
+     }
+ 

@@ -1,0 +1,12 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/Flusher.java b/engine/src/main/java/io/github/garima24112000/strata/engine/Flusher.java
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/Flusher.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/Flusher.java
+@@ -211,7 +211,7 @@
+     private void install(List<Flush> ready) throws IOException {
+         long clockFloor = 0;
+         for (Flush flush : ready) {
+-            clockFloor = Math.max(clockFloor, flush.memtable.expiryTime());
++            clockFloor = Math.max(clockFloor, flush.memtable.lastTime());
+         }
+         tables.install(ready.stream().map(flush -> flush.table).toList(), ready.getLast().memtable.lastTime(), clockFloor);
+     }

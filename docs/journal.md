@@ -1416,3 +1416,21 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: the test exchanges parts between two tables that the running code has written.
 - Regression test: M15 now fails because the exchanged block is accepted ("nothing was thrown").
 - Planted or real: real (a weak test).
+
+### 2026-12-26 · Step 8.4 · Three planted bugs had not applied since step 8.3
+- Symptom: `git apply --check` refused the patches of E18, Q6 and T10, before anything of step 8.4 had been written.
+- How found: a check of all patches at the beginning of the step's code.
+- Minimal reproduction: at a20ee2a, `git apply --check scripts/planted/Q6-commit-applies-latest-pending-value.patch`.
+- Root cause: step 8.3 added the memtable's lines next to the ones that these patches change. In that step only its own planted bugs were run.
+- Fix: the three patches are remade, with ten others that the changes of step 8.4 touched. Each still plants the same mistake.
+- Regression test: none new. `scripts/planted.sh` calls a patch that does not apply an error, but only when that bug is run; the full run comes before the section closes.
+- Planted or real: real (stale test patches; no product code was wrong).
+
+### 2026-12-26 · Step 8.4 · Power-loss runs with memtables wrote no tables
+- Symptom: with memtables on, 0 of about 15,000 states of the mixed load had a table.
+- How found: a new check in `PowerLossTest` that enough states come from tables. Without it the runs would have passed and shown nothing.
+- Minimal reproduction: the mixed load of `PowerLossTest` with a memtable limit of 3,000 bytes of charge and no limit for its log.
+- Root cause: the load has few keys and writes them again and again, and the charge counts a key once. So the memtable never got full.
+- Fix: the runs limit the log of a memtable too. That is the case this limit exists for (ADR-011, section 1).
+- Regression test: the check itself.
+- Planted or real: real (a gap in a test).
