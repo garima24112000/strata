@@ -7,7 +7,7 @@ package io.github.garima24112000.strata.storage;
  * @param maxSeq the last one
  * @param footerChecksum the CRC32C that stands in its footer
  */
-record ListedTable(long number, long bytes, long minSeq, long maxSeq, long fileValue, int footerChecksum) {
+public record ListedTable(long number, long bytes, long minSeq, long maxSeq, long fileValue, int footerChecksum) {
     String name() {
         return TableFormat.tableName(number);
     }

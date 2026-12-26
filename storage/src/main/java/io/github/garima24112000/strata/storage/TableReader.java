@@ -11,11 +11,6 @@ import java.util.zip.CRC32C;
  * damaged stops the start, because its records may be gone from the log.
  */
 final class TableReader {
-    /** Gets the entries in their order. All of them count only if {@link TableReader#read} returns normally. */
-    interface EntryHandler {
-        void entry(TableEntry entry) throws IOException;
-    }
-
     private final ListedTable listed;
     private final String name;
     private final StorageFile file;
@@ -33,7 +28,7 @@ final class TableReader {
      *
      * @throws StartRefusedException if the file is missing, damaged, of a newer version, or not the table that was listed
      */
-    static TableFooter read(Directory directory, long logId, ListedTable listed, EntryHandler handler) throws IOException {
+    static TableFooter read(Directory directory, long logId, ListedTable listed, TableEntryHandler handler) throws IOException {
         if (!directory.list().contains(listed.name())) {
             throw new StartRefusedException(listed.name() + " is missing, but the manifest lists it. Nothing was changed.");
         }
@@ -42,7 +37,7 @@ final class TableReader {
         }
     }
 
-    private TableFooter read(long logId, EntryHandler handler) throws IOException {
+    private TableFooter read(long logId, TableEntryHandler handler) throws IOException {
         long size = file.size();
         // First, so that a file of a newer version is called that, whatever its size is.
         header = TableHeader.decode(name, bytes(0, (int) Math.min(size, TableFormat.HEADER_BYTES), TableFormat.HEADER_BYTES));
@@ -88,7 +83,7 @@ final class TableReader {
         return ByteBuffer.wrap(bytes, 0, content);
     }
 
-    private void readBlocks(TableFooter footer, ByteBuffer index, EntryHandler handler) throws IOException {
+    private void readBlocks(TableFooter footer, ByteBuffer index, TableEntryHandler handler) throws IOException {
         TableOrder order = new TableOrder(footer.minSeq(), footer.maxSeq());
         long at = TableFormat.HEADER_BYTES;
         long entries = 0;

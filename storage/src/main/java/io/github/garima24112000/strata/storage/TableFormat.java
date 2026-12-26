@@ -36,6 +36,10 @@ final class TableFormat {
         return String.format(Locale.ROOT, "table-%019d.sst", number);
     }
 
+    static long numberOf(String tableName) {
+        return Long.parseLong(tableName.substring(6, 25));
+    }
+
     static boolean isTableName(String name) {
         return TABLE_NAME.matcher(name).matches();
     }

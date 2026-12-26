@@ -8,7 +8,7 @@ import java.nio.ByteBuffer;
  * One entry of a table: the newest state of a key, of a list element or of a hash field in the range of seqs that the table
  * covers (ADR-011, section 3). The arrays are shared, never changed. {@code expiry} is {@link Long#MIN_VALUE} for none.
  */
-sealed interface TableEntry {
+public sealed interface TableEntry {
     byte kind();
 
     /** The seq of the write that made it. */

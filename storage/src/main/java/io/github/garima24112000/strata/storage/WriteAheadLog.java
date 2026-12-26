@@ -6,7 +6,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.CRC32C;
 
-/** Opens the log of a directory: reads it, repairs its end, and gives the place to go on writing (ADR-004, section 8). */
+/**
+ * Opens a directory: reads the tables that its manifest lists and the log behind them, repairs the log's end, and gives the place to go
+ * on writing (ADR-004, section 8; ADR-011, section 7).
+ */
 public final class WriteAheadLog {
     /** A log file and its header; the header is null if it is not a whole one, which only an empty last file may have. */
     private record Segment(String name, long size, SegmentHeader header) {
@@ -40,8 +43,8 @@ public final class WriteAheadLog {
     }
 
     /**
-     * Locks the directory, gives every record to {@code handler}, and returns a log that is ready for the next one.
-     * Nothing on the disk is changed, except the lock file, before the whole log has been read and found good.
+     * Locks the directory, gives everything in it to {@code handler}, and returns a log that is ready for the next record.
+     * Nothing on the disk is changed, except the lock file, before everything has been read and found good.
      *
      * @param directory stays locked, also when this throws; the caller closes it
      * @throws StartRefusedException if the server must not start with this log
@@ -53,13 +56,46 @@ public final class WriteAheadLog {
 
     private OpenedLog open(RecordHandler handler) throws IOException {
         List<String> names = directory.list();
-        List<Segment> segments = readHeaders(names.stream().filter(LogFormat::isLogName).toList());
+        Manifest manifest = Manifest.read(directory);
+        long checkpoint = manifest == null ? 0 : manifest.checkpoint();
+        long timeOfCheckpoint = manifest == null ? 0 : manifest.timeOfCheckpoint();
 
-        SegmentReader reader = new SegmentReader(handler, settings.bufferBytes());
-        LogCut cut = null;
+        List<String> logs = names.stream().filter(LogFormat::isLogName).toList();
+        Segment unfinished = unfinishedBehind(checkpoint, timeOfCheckpoint, manifest, logs);
+        if (unfinished != null) {
+            logs = logs.subList(0, logs.size() - 1);
+        }
+        List<String> tables = names.stream().filter(TableFormat::isTableName).toList();
+        if (logs.isEmpty() && (manifest != null || !tables.isEmpty())) {
+            throw new StartRefusedException("there is " + (manifest != null ? Manifest.NAME : tables.getFirst())
+                    + ", but no log file that can be used. No crash leaves this, so a file was removed. Nothing was changed.");
+        }
+        int begin = beginOfChain(logs, checkpoint);
+        List<Segment> segments = readHeaders(logs.subList(begin, logs.size()), manifest);
         long earlierBytes = 0;
+        for (String leftover : logs.subList(0, begin)) { // the tables hold all of it; not read
+            earlierBytes += sizeOf(leftover);
+        }
+
+        if (manifest != null) { // the newest first
+            for (ListedTable table : manifest.tables().reversed()) {
+                TableReader.read(directory, manifest.logId(), table, handler::entry);
+            }
+        }
+        handler.tablesRead(checkpoint);
+
+        SegmentReader reader = new SegmentReader((seq, time, count, effects) -> {
+            if (seq > checkpoint) {
+                handler.record(seq, time, count, effects);
+            } else if (seq == checkpoint && time != timeOfCheckpoint) {
+                throw new StartRefusedException("the log's record of seq " + seq + " has the time " + time + ", but " + Manifest.NAME
+                        + " says " + timeOfCheckpoint + ". Nothing was changed.");
+            }
+        }, settings.bufferBytes());
+        startReader(reader, segments, checkpoint, timeOfCheckpoint);
+        LogCut cut = null;
+        int files = begin;
         Segment last = null;
-        Segment unfinished = null;
         for (int i = 0; i < segments.size(); i++) {
             Segment segment = segments.get(i);
             if (i == segments.size() - 1 && !segment.canBeUsed(last, reader.lastTime())) {
@@ -71,19 +107,34 @@ public final class WriteAheadLog {
                 }
                 earlierBytes += last == null ? 0 : last.size();
                 last = segment;
+                files++;
             }
         }
+        if (reader.lastSeq() < checkpoint) {
+            throw new StartRefusedException("the log ends at seq " + reader.lastSeq() + ", but the tables hold everything up to seq "
+                    + checkpoint + ", so the log had been longer. Nothing was changed.");
+        }
         long goodBytes = last == null ? 0 : last.size() - (cut == null ? 0 : cut.bytes());
-        checkRoom(goodBytes, names);
+        checkRoom(goodBytes + (manifest == null ? 0 : manifest.encode().remaining()), names);
 
         // Everything has been read and is good. Only now may the disk be changed.
         for (String name : names) {
-            if (LogFormat.isTemporaryName(name)) {
+            if (LogFormat.isTemporaryName(name) || name.equals(Manifest.TEMPORARY)) {
                 directory.delete(name);
             }
         }
         if (unfinished != null) {
             directory.delete(unfinished.name());
+        }
+        long nextTable = manifest == null ? 1 : manifest.nextTable();
+        for (String table : tables) {
+            nextTable = Math.max(nextTable, TableFormat.numberOf(table) + 1);
+        }
+        if (manifest != null) {
+            // After a kill -9 the one that was read may not be safe yet (ADR-011, section 6, row 6-7).
+            manifest = new Manifest(manifest.edition() + 1, manifest.logId(), checkpoint, timeOfCheckpoint, manifest.clockFloor(),
+                    nextTable, manifest.tables());
+            manifest.replaceIn(directory);
         }
         SegmentHeader header;
         StorageFile file;
@@ -91,17 +142,87 @@ public final class WriteAheadLog {
             header = SegmentHeader.forNewFile(1, 0, LogIdentity.random());
             file = LogWriter.createSegment(directory, header);
             goodBytes = LogFormat.HEADER_BYTES;
+            files = 1;
         } else {
             header = SegmentHeader.forNewFile(last.firstSeq(), last.header().timeFloor(), last.header().log());
             file = rewrite(last.name(), header, goodBytes, reader.fileChecksum());
         }
-        int files = Math.max(1, segments.size() - (unfinished == null ? 0 : 1));
-        LogWriter writer =
-                new LogWriter(directory, header, settings, file, files, earlierBytes, goodBytes, reader.lastSeq(), reader.lastTime());
-        return new OpenedLog(writer, reader.lastSeq(), reader.lastTime(), reader.records(), cut);
+        boolean ready = false;
+        try {
+            removeUnlisted(tables, manifest);
+            LogWriter writer = new LogWriter(directory, header, settings, file, files, earlierBytes, goodBytes, reader.lastSeq(),
+                    reader.lastTime());
+            ready = true;
+            return new OpenedLog(writer, reader.lastSeq(), reader.lastTime(), reader.records(), cut,
+                    new TableStore(directory, header.log().logId(), nextTable, manifest));
+        } finally {
+            if (!ready) {
+                file.close();
+            }
+        }
     }
 
-    private List<Segment> readHeaders(List<String> names) throws IOException {
+    /**
+     * The last file, if it is empty, would follow the checkpoint directly, and was not finished: then the file before it has the
+     * record at the checkpoint, and must be read. Otherwise null; an unfinished file further on shows when the log is read.
+     */
+    private Segment unfinishedBehind(long checkpoint, long timeOfCheckpoint, Manifest manifest, List<String> logs) throws IOException {
+        if (logs.isEmpty() || LogFormat.firstSeqOf(logs.getLast()) != checkpoint + 1) {
+            return null;
+        }
+        Segment last = readHeader(logs.getLast(), true);
+        boolean ofThisLog = manifest == null || !last.isEmpty() || last.header() != null && last.header().log().logId() == manifest.logId();
+        return last.canBeUsed(null, timeOfCheckpoint) && ofThisLog ? null : last;
+    }
+
+    /** The place of the last file that begins at K + 1 or earlier. If none does, the first file, whose start is then refused. */
+    private static int beginOfChain(List<String> logs, long checkpoint) {
+        int begin = 0;
+        for (int i = 0; i < logs.size(); i++) {
+            if (LogFormat.firstSeqOf(logs.get(i)) <= checkpoint + 1) {
+                begin = i;
+            }
+        }
+        return begin;
+    }
+
+    private static void startReader(SegmentReader reader, List<Segment> chain, long checkpoint, long timeOfCheckpoint)
+            throws DamagedLogException {
+        if (chain.isEmpty() || chain.getFirst().firstSeq() > checkpoint) {
+            reader.startAt(checkpoint, timeOfCheckpoint, checkpoint);
+            return;
+        }
+        Segment first = chain.getFirst();
+        long floor = first.header() == null ? 0 : first.header().timeFloor();
+        if (floor > timeOfCheckpoint) {
+            throw new DamagedLogException(first.name(), 0, first.firstSeq(), "its header says the time before it was " + floor
+                    + ", but the later record at the checkpoint has the time " + timeOfCheckpoint);
+        }
+        reader.startAt(first.firstSeq() - 1, floor, checkpoint);
+    }
+
+    /** What interrupted flushes left. Never read: every write in it is above the checkpoint and in the log. */
+    private void removeUnlisted(List<String> tables, Manifest manifest) throws IOException {
+        List<String> listed = manifest == null ? List.of() : manifest.tables().stream().map(ListedTable::name).toList();
+        boolean removed = false;
+        for (String table : tables) {
+            if (!listed.contains(table)) {
+                directory.delete(table);
+                removed = true;
+            }
+        }
+        if (removed) {
+            directory.sync();
+        }
+    }
+
+    private long sizeOf(String name) throws IOException {
+        try (StorageFile file = directory.open(name)) {
+            return file.size();
+        }
+    }
+
+    private List<Segment> readHeaders(List<String> names, Manifest manifest) throws IOException {
         List<Segment> segments = new ArrayList<>();
         LogIdentity log = null;
         for (int i = 0; i < names.size(); i++) {
@@ -117,6 +238,10 @@ public final class WriteAheadLog {
                             "the file belongs to another log than the files before it");
                 }
                 log = header.log();
+                if (manifest != null && log.logId() != manifest.logId()) {
+                    throw new StartRefusedException(Manifest.NAME + " belongs to another log than " + segment.name()
+                            + ": files of two directories were mixed. Nothing was changed.");
+                }
             }
             segments.add(segment);
         }

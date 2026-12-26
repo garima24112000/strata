@@ -31,6 +31,8 @@ final class TableWriter implements Closeable {
     /** Where the open block begins; its last entry is null if no block is open. */
     private long blockAt;
     private TableEntry lastInBlock;
+    /** Set by {@link #end}. */
+    private ListedTable written;
 
     private TableWriter(StorageFile file, TableHeader header, long minSeq, long maxSeq, long timeOfMaxSeq, int bufferBytes) {
         this.file = file;
@@ -86,13 +88,8 @@ final class TableWriter implements Closeable {
         lastInBlock = null;
     }
 
-    /**
-     * Writes the rest and syncs the file. Its name is safe only after a sync of the directory, which is the caller's next step
-     * (ADR-011, section 6, step 3).
-     *
-     * @return what the manifest says about the table
-     */
-    ListedTable finish() throws IOException {
+    /** Writes the rest: the end of step 1 of ADR-011, section 6. */
+    void end() throws IOException {
         if (lastInBlock != null) {
             endBlock();
         }
@@ -114,8 +111,23 @@ final class TableWriter implements Closeable {
         int footerChecksum = encoded.getInt(TableFooter.CHECKSUM_AT);
         out.putRaw(encoded);
         out.drain();
+        written = new ListedTable(header.number(), out.position(), minSeq, maxSeq, header.fileValue(), footerChecksum);
+    }
+
+    /**
+     * Syncs the file after {@link #end} (step 2). Its name is safe only after a sync of the directory, which is the caller's next step.
+     *
+     * @return what the manifest says about the table
+     */
+    ListedTable sync() throws IOException {
         file.force(true);
-        return new ListedTable(header.number(), out.position(), minSeq, maxSeq, header.fileValue(), footerChecksum);
+        return written;
+    }
+
+    /** {@link #end} and {@link #sync}. */
+    ListedTable finish() throws IOException {
+        end();
+        return sync();
     }
 
     @Override
