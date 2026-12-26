@@ -1451,3 +1451,12 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: K and K + 1 are now in one file, and the test checks that first.
 - Regression test: `CheckpointRecoveryTest.noRecordIsAppliedTwiceAfterACrashDuringLogDeletion`, with M2.
 - Planted or real: real, in a test.
+
+### 2026-12-26 · Step 8.5 · A crash test that sometimes did not see the row "after 9"
+- Symptom: once, on unchanged code and with three test runs side by side, `FlushScenariosTest` failed: no place of the run at `always` belonged to the row "after 9" of ADR-011's crash table. No crash state was wrong.
+- How found: the check that every row was seen, in the first run of `scripts/planted.sh`, which has no bug planted.
+- Minimal reproduction: `FlushScenariosTest.aPlaceBelongsToTheRowsOfBothThreads`, with a sequence of calls from a real run. The whole failure did not come back in several thousand runs. But all four deletions of a run were always completed, and the test counted between one and four of them.
+- Root cause: the test kept one current row for two flush threads. When one thread began a table while the other deleted log files, the row of the deletion was forgotten. If that happens to every deletion of a run, the row is missing.
+- Fix: the test follows each table and the install separately, so a place can belong to several rows. Found on the way: at `everysec` the test's wait for the flushes could end while a memtable still waited for the sync of the log. It now waits until all are installed.
+- Regression test: the one above.
+- Planted or real: real, in a test.

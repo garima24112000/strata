@@ -180,9 +180,12 @@ public final class PowerLossMachine {
         return new Crashed(disk.afterProcessCrashAt(calls, inTheNext));
     }
 
-    /** Waits until every frozen memtable that may be written is in a table that the manifest lists. */
+    /**
+     * Waits until every frozen memtable is in a table that the manifest lists, and the log files that are no longer needed are deleted.
+     * At {@code everysec} that includes the wait for the sync of the log that a flush needs.
+     */
     public void awaitFlushes() throws InterruptedException {
-        ((LogCommitStage) log.stage()).flusher().await(Flusher::isIdle);
+        ((LogCommitStage) log.stage()).flusher().await(f -> f.waiting() == 0 && f.isIdle() || f.isStopped());
     }
 
     private Recovered recover(PowerLossDisk left) {

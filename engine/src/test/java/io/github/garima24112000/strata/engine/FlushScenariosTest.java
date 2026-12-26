@@ -17,6 +17,7 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
@@ -41,7 +42,7 @@ class FlushScenariosTest {
         /** Of the states, those with a manifest that lists a table. */
         private int withTables;
         private int mostPieces;
-        /** States for each row of section 6's table. */
+        /** States for each row of section 6's table. One state can count for several. */
         private final Map<String, Integer> rows = new TreeMap<>(Comparator.comparingInt(ROWS::indexOf));
         private final List<String> refused = new ArrayList<>();
         private final List<String> wrong = new ArrayList<>();
@@ -69,10 +70,7 @@ class FlushScenariosTest {
         }
 
         private void count(Cut cut, int more) {
-            String row = row(cut.lastCalls(Integer.MAX_VALUE));
-            if (row != null) {
-                rows.merge(row, more, Integer::sum);
-            }
+            rows(cut.lastCalls(Integer.MAX_VALUE)).forEach(row -> rows.merge(row, more, Integer::sum));
         }
 
         private void print(String what) {
@@ -238,36 +236,57 @@ class FlushScenariosTest {
     // ---- which row of the table in section 6 a place belongs to
 
     private static final List<String> ROWS = List.of("in 1", "1-2", "2-3", "3-4", "in 4", "4-5", "5-6", "6-7", "7-8", "in 8, 8-9", "after 9");
+    private static final String INSTALL = "install";
+    private static final Pattern CREATE = Pattern.compile("create (\\S+) \\((file \\d+)\\)");
+    private static final Pattern FILE = Pattern.compile("file \\d+");
 
-    /** The step of the last flush, an install or a table, at the end of these lines of the disk's record; null before the first. */
-    private static String row(List<String> calls) {
+    /**
+     * What had been reached at the end of these lines of the disk's record: by each table that no manifest had listed yet, and by the last
+     * install with its deletions. The two threads work at the same time, so a place can belong to several rows.
+     */
+    private static Set<String> rows(List<String> calls) {
         Map<String, String> names = new HashMap<>();
-        String row = null;
+        Map<String, String> steps = new HashMap<>(); // by the table's name, and one for the installs
+        Map<String, String> whenTheSyncBegan = Map.of();
         for (String call : calls) {
-            Matcher create = Pattern.compile("create (\\S+) \\((file \\d+)\\)").matcher(call);
+            Matcher create = CREATE.matcher(call);
             if (create.matches()) {
                 names.put(create.group(2), create.group(1));
             }
-            Matcher file = Pattern.compile(".*?(file \\d+)\\b.*").matcher(call);
-            String name = file.matches() ? names.getOrDefault(file.group(1), "") : "";
+            Matcher file = FILE.matcher(call);
+            String name = file.find() ? names.getOrDefault(file.group(), "") : "";
             if (name.startsWith("table-")) {
-                row = call.endsWith("began") ? "1-2" : call.endsWith("ended") ? "2-3" : "in 1";
+                steps.put(name, call.endsWith("began") ? "1-2" : call.endsWith("ended") ? "2-3" : "in 1");
             } else if (name.equals("MANIFEST.tmp")) {
-                row = call.endsWith("began") ? "4-5" : call.endsWith("ended") ? "5-6" : "in 4";
+                steps.values().removeIf("3-4"::equals);
+                steps.put(INSTALL, call.endsWith("began") ? "4-5" : call.endsWith("ended") ? "5-6" : "in 4");
             } else if (call.startsWith("rename MANIFEST.tmp")) {
-                row = "6-7";
+                steps.put(INSTALL, "6-7");
             } else if (call.startsWith("delete wal-")) {
-                row = "in 8, 8-9";
-            } else if (row != null && call.equals("sync of the directory ended")) {
-                row = switch (row) {
+                steps.put(INSTALL, "in 8, 8-9");
+            } else if (call.equals("sync of the directory began")) {
+                whenTheSyncBegan = Map.copyOf(steps);
+            } else if (call.equals("sync of the directory ended")) {
+                whenTheSyncBegan.forEach((what, step) -> steps.replace(what, step, switch (step) {
                     case "2-3" -> "3-4";
                     case "6-7" -> "7-8";
                     case "in 8, 8-9" -> "after 9";
-                    default -> row;
-                };
+                    default -> step;
+                }));
             }
         }
-        return row;
+        return Set.copyOf(steps.values());
+    }
+
+    /** The other thread begins a table while log files are deleted: a run in which that always happens still has all rows. */
+    @Test
+    void aPlaceBelongsToTheRowsOfBothThreads() {
+        List<String> calls = List.of("rename MANIFEST.tmp to MANIFEST", "sync of the directory began", "sync of the directory ended",
+                "delete wal-0000000000000000012.log", "create table-0000000000000000009.sst (file 21)", "sync of the directory began",
+                "sync of the directory ended");
+        assertEquals(Set.of("7-8"), rows(calls.subList(0, 3)));
+        assertEquals(Set.of("in 8, 8-9", "in 1"), rows(calls.subList(0, 6)));
+        assertEquals(Set.of("after 9", "in 1"), rows(calls));
     }
 
     private static synchronized Seen powerFailures(LogLevel level) throws Exception {
