@@ -3,6 +3,7 @@ package io.github.garima24112000.strata.server;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.garima24112000.strata.engine.DurableLog;
 import io.github.garima24112000.strata.engine.LogLevel;
 import io.github.garima24112000.strata.engine.PowerLossMachine;
 import io.github.garima24112000.strata.server.HistoryChecker.Broken;
@@ -27,16 +28,20 @@ import org.junit.jupiter.api.Timeout;
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class PowerLossTest {
     static final Path KEPT = Path.of("build", "reports", "power-loss");
+    static final long REAL_B = 32L << 20;
     static final int COMMANDS = 600;
     /** Small, so that a run of this size reaches it. {@link #everysecLosesAtMostB} has a run with the real one too. */
     static final long SMALL_B = 20_000;
 
-    /** The first one writes little at a time, the others leave more than one sector loose. Two of the four write tables. */
+    /**
+     * The first one writes little at a time, the others leave more than one sector loose. Three of the four write many tables and delete
+     * log files; the last one has the sizes of the production server, and writes none.
+     */
     static List<Setting> settings(Persistence.Durability level, ServerConfig.Layer layer) {
-        return List.of(new Setting(level, layer, SMALL_B, 500, 0, 100_000, 3_000),
-                new Setting(level, layer, SMALL_B, 500, 2_000, 100_000, 0),
-                new Setting(level, layer, SMALL_B, 20_000, 2_000, 1_000_000, 15_000),
-                new Setting(level, layer, SMALL_B, 1L << 30, 2_000, 1_000_000, 0));
+        return List.of(new Setting(level, layer, SMALL_B, 500, 0, 100_000, 2_000),
+                new Setting(level, layer, SMALL_B, 500, 2_000, 100_000, 6_000),
+                new Setting(level, layer, SMALL_B, 20_000, 2_000, 1_000_000, 8_000),
+                new Setting(level, layer, SMALL_B, DurableLog.DEFAULT_SEGMENT_BYTES, 2_000, 1_000_000, 0));
     }
 
     static final List<Persistence.Durability> LEVELS = List.of(Persistence.Durability.ALWAYS, Persistence.Durability.EVERYSEC);
@@ -65,7 +70,9 @@ class PowerLossTest {
         System.out.println("power loss: " + level + ", " + TestServer.taskLayer() + ": " + tally + ", "
                 + (System.nanoTime() - began) / 1_000_000 + " ms");
         assertTrue(!problems.isEmpty() // then a run ends early, and the tests say what is wrong
-                || tally.loaded() > 150 && tally.mostPieces() >= 8 && tally.harmed() > 20 && tally.fromTables() > 500, "the load left enough unsynced: " + tally);
+                || tally.loaded() > 150 && tally.mostPieces() >= 8 && tally.harmed() > 20, "the load left enough unsynced: " + tally);
+        assertTrue(!problems.isEmpty() || tally.fromTables() > 500 && tally.tables() > 30 && tally.deletedLogs() > 50 && tally.tornTables() > 10
+                && tally.torn() > 300, "enough flushes, deletions and torn sectors: " + tally);
         Result result = new Result(problems, tally);
         RESULTS.put(level, result);
         return result;
@@ -94,6 +101,13 @@ class PowerLossTest {
         assertKept(Persistence.Durability.EVERYSEC, Broken.PREFIX);
     }
 
+    /** R8: at every power failure the tables, read without the log, are the state after the writes 1 to K. Planted M1R, M3R, M5R and M8R. */
+    @Test
+    void theTablesAloneAreTheWritesUpToK() throws Exception {
+        assertKept(Persistence.Durability.ALWAYS, Broken.TABLES);
+        assertKept(Persistence.Durability.EVERYSEC, Broken.TABLES);
+    }
+
     /** Planted H9. The runs with the small B reach it; the run with the real one is {@link #everysecLosesAtMostTheRealB}. */
     @Test
     void everysecLosesAtMostB() throws Exception {
@@ -102,20 +116,26 @@ class PowerLossTest {
         assertTrue(lost > SMALL_B / 2, "the runs come near B: at most " + lost + " bytes lost");
     }
 
+    /** @param memtableBytes as in {@link Setting} */
+    static PowerLossRun realB(ServerConfig.Layer layer, long memtableBytes, long seed, Path kept) throws Exception {
+        PowerLossMachine.Settings production = PowerLossMachine.Settings.production(LogLevel.EVERYSEC);
+        assertEquals(REAL_B, production.maxUnsyncedBytes());
+        Setting setting = new Setting(Persistence.Durability.EVERYSEC, layer, production.maxUnsyncedBytes(), production.segmentBytes(), 0,
+                300_000_000, memtableBytes);
+        PowerLossRun run = new PowerLossRun("real-b", setting, seed, kept);
+        run.load(PowerLossRun.large(500_000), 72, Events.NONE);
+        run.loseEverythingUnsynced(5);
+        return run;
+    }
+
     /** B as in production, 32 MiB, and values of 500,000 bytes on a disk with slow syncs. (Values of 1 MiB would take twice their size of the heap.) */
     @Test
     @Tag("layer-independent") // B belongs to the log; the runs with the small one use both layers
     void everysecLosesAtMostTheRealB() throws Exception {
-        PowerLossMachine.Settings production = PowerLossMachine.Settings.production(LogLevel.EVERYSEC);
-        assertEquals(32L << 20, production.maxUnsyncedBytes());
-        Setting setting = new Setting(Persistence.Durability.EVERYSEC, TestServer.taskLayer(), production.maxUnsyncedBytes(),
-                production.segmentBytes(), 0, 300_000_000, 0);
-        PowerLossRun run = new PowerLossRun("real-b", setting, new Random().nextLong(), KEPT);
-        run.load(PowerLossRun.large(500_000), 72, Events.NONE);
-        run.loseEverythingUnsynced(5);
+        PowerLossRun run = realB(TestServer.taskLayer(), 0, new Random().nextLong(), KEPT);
         System.out.println("power loss: the real B, " + TestServer.taskLayer() + ": " + run.tally());
         assertEquals(Map.of(), run.problems());
-        assertTrue(run.tally().mostLost() > production.maxUnsyncedBytes() / 2, "the run comes near B: " + run.tally());
+        assertTrue(run.tally().mostLost() > REAL_B / 2, "the run comes near B: " + run.tally());
     }
 
     /** Planted H3. */

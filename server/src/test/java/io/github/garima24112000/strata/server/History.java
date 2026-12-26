@@ -58,9 +58,18 @@ record History(List<Start> starts) {
      * @param failedFrom F, or 0 if the log did not fail
      * @param syncFailed whether it was a sync that failed, and not a write
      * @param lostBytes the log bytes of the records above the next start's P, up to {@code committed}; 0 if that is not known
+     * @param checkpoint K: the tables that were left held the writes up to it; 0 for no tables, or if that is not known
      */
-    record End(How how, long committed, long failedFrom, boolean syncFailed, long lostBytes) {
+    record End(How how, long committed, long failedFrom, boolean syncFailed, long lostBytes, long checkpoint) {
+        End(How how, long committed, long failedFrom, boolean syncFailed, long lostBytes) {
+            this(how, committed, failedFrom, syncFailed, lostBytes, 0);
+        }
+
         static final End STOPPED = new End(How.STOP, 0, 0, false, 0);
+
+        End withCheckpoint(long k) {
+            return new End(how, committed, failedFrom, syncFailed, lostBytes, k);
+        }
     }
 
     /**

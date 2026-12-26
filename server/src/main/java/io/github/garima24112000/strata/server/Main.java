@@ -68,7 +68,22 @@ public final class Main {
         return start(config, log, onFatal, ReplyObserver.NONE);
     }
 
+    /** Opens the log of a server; tests put something between it and the disk. */
+    interface LogOpener {
+        DurableLog open(Persistence persistence, ServerLog log) throws IOException;
+    }
+
+    private static DurableLog openLog(Persistence persistence, ServerLog log) throws IOException {
+        return DurableLog.open(persistence.directory(), level(persistence.durability()), persistence.maxDiskBytes(),
+                persistence.segmentBytes(), MemtableLimits.DEFAULT, log::info, log::warn);
+    }
+
     static StrataServer start(ServerConfig config, ServerLog log, Consumer<Throwable> onFatal, ReplyObserver observer)
+            throws IOException {
+        return start(config, log, onFatal, observer, Main::openLog);
+    }
+
+    static StrataServer start(ServerConfig config, ServerLog log, Consumer<Throwable> onFatal, ReplyObserver observer, LogOpener opener)
             throws IOException {
         Persistence persistence = config.persistence();
         CommitStage stage;
@@ -78,8 +93,7 @@ public final class Main {
             stage = new ImmediateCommitStage();
             state = StartState.empty();
         } else {
-            DurableLog recovered = DurableLog.open(persistence.directory(), level(persistence.durability()), persistence.maxDiskBytes(),
-                    persistence.segmentBytes(), MemtableLimits.DEFAULT, log::info, log::warn);
+            DurableLog recovered = opener.open(persistence, log);
             stage = recovered.stage();
             state = recovered.state();
         }

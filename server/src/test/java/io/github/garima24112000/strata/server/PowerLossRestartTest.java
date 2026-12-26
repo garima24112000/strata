@@ -22,9 +22,9 @@ import org.junit.jupiter.api.Timeout;
 class PowerLossRestartTest {
     private static final int COMMANDS = 160;
 
-    /** @param run every second one writes tables */
+    /** @param run every fourth one has the production server's memtables and writes no tables; the others write many */
     static Setting setting(Persistence.Durability level, ServerConfig.Layer layer, int run) {
-        return new Setting(level, layer, PowerLossTest.SMALL_B, 5_000, 1_000, 100_000, run % 2 == 0 ? 5_000 : 0);
+        return new Setting(level, layer, PowerLossTest.SMALL_B, 5_000, 1_000, 100_000, run % 4 == 3 ? 0 : 5_000);
     }
 
     /** Load, process crash, load, power failure, load, process crash, load; then the power fails everywhere. Planted H7 and H8. */

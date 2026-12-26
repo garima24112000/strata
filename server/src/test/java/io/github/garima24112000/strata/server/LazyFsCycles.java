@@ -105,10 +105,10 @@ final class LazyFsCycles {
             return mounted.resolve(directory);
         }
 
-        /** One large file, because LazyFS is told the name of the file before the write that it tears. */
+        /** One large file, because LazyFS is told the name of the file before the write that it tears. No tables yet (ADR-011, step 8.8). */
         @Override
-        public long segmentBytes() {
-            return torn ? 64L << 20 : CrashHarnessTest.Volume.super.segmentBytes();
+        public CrashHarnessTest.Sizes sizes(Random any) {
+            return new CrashHarnessTest.Sizes(torn ? 64L << 20 : CrashHarnessTest.SEGMENT_BYTES, 0);
         }
 
         @Override

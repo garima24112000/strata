@@ -100,13 +100,34 @@ public final class PowerCut {
 
     private static final Missing ZEROS = sector -> null;
 
+    /** Remembers whether there was an old block. */
+    private static final class Noticing implements Missing {
+        private final Missing missing;
+        private boolean used;
+
+        private Noticing(Missing missing) {
+            this.missing = missing;
+        }
+
+        @Override
+        public byte[] in(Sector sector) {
+            byte[] old = missing.in(sector);
+            used |= old != null;
+            return old;
+        }
+    }
+
     /**
-     * What a file holds: the first {@code from} bytes of {@code sure}, then {@code rest}. Many of them are kept at a time, and they
+     * What a file holds, and whether it has a torn sector or a block of a file that is gone: the first {@code from} bytes of {@code sure}, then {@code rest}. Many of them are kept at a time, and they
      * differ only behind what is sure.
      */
-    private record Content(byte[] sure, int from, byte[] rest, String what) {
+    private record Content(byte[] sure, int from, byte[] rest, String what, boolean torn, boolean oldBlocks) {
         Content(byte[] bytes, String what) {
-            this(bytes, 0, bytes, what);
+            this(bytes, what, false, false);
+        }
+
+        Content(byte[] bytes, String what, boolean torn, boolean oldBlocks) {
+            this(bytes, 0, bytes, what, torn, oldBlocks);
         }
 
         byte[] bytes() {
@@ -404,9 +425,15 @@ public final class PowerCut {
     private DiskState state(Map<String, Integer> names, Map<Integer, Content> changed, String what, boolean harmsSynced) {
         Map<String, byte[]> found = new TreeMap<>();
         StringBuilder text = new StringBuilder(this + ": " + what);
+        String[] torn = {null};
+        boolean[] withOldBlocks = {false};
         names.forEach((name, number) -> {
             Content content = changed.get(number);
             found.put(name, content == null ? files.get(number).sure.clone() : content.bytes());
+            if (content != null) {
+                torn[0] = content.torn() ? name : torn[0];
+                withOldBlocks[0] |= content.oldBlocks();
+            }
             text.append("; ").append(name).append(content == null ? " as synced" : content.what());
         });
         List<byte[]> left = new ArrayList<>();
@@ -417,7 +444,7 @@ public final class PowerCut {
             }
         }
         return new DiskState(text.toString(), found, List.copyOf(left.subList(Math.max(0, left.size() - MOST_FREED), left.size())),
-                harmsSynced);
+                harmsSynced, torn[0], withOldBlocks[0]);
     }
 
     // ---- all states
@@ -491,9 +518,10 @@ public final class PowerCut {
         for (int size : sizes(file)) {
             int[] versions = new int[(int) sectors.stream().filter(sector -> sector.from() < size).count()];
             do {
-                byte[] rest = build(file, sectors, start, size, versions, missing);
+                Noticing noticing = new Noticing(missing);
+                byte[] rest = build(file, sectors, start, size, versions, noticing);
                 if (seen.add(ByteBuffer.wrap(rest))) {
-                    contents.add(new Content(file.sure, start, rest, describe(size, sectors, versions)));
+                    contents.add(new Content(file.sure, start, rest, describe(size, sectors, versions), false, noticing.used));
                 }
             } while (next(versions, sectors));
         }
@@ -612,13 +640,22 @@ public final class PowerCut {
 
     /** Each piece kept or lost by chance; one in four shows old blocks, and one in ten has a torn sector. */
     private DiskState random(Random random) {
+        return random(random, random.nextInt(10) == 0 ? any(looseSectors(), random) : null);
+    }
+
+    /** As one of the random states of {@link #usual}, and always with a torn sector. Empty if no sector is loose. */
+    public Optional<DiskState> tornSector(Random random) {
+        return Optional.ofNullable(any(looseSectors(), random)).map(torn -> random(random, torn));
+    }
+
+    private List<Sector> looseSectors() {
+        return files.keySet().stream().flatMap(n -> sectors(n).stream()).toList();
+    }
+
+    private DiskState random(Random random, Sector torn) {
         double keep = List.of(0.1, 0.5, 0.9).get(random.nextInt(3));
         boolean oldBlocks = random.nextInt(4) == 0;
         Missing missing = oldBlocks ? sector -> anyOldBlock(sector, random) : ZEROS;
-        Sector torn = null;
-        if (random.nextInt(10) == 0) {
-            torn = any(files.keySet().stream().flatMap(n -> sectors(n).stream()).toList(), random);
-        }
         Map<Integer, Content> contents = new HashMap<>();
         for (int number : files.keySet()) {
             OnDisk file = files.get(number);
@@ -628,13 +665,14 @@ public final class PowerCut {
             boolean isTorn = torn != null && torn.file() == number;
             int size = isTorn || random.nextBoolean() ? file.largestSize()
                     : file.sure.length + random.nextInt(file.largestSize() - file.sure.length + 1);
-            byte[] bytes = build(file, sectors, size, versions, missing);
+            Noticing noticing = new Noticing(missing);
+            byte[] bytes = build(file, sectors, size, versions, noticing);
             String what = describe(size, sectors, versions);
             if (isTorn) {
                 tear(bytes, torn, random);
                 what += ", sector " + torn.number() + " torn";
             }
-            contents.put(number, new Content(bytes, what));
+            contents.put(number, new Content(bytes, what, isTorn, noticing.used));
         }
         return state(namesWith(loose -> random.nextDouble() < keep), contents, oldBlocks ? "random, old blocks" : "random", false);
     }

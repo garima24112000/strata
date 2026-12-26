@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 
 /**
  * A directory after recovery (ADR-004, section 8; ADR-011, section 7): the state of every write in it, from its tables and its log, and
@@ -38,9 +39,15 @@ public record DurableLog(StartState state, CommitStage stage, long records, long
      */
     public static DurableLog open(Path path, LogLevel level, long maxDiskBytes, long segmentBytes, MemtableLimits memtables,
             Consumer<String> info, Consumer<String> warnings) throws IOException {
+        return open(path, UnaryOperator.identity(), level, maxDiskBytes, segmentBytes, memtables, info, warnings);
+    }
+
+    /** @param between stands between the log and the real directory, for tests */
+    static DurableLog open(Path path, UnaryOperator<Directory> between, LogLevel level, long maxDiskBytes, long segmentBytes,
+            MemtableLimits memtables, Consumer<String> info, Consumer<String> warnings) throws IOException {
         RealDirectory directory = RealDirectory.open(path, warnings);
         long started = System.nanoTime();
-        DurableLog log = openIn(directory, new LogSettings(segmentBytes, LogSettings.DEFAULT.bufferBytes()),
+        DurableLog log = openIn(between.apply(directory), new LogSettings(segmentBytes, LogSettings.DEFAULT.bufferBytes()),
                 LogLimits.of(level, maxDiskBytes), memtables, LogClock.SYSTEM, StartState.empty(), warnings);
         info.accept("log in " + directory.path() + ": " + (log.records == 0 ? "new and empty" : log.records
                 + " records recovered, through seq " + log.state.lastSeq()

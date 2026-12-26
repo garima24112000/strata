@@ -17,6 +17,7 @@ import io.github.garima24112000.strata.server.HistoryChecker.Need;
 import io.github.garima24112000.strata.server.HistoryChecker.Op;
 import io.github.garima24112000.strata.server.HistoryChecker.Problem;
 import io.github.garima24112000.strata.server.HistoryChecker.State;
+import io.github.garima24112000.strata.server.HistoryChecker.Tables;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -316,6 +317,48 @@ class HistoryRulesTest {
         onlyRightWith(SEQ_USED_AGAIN, "2  2  1001  SET b 2", "4  4  1001  SET b 2", "seqs are not exactly 2..4"); // not from P + 1 on
         onlyRightWith(SEQ_USED_AGAIN, "LPOP l       $y", "LPOP l       $x", "popped more often than it was pushed"); // over two starts
         onlyRightWith(SEQ_USED_AGAIN, "start 1  always  B 100  from-seq 0", "start 1  always  B 100  from-seq 1", "something before it is missing");
+    }
+
+    // ---- R8
+
+    private static List<Problem> tables(State inTables, long committed, long found) throws IOException {
+        return after(FIVE_WRITES).afterCrash(new Tables(null, inTables, 0), committed, found);
+    }
+
+    @Test
+    void r8TheTablesAloneAreTheWritesUpToK() throws IOException {
+        assertEquals(List.of(), tables(State.EMPTY, 4, 4)); // no tables
+        assertEquals(List.of(), tables(state(4, "a", "2"), 4, 4));
+        assertEquals(List.of(), tables(state(4, "a", "2"), 5, Long.MAX_VALUE)); // the start refused: R5 is about that
+        Map<String, List<Problem>> wrong = Map.of(
+                "a is =1 and must be =2", tables(state(4, "a", "1"), 4, 4), // an older version
+                "a is absent and must be =2", tables(state(4), 4, 4), // a write is missing
+                "b is =1 and must be absent", tables(state(4, "a", "2", "b", "1"), 4, 4), // a deletion is missing
+                "x is =5 and must be absent", tables(state(4, "a", "2", "x", "5"), 4, 4), // a write after K
+                "only those up to 4 were committed", tables(state(5, "a", "2", "x", "5", "y", "5"), 4, 5),
+                "the start finds only those up to 3", tables(state(4, "a", "2"), 4, 3), // K is above D
+                "cannot be read: gone", after(FIVE_WRITES).afterCrash(new Tables("gone", State.EMPTY, 0), 4, 4));
+        wrong.forEach((text, problems) -> {
+            assertEquals(1, problems.size(), text + ": " + problems);
+            assertEquals(Broken.TABLES, problems.getFirst().broken());
+            assertTrue(problems.getFirst().text().contains(text), problems.toString());
+        });
+    }
+
+    /** What had expired by the manifest's clock floor may be missing, and nothing else. */
+    @Test
+    void r8AnExpiredEntryMayBeMissing() throws IOException {
+        HistoryChecker checker = after("start 1  always  B 100  from-seq 0\n1  1  0  OK  1  1  1000  SET a 1 PX 50  +OK\n"
+                + "end 1  power  committed 1  failed-from -  lost-bytes 0\n");
+        assertEquals(List.of(), checker.afterCrash(new Tables(null, state(1), 1_051), 1, 1));
+        assertEquals(1, checker.afterCrash(new Tables(null, state(1), 1_050), 1, 1).size());
+    }
+
+    @Test
+    void r8TheNextStartIsNotBelowK() throws IOException {
+        String text = oneWrite("everysec", "power", "1  2  0  OK  2  2  1001  SET b 1  +OK\n", "failed-from -  lost-bytes 0  tables-through 1", 1);
+        right(text);
+        wrong("the tables held the writes up to seq 1, but the next start goes on from 0", text.replace("from-seq 1\n", "from-seq 0\n"));
     }
 
     // ---- commands with an unknown place

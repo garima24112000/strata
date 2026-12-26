@@ -83,7 +83,7 @@ class CheckpointRecoveryTest {
     }
 
     private static PowerLossDisk disk(Map<String, byte[]> files) {
-        return new DiskState("made by a test", new TreeMap<>(files), List.of(), false).disk();
+        return new DiskState("made by a test", new TreeMap<>(files), List.of(), false, null, false).disk();
     }
 
     private static LogOnTestDisk start(Map<String, byte[]> files, UnaryOperator<io.github.garima24112000.strata.storage.Directory> between)

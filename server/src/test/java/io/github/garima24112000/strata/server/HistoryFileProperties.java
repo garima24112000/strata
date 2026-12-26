@@ -36,7 +36,8 @@ class HistoryFileProperties {
             }
             long failed = random.nextInt(3) == 0 ? 1 + number(random) : 0;
             starts.add(new Start(pick(random, Persistence.Durability.values()), number(random), number(random), entries,
-                    new End(pick(random, How.values()), number(random), failed, failed != 0 && random.nextBoolean(), number(random))));
+                    new End(pick(random, How.values()), number(random), failed, failed != 0 && random.nextBoolean(), number(random),
+                            random.nextBoolean() ? 0 : number(random))));
         }
         History history = new History(starts);
         String text = HistoryFile.text(history);

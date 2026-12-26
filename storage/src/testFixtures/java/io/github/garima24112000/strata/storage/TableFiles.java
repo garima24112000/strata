@@ -18,6 +18,18 @@ public final class TableFiles {
         return m == null ? null : new Listed(m.edition(), m.checkpoint(), m.timeOfCheckpoint(), m.clockFloor(), m.nextTable(), m.tables());
     }
 
+    /** Gives every entry of the listed tables to {@code handler}, the newest table first, as a start does. Null if there is no manifest. */
+    public static Listed readListed(Directory directory, TableEntryHandler handler) throws IOException {
+        Manifest m = Manifest.read(directory);
+        if (m == null) {
+            return null;
+        }
+        for (ListedTable table : m.tables().reversed()) {
+            TableReader.read(directory, m.logId(), table, handler);
+        }
+        return manifest(directory);
+    }
+
     /** Puts this manifest in the place of the directory's, for the log with this file. */
     public static void replaceManifest(Directory directory, byte[] logFile, Listed m) throws IOException {
         new Manifest(m.edition(), logIdOf(logFile), m.checkpoint(), m.timeOfCheckpoint(), m.clockFloor(), m.nextTable(), m.tables())

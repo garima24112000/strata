@@ -18,7 +18,7 @@ import net.jqwik.api.statistics.Statistics;
 
 /** The log gives back what was committed (ADR-004, sections 1 and 8). */
 class ReplayProperties {
-    private static final String[] KEYS = {"a", "b", "c", ""};
+    static final String[] KEYS = {"a", "b", "c", ""};
 
     /** Every effect, whatever is in it, is the same after encoding and decoding. */
     @Property
@@ -132,7 +132,8 @@ class ReplayProperties {
         Statistics.label("recovered").coverage(c -> c.check("a part").percentage(p -> p >= 5));
     }
 
-    private static Command command(Random random, int i) {
+    /** Of any type, on few keys, so that most of them meet earlier ones. */
+    static Command command(Random random, int i) {
         String key = KEYS[random.nextInt(KEYS.length)];
         String value = Integer.toString(i);
         return switch (random.nextInt(14)) {

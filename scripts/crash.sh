@@ -7,8 +7,9 @@
 #   scripts/crash.sh --each 50               cycles on one directory before the next one starts empty
 #   scripts/crash.sh --jobs 2                harnesses side by side for each level, which share the cycles (default 2)
 #
-# These are the cycles of CrashHarnessTest, which scripts/ci.sh runs 10 of for each level: 8 clients, log files of 500 bytes, both
-# connection layers taking turns. Stops at the first failure and prints its seed; the failing directory, with the log, the servers'
+# These are the cycles of CrashHarnessTest, which scripts/ci.sh runs 10 of for each level: 8 clients, both connection layers
+# taking turns, log files of 500 bytes and a table for about every 4,000 bytes of log. One server in five has the sizes of the production
+# server. After each kill the tables are also checked without the log. Stops at the first failure and prints its seed; the failing directory, with the log, the servers'
 # output and the histories, stays in server/build/reports/crash/.
 #
 # Not part of scripts/ci.sh; it must pass before a section that changes the log closes. Output: build/crash/<commit>-<time>/.
@@ -66,11 +67,12 @@ for level in $levels; do
   cat "$out/$level"-*.txt | grep -v "^crash: PASS" || true
   # The parts' totals, added up. Every part must have printed one.
   cat "$out/$level"-*.txt | awk -v level="$level" -v want="$cycles" -v jobs="$jobs" '
-    /^crash: PASS/ { parts++; kills += $4; writes += $6; kept += $8; replies += $15; found += $17; files += $23; mid += $26 }
+    /^crash: PASS/ { parts++; kills += $4; writes += $6; kept += $8; replies += $15; found += $17; files += $23; mid += $26; tables += $36; deleted += $38; flush += $42; deletion += $50 }
     END { ok = parts == jobs && kills == want
       if (want >= 200 && mid == 0) { ok = 0; print "crash: no kill hit a new file: the count or the harness is broken" }
-      printf "crash: %s %s: %d of %d kills explained; %d acknowledged writes, all kept; %d writes; %d replies; %d writes found without a reply; %d log files; %d kills while a new file had no record yet\n",
-        ok ? "PASS" : "FAIL", level, kills, want, kept, writes, replies, found, files, mid
+      if (want >= 200 && (flush == 0 || deletion == 0)) { ok = 0; print "crash: no kill hit a flush or a deletion: the count or the harness is broken" }
+      printf "crash: %s %s: %d of %d kills explained; %d acknowledged writes, all kept; %d writes; %d replies; %d writes found without a reply; %d log files; %d kills while a new file had no record yet; %d tables; %d log files deleted; %d kills in the middle of a flush; %d before the end of a deletion\n",
+        ok ? "PASS" : "FAIL", level, kills, want, kept, writes, replies, found, files, mid, tables, deleted, flush, deletion
       exit !ok }' | tee -a "$out/session.txt" || failed=1
 done
 echo "crash: took $(( $(date +%s) - start )) s" | tee -a "$out/session.txt"
