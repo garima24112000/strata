@@ -169,3 +169,5 @@ M6	M6-directory-not-synced-after-the-rename.patch	:engine:test	FlushScenariosTes
 M10	M10-start-does-not-replace-the-manifest.patch	:engine:test	FlushScenariosTest.aKillAfterTheRenameThenAPowerFailure	fail	A start deletes log files without replacing the manifest first
 M11	M11-chain-begins-at-the-first-file.patch	:engine:test	CheckpointRecoveryTest.aGapAmongDeletedLogFilesIsNotDamage	fail	The chain begins at the first log file that is found
 M12	M12-file-deleted-by-its-first-seq.patch	:storage:test	LogDeletionTest.aFileWithARecordAboveKStays	fail	A log file is deleted when its first seq, not its last, is at most K
+M23	M23-failed-flush-is-only-logged.patch	:engine:test	FlushFailureTest.aFailedFlushMakesTheNodeReadOnly	fail	A failed flush is only logged
+M24	M24-gate-does-not-look-at-the-memtables.patch	:engine:test	FlushGateTest.writesWaitWhileTooManyMemtablesWait	fail	The gate does not look at the waiting memtables

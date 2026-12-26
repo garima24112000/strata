@@ -1,26 +1,26 @@
 diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
 --- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
 +++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-@@ -1209,6 +1209,12 @@
+@@ -1210,6 +1210,12 @@
              boolean counted = before != null ? !before.deleted() : committed.find(key) != null;
              keys += (entries.get(i).deleted() ? 0 : 1) - (counted ? 1 : 0);
          }
 +        if (memtables != null) {
 +            memtables.apply(record);
-+            if (memtables.isFull()) {
++            if (memtables.mustFreeze()) {
 +                memtables.freeze(now);
 +            }
 +        }
          stage.submit(record);
          return new Session.Slot(result, seq, seq, seq, now, false);
      }
-@@ -1306,14 +1312,6 @@
+@@ -1307,14 +1313,6 @@
              pendingLog.removeFirst();
              ticketSettled(pendingTickets.removeFirst());
              committed.apply(head); // never consults the clock (E-1)
 -            if (memtables != null) {
 -                memtables.apply(head); // at the commit, never at the execution: a write that fails is in none (ADR-011, section 2)
--                if (memtables.isFull()) {
+-                if (memtables.mustFreeze()) {
 -                    // The next record to be applied, if there is one, has the lowest time of all that follow (ADR-009, E-5).
 -                    CommitRecord next = pendingLog.peekFirst();
 -                    memtables.freeze(next == null ? now : next.time());

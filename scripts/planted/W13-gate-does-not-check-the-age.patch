@@ -1,7 +1,7 @@
 diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java b/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
 --- a/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
 +++ b/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
-@@ -180,7 +180,7 @@ final class LogCommitStage implements CommitStage {
+@@ -224,7 +224,7 @@
  
      /** Whether the oldest acknowledged write has been waiting for its sync for T_stop. */
      private boolean tooOld() {
@@ -9,4 +9,4 @@ diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/LogComm
 +        return false;
      }
  
-     /**
+     /** Whether too many memtables wait to be written into tables. */

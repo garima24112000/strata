@@ -1,0 +1,12 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java b/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
+@@ -229,7 +229,7 @@
+ 
+     /** Whether too many memtables wait to be written into tables. */
+     private boolean awaitsFlush() {
+-        return flusher != null && flusher.isGateClosed();
++        return false;
+     }
+ 
+     /**
