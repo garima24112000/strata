@@ -57,7 +57,7 @@ class RecordFormatTest {
 
         PowerLossDisk written = new PowerLossDisk();
         try (LogWriter writer = new LogWriter(written, GOLDEN_HEADER, TestLog.SMALL,
-                LogWriter.createSegment(written, GOLDEN_HEADER), 1, 0, HEADER, 0, 0)) {
+                LogWriter.createSegment(written, GOLDEN_HEADER), List.of(), HEADER, 0, 0)) {
             writer.append(expected.get(0));
             writer.flush();
             writer.sync();

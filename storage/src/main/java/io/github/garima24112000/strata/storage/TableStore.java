@@ -11,7 +11,7 @@ import java.util.function.BooleanSupplier;
  * holds after a start is made by {@link WriteAheadLog}.
  *
  * <p>Several threads may {@link #write} at a time; one at a time may {@link #install}. The first failure of either is final: neither may
- * be called again until a restart (section 9).
+ * be called again until a restart (section 9). After an install the log can be shortened ({@link LogWriter#deleteThrough}, steps 8 and 9).
  */
 public final class TableStore {
     private final Directory directory;

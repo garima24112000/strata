@@ -3,7 +3,11 @@ package io.github.garima24112000.strata.storage;
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.List;
+import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 
 /**
  * Appends records to the last file of the log, and starts new files (ADR-004, sections 1, 2 and 4).
@@ -17,8 +21,9 @@ import java.util.concurrent.locks.ReentrantLock;
  *       {@link #syncWritten}, which may still sync what was written before a <em>write</em> failed.
  * </ul>
  *
- * <p>For two threads (ADR-004, section 6): one appends and flushes, and may sync; another may call {@link #syncWritten}
- * at any time. {@link #written} and {@link #synced} can be read by any thread, everything else only by the first.
+ * <p>For three threads (ADR-004, section 6; ADR-011, section 6): one appends and flushes, and may sync; another may call
+ * {@link #syncWritten} at any time; and one at a time may call {@link #deleteThrough}. {@link #written} and {@link #synced} can be read by
+ * any thread, everything else only by the first.
  * <ul>
  *   <li>Every sync, and the whole change to a new file, holds one lock. A write does not take it, so a slow sync stops no write.
  *   <li>A sync covers what was completely written before it began, and nothing that was written while it ran.
@@ -26,6 +31,10 @@ import java.util.concurrent.locks.ReentrantLock;
  * </ul>
  */
 public final class LogWriter implements Closeable {
+    /** A file that the log no longer writes to. The one after it is completely created, its name included. */
+    record FinishedFile(String name, long lastSeq, long bytes) {
+    }
+
     private final Directory directory;
     private final LogIdentity log;
     private final LogSettings settings;
@@ -35,14 +44,17 @@ public final class LogWriter implements Closeable {
     private final ReentrantLock syncing = new ReentrantLock();
     /** Changed only by the appending thread with {@link #syncing} held, so that thread reads it without. */
     private StorageFile file;
-    /** The size of all files before the last one. */
-    private long earlierBytes;
+    /** All files but the last one, the oldest first. Added to by the appending thread, taken from by {@link #deleteThrough}. */
+    private final ConcurrentLinkedDeque<FinishedFile> finished;
+    /** The size of all {@link #finished}. */
+    private final AtomicLong earlierBytes;
     /** The size of the file without what is still in the buffer. */
     private long filePosition;
+    /** The first seq of the file, which its name says. */
+    private long firstSeq;
     private long lastSeq;
     private long lastTime;
     private long appendedBytes;
-    private int segments;
     private volatile LogPosition written;
     private volatile LogPosition synced;
     private volatile boolean writeFailed;
@@ -52,18 +64,18 @@ public final class LogWriter implements Closeable {
     /**
      * @param header the header of {@code file}
      * @param file the last file of the log: synced, and in a synced directory
-     * @param segments how many files the log has, this one included
-     * @param earlierBytes the size of all files before it
+     * @param finished the files before it, the oldest first
      */
-    LogWriter(Directory directory, SegmentHeader header, LogSettings settings, StorageFile file, int segments,
-            long earlierBytes, long filePosition, long lastSeq, long lastTime) {
+    LogWriter(Directory directory, SegmentHeader header, LogSettings settings, StorageFile file,
+            List<FinishedFile> finished, long filePosition, long lastSeq, long lastTime) {
         this.directory = directory;
         this.log = header.log();
         this.settings = settings;
         this.output = new RecordOutput(settings.bufferBytes(), header, this::writeFully);
         this.file = file;
-        this.segments = segments;
-        this.earlierBytes = earlierBytes;
+        this.firstSeq = header.firstSeq();
+        this.finished = new ConcurrentLinkedDeque<>(finished);
+        this.earlierBytes = new AtomicLong(finished.stream().mapToLong(FinishedFile::bytes).sum());
         this.filePosition = filePosition;
         this.lastSeq = lastSeq;
         this.lastTime = lastTime;
@@ -210,10 +222,11 @@ public final class LogWriter implements Closeable {
                 SegmentHeader header = SegmentHeader.forNewFile(lastSeq + 1, lastTime, log);
                 StorageFile next = createSegment(directory, header);
                 output.startFile(header);
+                earlierBytes.addAndGet(filePosition); // before the file can be deleted
+                finished.addLast(new FinishedFile(LogFormat.logName(firstSeq), lastSeq, filePosition));
+                firstSeq = lastSeq + 1;
                 StorageFile previous = file;
                 file = next;
-                segments++;
-                earlierBytes += filePosition;
                 filePosition = LogFormat.HEADER_BYTES;
                 previous.close();
             } catch (Throwable e) {
@@ -225,8 +238,36 @@ public final class LogWriter implements Closeable {
         }
     }
 
+    /**
+     * Steps 8 and 9 of ADR-011, section 6: deletes the files that hold no record above {@code checkpoint}, the oldest first, and syncs
+     * the directory. The tables hold every write up to it, and the manifest that says so is safe. The last file always stays.
+     *
+     * <p>After a failure of the log nothing is deleted any more. One thread at a time; the first failure is final.
+     *
+     * @param stopped asked before each file and before the sync. What is left then is deleted by the next start
+     */
+    public void deleteThrough(long checkpoint, BooleanSupplier stopped) throws IOException {
+        boolean deleted = false;
+        for (FinishedFile oldest = finished.peekFirst(); oldest != null && oldest.lastSeq() <= checkpoint; oldest = finished.peekFirst()) {
+            if (stopped.getAsBoolean() || hasFailed()) {
+                return;
+            }
+            directory.delete(oldest.name());
+            finished.removeFirst();
+            earlierBytes.addAndGet(-oldest.bytes());
+            deleted = true;
+        }
+        if (deleted && !stopped.getAsBoolean()) {
+            directory.sync();
+        }
+    }
+
+    private boolean hasFailed() {
+        return writeFailed || syncFailure != null;
+    }
+
     private void checkUsable() {
-        if (writeFailed || syncFailure != null) {
+        if (hasFailed()) {
             throw new IllegalStateException("the log has failed; nothing more is written until a restart");
         }
     }
@@ -238,12 +279,12 @@ public final class LogWriter implements Closeable {
 
     /** The size of the whole log, with what is appended and not yet written. */
     public long logBytes() {
-        return earlierBytes + filePosition + output.buffered();
+        return earlierBytes.get() + filePosition + output.buffered();
     }
 
     /** How many files the log has. */
     public int segments() {
-        return segments;
+        return finished.size() + 1;
     }
 
     /** What all records appended by this process take in the log, written or not. */

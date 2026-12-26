@@ -1434,3 +1434,12 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: the runs limit the log of a memtable too. That is the case this limit exists for (ADR-011, section 1).
 - Regression test: the check itself.
 - Planted or real: real (a gap in a test).
+
+### 2026-12-26 · Step 8.5 · A new log file after a failed directory sync of a flush
+- Symptom: a flush fails when it syncs the directory. Before the commit stage hears of it, the log thread can start its next file. Its own sync of the directory then succeeds, although it says nothing about names that the failed sync should have saved. Writes in that file are acknowledged, and a power failure can take the file's name. The other direction is the same: after a failed sync of the log thread, a flush could take its manifest for safe.
+- How found: thinking about when a log file may be deleted; then shown by a test.
+- Minimal reproduction: at 11d2cec with the simulated disk of this step, `LogDeletionTest.afterAFailedDirectorySyncOfAFlushNoLogFileIsStarted`: "nothing was thrown".
+- Root cause: since step 8.4 two kinds of threads sync the directory, and each knew only of its own failures until the report had gone through the commit stage. The simulated disk could not show it: it had no failed syncs of the directory.
+- Fix: all syncs of the directory go through one guard. They run one after the other, and after the first failure every later sync and every deletion is refused (ADR-011, section 9).
+- Regression test: the test above, and the rest of `LogDeletionTest`.
+- Planted or real: real (product code; no released server wrote tables).

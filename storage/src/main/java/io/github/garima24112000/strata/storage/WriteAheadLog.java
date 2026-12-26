@@ -51,7 +51,7 @@ public final class WriteAheadLog {
      */
     public static OpenedLog open(Directory directory, LogSettings settings, RecordHandler handler) throws IOException {
         directory.lock();
-        return new WriteAheadLog(directory, settings).open(handler);
+        return new WriteAheadLog(new GuardedDirectory(directory), settings).open(handler);
     }
 
     private OpenedLog open(RecordHandler handler) throws IOException {
@@ -72,10 +72,7 @@ public final class WriteAheadLog {
         }
         int begin = beginOfChain(logs, checkpoint);
         List<Segment> segments = readHeaders(logs.subList(begin, logs.size()), manifest);
-        long earlierBytes = 0;
-        for (String leftover : logs.subList(0, begin)) { // the tables hold all of it; not read
-            earlierBytes += sizeOf(leftover);
-        }
+        List<String> leftovers = logs.subList(0, begin); // the tables hold all that is in them; never read
 
         if (manifest != null) { // the newest first
             for (ListedTable table : manifest.tables().reversed()) {
@@ -94,7 +91,7 @@ public final class WriteAheadLog {
         }, settings.bufferBytes());
         startReader(reader, segments, checkpoint, timeOfCheckpoint);
         LogCut cut = null;
-        int files = begin;
+        List<LogWriter.FinishedFile> finished = new ArrayList<>();
         Segment last = null;
         for (int i = 0; i < segments.size(); i++) {
             Segment segment = segments.get(i);
@@ -105,9 +102,10 @@ public final class WriteAheadLog {
                 try (StorageFile file = directory.open(segment.name())) {
                     cut = reader.read(segment.name(), file, segment.size(), segment.header(), i < segments.size() - 1);
                 }
-                earlierBytes += last == null ? 0 : last.size();
+                if (last != null) {
+                    finished.add(new LogWriter.FinishedFile(last.name(), segment.firstSeq() - 1, last.size()));
+                }
                 last = segment;
-                files++;
             }
         }
         if (reader.lastSeq() < checkpoint) {
@@ -131,7 +129,8 @@ public final class WriteAheadLog {
             nextTable = Math.max(nextTable, TableFormat.numberOf(table) + 1);
         }
         if (manifest != null) {
-            // After a kill -9 the one that was read may not be safe yet (ADR-011, section 6, row 6-7).
+            // The one that was read may not be safe, and is not made safe by a later sync if the one after its rename had failed
+            // (ADR-011, section 6, row 6-7). No log file may be deleted before this.
             manifest = new Manifest(manifest.edition() + 1, manifest.logId(), checkpoint, timeOfCheckpoint, manifest.clockFloor(),
                     nextTable, manifest.tables());
             manifest.replaceIn(directory);
@@ -142,16 +141,14 @@ public final class WriteAheadLog {
             header = SegmentHeader.forNewFile(1, 0, LogIdentity.random());
             file = LogWriter.createSegment(directory, header);
             goodBytes = LogFormat.HEADER_BYTES;
-            files = 1;
         } else {
             header = SegmentHeader.forNewFile(last.firstSeq(), last.header().timeFloor(), last.header().log());
             file = rewrite(last.name(), header, goodBytes, reader.fileChecksum());
         }
         boolean ready = false;
         try {
-            removeUnlisted(tables, manifest);
-            LogWriter writer = new LogWriter(directory, header, settings, file, files, earlierBytes, goodBytes, reader.lastSeq(),
-                    reader.lastTime());
+            removeLeftovers(leftovers, tables, manifest);
+            LogWriter writer = new LogWriter(directory, header, settings, file, finished, goodBytes, reader.lastSeq(), reader.lastTime());
             ready = true;
             return new OpenedLog(writer, reader.lastSeq(), reader.lastTime(), reader.records(), cut,
                     new TableStore(directory, header.log().logId(), nextTable, manifest));
@@ -201,10 +198,16 @@ public final class WriteAheadLog {
         reader.startAt(first.firstSeq() - 1, floor, checkpoint);
     }
 
-    /** What interrupted flushes left. Never read: every write in it is above the checkpoint and in the log. */
-    private void removeUnlisted(List<String> tables, Manifest manifest) throws IOException {
+    /**
+     * Deletes log files whose records are all in tables, and tables that interrupted flushes left: every write in those is above the
+     * checkpoint and in the log. Neither was read.
+     */
+    private void removeLeftovers(List<String> logs, List<String> tables, Manifest manifest) throws IOException {
         List<String> listed = manifest == null ? List.of() : manifest.tables().stream().map(ListedTable::name).toList();
-        boolean removed = false;
+        boolean removed = !logs.isEmpty();
+        for (String log : logs) {
+            directory.delete(log);
+        }
         for (String table : tables) {
             if (!listed.contains(table)) {
                 directory.delete(table);
@@ -213,12 +216,6 @@ public final class WriteAheadLog {
         }
         if (removed) {
             directory.sync();
-        }
-    }
-
-    private long sizeOf(String name) throws IOException {
-        try (StorageFile file = directory.open(name)) {
-            return file.size();
         }
     }
 
