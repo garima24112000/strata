@@ -430,9 +430,11 @@ So each frozen memtable keeps the time it compared with: the time of the first p
 
 - **The memtable is dropped after its install** (step 7). The data itself stays in the map until Section 9.
 - **What Section 8 gives:** a short log and a bounded replay. **What it does not give:** less memory, or a faster start for much data. A start reads every table.
-- **The cost:** each commit also changes the memtable, on the executor. Measured in step 8.3 ([results log](../../results/results-log.md), 2026-12-26), **provisional, because the machine was not quiet:**
-  - The executor alone, without network and log: about 20% to 25% less throughput for `SET` and 14% for `HSET`, which is over ADR-001's 10%. None shown for `RPUSH`.
-  - The whole server at `everysec` with pipelined clients: 4% less for `SET`, 7% for `RPUSH`, 12% for `HSET`, with ranges that overlap. By ADR-001's rule that is no real difference, but it is close.
+- **The cost:** each commit also changes the memtable, on the executor. Measured in step 8.3 ([results log](../../results/results-log.md), 2026-12-26, e3b6b8a), on battery power with a browser open:
+  - The executor alone, without network and log: 20% and 21% less throughput for `SET`, 13% for `HSET`, none for `RPUSH`. Most of these runs were disturbed, but three sessions agree.
+  - The whole server at `everysec` with pipelined clients: 5.1% less for `SET`, 4.3% for `RPUSH`, 8.7% for `HSET`. All are under ADR-001's 10%.
+  - **The design stays** (owner, 2026-12-26): a hash map beside the in-memory map. `HSET` is close to the limit and is measured again in step 8.9.
+  - A candidate for Section 15, because of the executor's share: the executor only appends each change to a list, and the background thread sorts it, instead of a second map.
   - Heap added for each entry: about 73 bytes for a string, 65 for one more list element or hash field.
 
 ### `DBSIZE`
@@ -574,7 +576,7 @@ LazyFS can check steps 2 and 5 of the sync order. It cannot check the directory 
 
 | # | Question | Settled in |
 |---|---|---|
-| 1 | What an entry in a memtable is charged, and whether the second structure slows the executor by 10% or more (ADR-001's limit for a real difference) | The charge: settled in step 8.3 (section 1). The executor: measured (section 8), to be repeated on a quiet machine |
+| 1 | What an entry in a memtable is charged, and whether the second structure slows the executor by 10% or more (ADR-001's limit for a real difference) | The charge: settled in step 8.3 (section 1). The executor: settled in step 8.3 (section 8), the design stays; `HSET` is measured again in step 8.9 |
 | 2 | Are 64 MiB, 256 MiB, 2 waiting memtables and 2 threads right? They are computed, not measured | Step 8.9 |
 | 3 | How long does a start take with many tables, up to the cap? | Step 8.9 |
 | 4 | Does LazyFS run here at all? | Step 8.8 |

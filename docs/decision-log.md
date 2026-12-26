@@ -847,3 +847,11 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - The log bytes of a memtable are computed again at the commit, from the same code that sizes the log record. The log thread does not report them, so the freeze needs nothing from another thread.
 - Left for step 8.4: a frozen memtable will also have to keep the time of its last record and the time its expired entries were compared with (ADR-011, sections 3 and 7).
 - Alternatives considered: memtables on in the server at once (a server that overwrites keys would run out of heap); keeping the runs of a list in an array list (more heap for the many lists with a single push).
+
+### 2026-12-26 · Step 8.4 · The memtable stays a hash map beside the in-memory map
+- Decision (owner, 2026-12-26): the design of ADR-011, section 1, stays, after a third measurement (results log, e3b6b8a).
+- Why: the whole server loses 5.1% (`SET`), 4.3% (`RPUSH`) and 8.7% (`HSET`), all under ADR-001's limit of 10%. The executor alone loses more, about 20% for `SET` and 13% for `HSET`, but it is not what limits the server.
+- The machine was on battery with a browser open. In the part for the executor alone so many runs were disturbed that the script calls it not measured; the decision rests on the whole server's numbers.
+- `HSET` is close to the limit: it is measured again in step 8.9.
+- A candidate for Section 15, because of the executor's cost: a list of changes that the executor only appends to and the background thread sorts, instead of a second map.
+- Alternatives considered: building that list now (it also has to find replaced entries, for the charge and for the size of a table, so it needs a design of its own).
