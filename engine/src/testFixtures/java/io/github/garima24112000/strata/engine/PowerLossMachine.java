@@ -44,8 +44,12 @@ public final class PowerLossMachine {
     public record Began(long lastSeq) {
     }
 
-    /** Noted just before the server hears that everything up to this seq is committed. */
-    public record Committed(long seq) {
+    /**
+     * Noted just before the server hears that everything up to this seq is committed.
+     *
+     * @param durable D: everything up to this seq is synced
+     */
+    public record Committed(long seq, long durable) {
     }
 
     /** Noted just before the server hears that a write or a sync failed at this seq. */
@@ -152,20 +156,18 @@ public final class PowerLossMachine {
             return left.calls();
         }
 
+        /** The place in the disk's record at which the process died. */
+        Cut cut() {
+            return new Cut(left.cutAt(left.calls()));
+        }
+
         /** Everything noted before the process died. */
         public List<Object> notes() {
-            return left.cutAt(left.calls()).notes();
+            return cut().notes();
         }
 
         public PowerLossMachine restart() throws IOException {
             return new PowerLossMachine(left, settings, syncNanos, bytesThrough);
-        }
-
-        /** Reads the log alone, from seq 1, as {@link LeftOver#recoverFromTheLogAlone}. */
-        public Recovered recoverFromTheLogAlone() {
-            Map<String, byte[]> files = new TreeMap<>();
-            left.list().forEach(name -> files.put(name, left.bytes(name)));
-            return fromTheLogAlone(files);
         }
     }
 
@@ -181,12 +183,6 @@ public final class PowerLossMachine {
     /** Waits until every frozen memtable that may be written is in a table that the manifest lists. */
     public void awaitFlushes() throws InterruptedException {
         ((LogCommitStage) log.stage()).flusher().await(Flusher::isIdle);
-    }
-
-    private Recovered fromTheLogAlone(Map<String, byte[]> files) {
-        Map<String, byte[]> logs = new TreeMap<>(files);
-        logs.keySet().removeIf(name -> name.startsWith("table-") || name.startsWith("MANIFEST"));
-        return recover(new DiskState("the log alone", logs, List.of(), false).disk());
     }
 
     private Recovered recover(PowerLossDisk left) {
@@ -288,14 +284,6 @@ public final class PowerLossMachine {
             return PowerLossMachine.this.recover(state.disk());
         }
 
-        /**
-         * What the log says without the tables and the manifest, from seq 1. Until log files are deleted (ADR-011, step 8.5) this must be
-         * what {@link #recover} finds, but for entries that a flush dropped because they had expired.
-         */
-        public Recovered recoverFromTheLogAlone() {
-            return fromTheLogAlone(state.files());
-        }
-
         /** The machine after the power is back. */
         public PowerLossMachine restart() throws IOException {
             return new PowerLossMachine(state.disk(), settings, syncNanos, bytesThrough);
@@ -310,7 +298,8 @@ public final class PowerLossMachine {
         }
     }
 
-    private static List<Content> contents(CommittedStore store) {
+    /** Everything in a store, expired or not. */
+    static List<Content> contents(CommittedStore store) {
         List<Content> contents = new ArrayList<>();
         store.forEach((key, found) -> {
             List<byte[]> list = null;
@@ -336,7 +325,7 @@ public final class PowerLossMachine {
             log.stage().start(new CommitListener() {
                 @Override
                 public void committedThrough(long seq) {
-                    disk.note(new Committed(seq));
+                    disk.note(new Committed(seq, log.stage().logInfo().durableSeq()));
                     listener.committedThrough(seq);
                 }
 

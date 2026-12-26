@@ -73,7 +73,7 @@ public record DurableLog(StartState state, CommitStage stage, long records, long
             Flusher flusher = null;
             Memtables memtables = null;
             if (memtableLimits != null) {
-                flusher = new Flusher(opened.tables(), memtableLimits.flushThreads());
+                flusher = new Flusher(opened.tables(), opened.writer(), memtableLimits.flushThreads());
                 memtables = new Memtables(memtableLimits, base.store(), recovery.unflushed, flusher);
                 if (memtables.isFull()) {
                     memtables.freeze(lastTime);

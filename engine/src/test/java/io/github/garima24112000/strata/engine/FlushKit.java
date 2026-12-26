@@ -29,9 +29,9 @@ final class FlushKit {
         }
     }
 
-    /** Waits until every frozen memtable is in a table that is listed. */
+    /** Waits until every frozen memtable is in a table that is listed, and the log files that are no longer needed are deleted. */
     static void awaitInstalled(LogOnTestDisk log) throws InterruptedException {
-        log.flusher().await(f -> f.waiting() == 0 || f.isStopped());
+        log.flusher().await(f -> f.waiting() == 0 && !f.isInstalling() || f.isStopped());
         assertEquals(0, log.flusher().waiting(), () -> "a flush failed: " + log.warnings);
     }
 

@@ -1,6 +1,7 @@
 package io.github.garima24112000.strata.engine;
 
 import io.github.garima24112000.strata.storage.ListedTable;
+import io.github.garima24112000.strata.storage.LogWriter;
 import io.github.garima24112000.strata.storage.TableStore;
 import java.io.IOException;
 import java.time.Duration;
@@ -14,7 +15,7 @@ import java.util.function.Predicate;
 
 /**
  * Writes frozen memtables into tables on background threads, and installs the tables in the order of their seqs (ADR-011, sections 1, 5
- * and 6: steps 0 to 7).
+ * and 6). The thread that has installed also deletes the log files that are no longer needed.
  *
  * <ul>
  *   <li>T-1: a table is begun only when all its writes are synced in the log ({@link #syncedThrough}).
@@ -44,6 +45,7 @@ final class Flusher {
     }
 
     private final TableStore tables;
+    private final LogWriter log;
     private final List<Thread> threads = new ArrayList<>();
     private Runnable askForSync;
     private Consumer<Throwable> onFailure;
@@ -59,8 +61,10 @@ final class Flusher {
     private int written;
     private volatile boolean stopped;
 
-    Flusher(TableStore tables, int threads) {
+    /** @param log shortened after each install */
+    Flusher(TableStore tables, LogWriter log, int threads) {
         this.tables = tables;
+        this.log = log;
         for (int i = 1; i <= threads; i++) {
             this.threads.add(Thread.ofPlatform().name("strata-flush-" + i).daemon(true).unstarted(this::run));
         }
@@ -170,7 +174,10 @@ final class Flusher {
         return null;
     }
 
-    /** The table is on the disk with its name. Installs it, if no earlier one is missing, and those behind it that are ready too. */
+    /**
+     * The table is on the disk with its name. Installs it, if no earlier one is missing, and those behind it that are ready too. Then
+     * deletes the log files that hold nothing else.
+     */
     private void finished(Flush flush, ListedTable table) throws IOException {
         List<Flush> ready = locked(() -> {
             flush.table = table;
@@ -181,10 +188,15 @@ final class Flusher {
         while (!ready.isEmpty()) {
             install(ready);
             int installed = ready.size();
-            ready = locked(() -> {
+            locked(() -> { // the memtables may go; nobody else installs yet
                 for (int i = 0; i < installed; i++) {
                     flushes.removeFirst();
                 }
+                changed.signalAll();
+                return null;
+            });
+            log.deleteThrough(tables.checkpoint(), () -> stopped);
+            ready = locked(() -> {
                 installing = false;
                 changed.signalAll();
                 return nextToInstall();

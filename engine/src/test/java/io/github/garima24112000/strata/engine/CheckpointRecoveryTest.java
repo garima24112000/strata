@@ -9,15 +9,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.github.garima24112000.strata.faults.DiskState;
 import io.github.garima24112000.strata.faults.PowerLossDisk;
 import io.github.garima24112000.strata.faults.RecordingDisk;
+import io.github.garima24112000.strata.faults.RecordingDisk.Kind;
 import io.github.garima24112000.strata.storage.ListedTable;
 import io.github.garima24112000.strata.storage.StartRefusedException;
 import io.github.garima24112000.strata.storage.TableEntry;
 import io.github.garima24112000.strata.storage.TableFiles;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,13 +37,15 @@ class CheckpointRecoveryTest {
     private static final LogLimits LIMITS = LogLimits.of(LogLevel.ALWAYS, Long.MAX_VALUE);
     private static final String MANIFEST = "MANIFEST";
 
-    /** The disk of a server with 3 tables, 7 records and several log files, after it has stopped. */
+    /** The disk of a server with 3 tables and 7 records that died before it deleted the first log file: all of them are there. */
     private Map<String, byte[]> files;
     private Map<String, String> content;
 
     @BeforeEach
     void aServerWithTables() throws Exception {
         LogOnTestDisk log = LogOnTestDisk.create(LogLevel.ALWAYS, new MemtableLimits(Long.MAX_VALUE, Long.MAX_VALUE));
+        log.gate.hold(Kind.FORCE, TableFiles.name(1)); // so that all three are installed at once
+        log.gate.hold(Kind.DELETE, "wal-");
         try (Harness h = FlushKit.start(log, Harness.START)) {
             FlushKit.run(h, Cmd.set("a", "1".repeat(600)), Cmd.set("b", "2".repeat(600)));
             MemtableKit.freeze(h);
@@ -45,11 +54,15 @@ class CheckpointRecoveryTest {
             FlushKit.run(h, Cmd.rpush("l", "x", "y"), Cmd.set("d", "6"));
             MemtableKit.freeze(h);
             FlushKit.run(h, Cmd.del("d"));
-            FlushKit.awaitInstalled(log);
+            log.flusher().await(f -> f.written() == 2);
+            log.gate.release(Kind.FORCE);
+            log.flusher().await(f -> f.waiting() == 0); // installed
+            log.gate.awaitHeld();
+            assertEquals(6, FlushKit.checkpoint(log));
+            assertEquals(3, FlushKit.listed(log).size());
+            files = log.gate.between(() -> files(log.disk));
+            log.gate.release();
         }
-        assertEquals(6, FlushKit.checkpoint(log));
-        assertEquals(3, FlushKit.listed(log).size());
-        files = files(log.disk);
         assertTrue(logs().size() >= 3, () -> "log files: " + logs());
         content = FlushKit.content(start(files, UnaryOperator.identity()));
         assertEquals(4, content.size());
@@ -71,7 +84,11 @@ class CheckpointRecoveryTest {
     }
 
     private List<String> logs() {
-        return files.keySet().stream().filter(name -> name.startsWith("wal-")).toList();
+        return logs(files.keySet());
+    }
+
+    private static List<String> logs(Collection<String> names) {
+        return names.stream().filter(name -> name.startsWith("wal-")).toList();
     }
 
     private List<String> tables() {
@@ -140,11 +157,14 @@ class CheckpointRecoveryTest {
         assertFalse(found.disk.list().contains("MANIFEST.tmp"));
     }
 
+    /** Section 7, step 9. */
     @Test
-    void noLogFileIsDeleted() throws Exception {
+    void leftoverLogFilesAreDeleted() throws Exception {
         LogOnTestDisk found = start(files, UnaryOperator.identity());
-        assertEquals(logs(), found.disk.list().stream().filter(name -> name.startsWith("wal-")).toList());
-        assertEquals(logs().size(), found.info().logSegments());
+        assertEquals(List.of(logs().getLast()), logs(found.disk.list()));
+        assertEquals(1, found.info().logSegments());
+        assertEquals(found.disk.bytes(logs().getLast()).length, found.info().logBytes());
+        assertEquals(content, FlushKit.content(found.restart(true)));
     }
 
     /** What is wholly at or below K is in the tables. Damage in such a file does not matter, because nobody reads it. */
@@ -270,5 +290,110 @@ class CheckpointRecoveryTest {
         LogOnTestDisk found = new LogOnTestDisk(disk(files), LogOnTestDisk.SMALL, LIMITS, UnaryOperator.identity());
         assertEquals(6, found.log.checkpoint());
         assertEquals(content, FlushKit.content(found));
+    }
+
+    // ---- crashes while log files are deleted
+
+    /** Everything a server did, and the places in its disk's record at which steps 8 and 9 began and ended. */
+    private record Deletion(LogOnTestDisk log, int from, int to) {
+    }
+
+    /** Writes, a flush up to {@code k}, more writes, and then the deletion of log files with nothing else at the same time. */
+    private static Deletion deletion(long k, Command[] upToK, Command... after) throws Exception {
+        LogOnTestDisk log = LogOnTestDisk.create(LogLevel.ALWAYS, new MemtableLimits(Long.MAX_VALUE, Long.MAX_VALUE));
+        log.gate.hold(Kind.DELETE, "wal-");
+        try (Harness h = FlushKit.start(log, Harness.START)) {
+            FlushKit.run(h, upToK);
+            log.gate.hold(Kind.FORCE, "table-");
+            MemtableKit.freeze(h);
+            FlushKit.run(h, after);
+            log.gate.release(Kind.FORCE);
+            log.flusher().await(f -> f.waiting() == 0); // installed
+            log.gate.awaitHeld();
+            assertEquals(k, FlushKit.checkpoint(log));
+            int before = log.disk.calls();
+            log.gate.release();
+            FlushKit.awaitInstalled(log);
+            return new Deletion(log, before, log.disk.calls());
+        }
+    }
+
+    /** Starts on {@code disk}, and returns the seqs of the records that the store was given, in order. */
+    private static List<Long> applied(PowerLossDisk disk, long checkpoint, long last, String what) throws Exception {
+        List<Long> seqs = new ArrayList<>();
+        CommittedStore store = StartState.empty().store();
+        CommittedStore counting = (CommittedStore) Proxy.newProxyInstance(CommittedStore.class.getClassLoader(),
+                new Class<?>[] {CommittedStore.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("apply") && ((CommitRecord) args[0]).time() > 0) { // what comes from tables has no time
+                        seqs.add(((CommitRecord) args[0]).seq());
+                    }
+                    try {
+                        return method.invoke(store, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        try {
+            DurableLog found = DurableLog.openIn(disk, LogOnTestDisk.SMALL, LIMITS, FlushKit.EACH, LogClock.SYSTEM,
+                    new StartState(counting, 0, 0), warning -> { });
+            assertEquals(checkpoint, found.checkpoint(), what);
+            assertEquals(last, found.state().lastSeq(), what);
+            found.stage().close();
+        } catch (StartRefusedException | IllegalArgumentException | IllegalStateException e) {
+            throw new AssertionError(what + ": the store was given " + seqs + ", then the start ended: " + e, e);
+        }
+        return seqs;
+    }
+
+    /**
+     * Planted M2. K is 6, and P is 8. The file that holds K also holds 5 and 7, so it stays and is read; the four files before it are
+     * deleted, or some of them are back.
+     */
+    @Test
+    void noRecordIsAppliedTwiceAfterACrashDuringLogDeletion() throws Exception {
+        String big = "v".repeat(600);
+        Deletion deletion = deletion(6, new Command[] {Cmd.set("a", big), Cmd.set("b", big), Cmd.set("a", big), Cmd.set("c", big),
+            Cmd.rpush("l", "x", "y"), Cmd.lpop("l")}, Cmd.rpush("l", "z"), Cmd.set("d", big + big));
+        int states = 0;
+        Set<Integer> logFiles = new TreeSet<>();
+        for (int calls = deletion.from(); calls <= deletion.to(); calls++) {
+            List<PowerLossDisk> left = new ArrayList<>(List.of(deletion.log().disk.afterProcessCrashAt(calls, false)));
+            deletion.log().disk.cutAt(calls).all(state -> left.add(state.disk()));
+            for (PowerLossDisk disk : left) {
+                List<String> found = logs(disk.list());
+                logFiles.add(found.size());
+                assertEquals(List.of(7L, 8L), applied(disk, 6, 8, "after call " + calls + " with " + found));
+                states++;
+            }
+        }
+        System.out.println("crash during log deletion: " + (deletion.to() - deletion.from() + 1) + " places, " + states + " states");
+        assertEquals(Set.of(2, 3, 4, 5, 6), logFiles, "how many log files were left");
+    }
+
+    /** Planted M11. Of six log files five are deleted, and each deletion reaches the disk on its own (ADR-005, section 1). */
+    @Test
+    void aGapAmongDeletedLogFilesIsNotDamage() throws Exception {
+        List<Command> writes = new ArrayList<>();
+        for (int i = 1; i <= 5; i++) {
+            writes.add(Cmd.set("k" + i % 3, i + "v".repeat(600)));
+        }
+        Deletion deletion = deletion(5, writes.toArray(Command[]::new), Cmd.set("last", "v".repeat(600)));
+        Map<String, String> all = FlushKit.content(deletion.log());
+        assertEquals(4, all.size());
+        Set<List<String>> left = new HashSet<>();
+        deletion.log().disk.cutAt(deletion.from() + 5).all(state -> {
+            left.add(logs(state.files().keySet()));
+            try {
+                LogOnTestDisk found = start(state.files(), UnaryOperator.identity());
+                assertEquals(all, FlushKit.content(found), state::what);
+                assertEquals(1, logs(found.disk.list()).size(), "the start deletes what came back");
+            } catch (StartRefusedException e) {
+                throw new AssertionError(logs(state.files().keySet()) + ": " + e.getMessage(), e);
+            } catch (Exception e) {
+                throw new AssertionError(state.what(), e);
+            }
+        });
+        assertEquals(32, left.size(), "each of the five is there or not");
+        assertTrue(left.contains(List.of("wal-%019d.log".formatted(1), "wal-%019d.log".formatted(6))), "only the first and the last");
     }
 }
