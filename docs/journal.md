@@ -1479,3 +1479,12 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: the log counts what it deleted, and `INFO` subtracts that at the moment it is asked.
 - Regression test: the one above.
 - Planted or real: real.
+
+### 2026-12-26 · Step 8.7 · A test compared `DBSIZE` of two servers that remove expired keys at different times
+- Symptom: `RealDiskFlushTest` failed once on unchanged code: `DBSIZE` was 9 and must be 8.
+- How found: the baseline of `scripts/planted.sh`, with two test runs side by side.
+- Minimal reproduction: let one of the test's two servers remove expired keys every 1 ms and the other seldom.
+- Root cause: `DBSIZE` also counts expired keys that are not removed yet, as in Redis (compatibility.md). Each server removes them in random samples, by the real time. So the two numbers may differ for a moment, and the test sent `DBSIZE` among its random commands.
+- Fix: the test no longer compares these. Instead, after every start and at the end of every run, both servers must come to a `DBSIZE` that is exactly the number of keys that `EXISTS` finds. The test's clock stands still, so this must happen. Before, that was not checked at all.
+- Regression test: `RealDiskFlushTest.nothingIsLostOverManyFlushesAndRestarts`; it passed with the setup of the reproduction.
+- Planted or real: real, in a test.

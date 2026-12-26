@@ -49,6 +49,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -343,7 +344,14 @@ final class PowerLossRun {
                 }, crashed)));
             }
             for (Future<Sent> client : clients) {
-                client.get();
+                try {
+                    client.get();
+                } catch (ExecutionException e) {
+                    if (!fatals.isEmpty()) {
+                        throw new AssertionError(name + ": the server ended by itself: " + fatals, e);
+                    }
+                    throw e;
+                }
             }
         } finally {
             server.close();

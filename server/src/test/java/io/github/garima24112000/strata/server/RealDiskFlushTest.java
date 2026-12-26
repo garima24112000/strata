@@ -64,9 +64,37 @@ class RealDiskFlushTest {
         memory.send(commands.toArray(String[][]::new));
         List<String> expected = memory.readTexts(commands.size());
         for (int i = 0; i < commands.size(); i++) {
+            if (commands.get(i)[0].equals("DBSIZE")) {
+                continue; // also counts expired keys that are not removed yet, and each server removes them at its own time: sameSize
+            }
             boolean hash = commands.get(i)[0].equals("HGETALL");
             assertEquals(hash ? pairs(expected.get(i)) : expected.get(i), hash ? pairs(found.get(i)) : found.get(i), what + ", command " + i + ": " + String.join(" ", commands.get(i)));
         }
+    }
+
+    /**
+     * Both servers must come to a {@code DBSIZE} that counts exactly the keys that are there. The clock stands still, so no more keys
+     * expire while the expired ones are removed.
+     */
+    private static void sameSize(RespClient disk, RespClient memory, String what) throws Exception {
+        String[] exists = Stream.concat(Stream.of("EXISTS"), keys().stream()).toArray(String[]::new);
+        memory.send(exists);
+        String there = memory.readText();
+        for (RespClient server : List.of(disk, memory)) {
+            server.send(exists);
+            assertEquals(there, server.readText(), what);
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            String size;
+            do {
+                server.send("DBSIZE");
+                size = server.readText();
+            } while (!size.equals(there) && System.nanoTime() < end);
+            assertEquals(there, size, what + ": DBSIZE of the server " + (server == disk ? "with a disk" : "in memory"));
+        }
+    }
+
+    private static List<String> keys() {
+        return Stream.concat(Stream.of(ParallelClientsTest.KEYS), Stream.of(WRITTEN_ONCE).map(w -> w[1])).toList();
     }
 
     /** The order of {@code HGETALL} is not defined (ADR-010). The values of this test have no line breaks. */
@@ -83,7 +111,7 @@ class RealDiskFlushTest {
 
     private static List<String[]> readAll() {
         List<String[]> reads = new ArrayList<>();
-        for (String key : Stream.concat(Stream.of(ParallelClientsTest.KEYS), Stream.of(WRITTEN_ONCE).map(w -> w[1])).toList()) {
+        for (String key : keys()) {
             reads.addAll(List.of(new String[] {"GET", key}, new String[] {"LRANGE", key, "0", "-1"}, new String[] {"HGETALL", key},
                     new String[] {"PTTL", key}));
         }
@@ -109,6 +137,7 @@ class RealDiskFlushTest {
                 checkpoint = opened.checkpoint();
                 try (StrataServer server = start(opened.stage(), opened.state()); RespClient client = new RespClient(server.address())) {
                     sendToBoth(client, expected, readAll(), what + ", after the start");
+                    sameSize(client, expected, what + ", after the start");
                     if (run == RUNS) {
                         break; // the last start only reads
                     }
@@ -124,6 +153,7 @@ class RealDiskFlushTest {
                         sendToBoth(client, expected, commands, what + ", batch " + batch);
                         clock.advance(random.nextInt(100));
                     }
+                    sameSize(client, expected, what + ", at the end");
                 }
                 List<String> left = files(directory, "wal-");
                 deleted += (int) logs.stream().filter(name -> !left.contains(name)).count();
