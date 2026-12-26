@@ -54,7 +54,7 @@ It listens on `127.0.0.1:6380` by default, so it does not clash with a local Red
 the event-loop connection layer unless `--server threads` is given; it logs which at start. The log is in the directory `--dir` names, by default `strata-data` in the working directory (with `./gradlew :server:run`, that is `server/`);
 the server creates it, recovers it before it listens, and refuses to start if another server uses it. `--durability everysec` answers a write once it is
 written to the log and syncs about once a second; a power failure can then lose acknowledged writes, at most 32 MiB of log ([guarantees](docs/guarantees.md)), and when the disk stalls new writes wait (ADR-004, section 6). `--durability none` saves nothing and warns
-about it. Nothing in the log is ever deleted yet: at `--max-log-bytes` (8 GiB) the server accepts no more writes. `--bind ADDRESS` listens elsewhere and logs a warning:
+about it. At both levels the server also writes its data into sorted tables in the background and then deletes the log files they cover. Tables are not merged yet, so the directory only grows with new writes: when log and tables together reach `--max-disk-bytes` (8 GiB) the server accepts no more of them. `--bind ADDRESS` listens elsewhere and logs a warning:
 there is no authentication and no TLS. Stop it with Ctrl-C; replies to commands already received
 are sent first.
 

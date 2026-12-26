@@ -336,7 +336,7 @@ Time cannot be a hard limit. Writes already acknowledged keep ageing while the d
 - **The alert** is a warning in the server log with the age, U and the durable seq; again every 10 s while it lasts; and one line when it ends, with the longest age. `INFO` shows the same at any time. Under `always` the same alert covers a sync that has been running for 2 s.
 - **T_stop = 10 s.** The gate closes until a sync completes.
 
-`INFO` gains `durability`, `durable_seq`, `unsynced_bytes`, `max_unsynced_bytes`, `oldest_unsynced_ms`, `max_oldest_unsynced_ms`, `log_stalled`, `log_bytes` and `log_segments`.
+`INFO` gains `durability`, `durable_seq`, `unsynced_bytes`, `max_unsynced_bytes`, `oldest_unsynced_ms`, `max_oldest_unsynced_ms`, `log_stalled`, `log_bytes` and `log_segments`. Step 8.6 adds the fields of tables and memtables (ADR-011, section 1).
 
 ### What clients see while the gate is closed
 
