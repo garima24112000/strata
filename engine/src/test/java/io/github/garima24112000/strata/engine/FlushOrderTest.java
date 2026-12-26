@@ -53,7 +53,7 @@ class FlushOrderTest {
     }
 
     private static void finishIn(List<Integer> order) throws Exception {
-        LogOnTestDisk log = LogOnTestDisk.create(LogLevel.ALWAYS, new MemtableLimits(1, Long.MAX_VALUE, FLUSHES));
+        LogOnTestDisk log = LogOnTestDisk.create(LogLevel.ALWAYS, new MemtableLimits(1, Long.MAX_VALUE, FLUSHES, FLUSHES));
         for (int table = 1; table <= FLUSHES; table++) {
             log.gate.hold(Kind.FORCE, TableFiles.name(table));
         }
@@ -90,7 +90,7 @@ class FlushOrderTest {
     /** Two tables become ready while another thread replaces the manifest: that thread installs them too, in one more manifest. */
     @Test
     void whoeverInstallsLooksAgain() throws Exception {
-        LogOnTestDisk log = LogOnTestDisk.create(LogLevel.ALWAYS, new MemtableLimits(1, Long.MAX_VALUE, 3));
+        LogOnTestDisk log = LogOnTestDisk.create(LogLevel.ALWAYS, new MemtableLimits(1, Long.MAX_VALUE, 3, 3));
         log.gate.hold(Kind.RENAME, "MANIFEST");
         try (Harness h = FlushKit.start(log, Harness.START)) {
             FlushKit.run(h, Cmd.set("a", "1"));

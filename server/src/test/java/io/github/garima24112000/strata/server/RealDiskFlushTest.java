@@ -102,7 +102,7 @@ class RealDiskFlushTest {
                 RespClient expected = new RespClient(memory.address())) {
             for (int run = 0; run <= RUNS; run++) {
                 String what = level + ", seed " + seed + ", run " + run;
-                DurableLog opened = DurableLog.open(directory, level, Persistence.DEFAULT.maxLogBytes(), SEGMENT_BYTES, MEMTABLES,
+                DurableLog opened = DurableLog.open(directory, level, Persistence.DEFAULT.maxDiskBytes(), SEGMENT_BYTES, MEMTABLES,
                         info -> { }, warning -> fatals.add(new AssertionError(warning)));
                 List<String> logs = files(directory, "wal-");
                 assertTrue(run == 0 || opened.checkpoint() > checkpoint, what + ": K was " + checkpoint + ", is " + opened.checkpoint());

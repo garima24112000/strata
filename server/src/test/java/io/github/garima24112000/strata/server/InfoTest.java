@@ -164,6 +164,9 @@ class InfoTest {
                 expected.put("log_stalled", "0");
                 expected.put("log_bytes", Integer.toString(72 + 64));
                 expected.put("log_segments", "1");
+                for (String field : List.of("checkpoint_seq", "tables", "table_bytes", "memtable_bytes", "frozen_memtables", "flush_stalled")) {
+                    expected.put(field, "0"); // this one has no memtables
+                }
                 Map<String, String> shown = fields(info(c, "persistence"));
                 assertEquals(List.copyOf(expected.entrySet()), List.copyOf(shown.entrySet()));
             } finally {

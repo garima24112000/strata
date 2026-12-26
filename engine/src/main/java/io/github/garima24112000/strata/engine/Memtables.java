@@ -31,8 +31,16 @@ final class Memtables {
         active.apply(record, committed);
     }
 
-    /** Whether the active memtable has reached a limit. Asked behind a whole record, never inside one. */
-    boolean isFull() {
+    /**
+     * Whether the active memtable is to be frozen now: it has reached a limit, and not too many frozen ones wait. If they do, this
+     * closes the gate for the log (ADR-011, section 1). Asked behind a whole record, never inside one.
+     */
+    boolean mustFreeze() {
+        return isFull() && (flusher == null || flusher.hasRoom());
+    }
+
+    /** Whether the active memtable has reached a limit. */
+    private boolean isFull() {
         return active.charge() >= limits.chargeBytes() || active.logBytes() >= limits.logBytes();
     }
 
@@ -54,6 +62,11 @@ final class Memtables {
         } else {
             frozen.addLast(full);
         }
+    }
+
+    /** What all memtables are charged that are not in an installed table. */
+    long charge() {
+        return active.charge() + (flusher != null ? flusher.charge() : frozen.stream().mapToLong(Memtable::charge).sum());
     }
 
     Memtable active() {

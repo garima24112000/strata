@@ -17,7 +17,7 @@ import java.nio.charset.StandardCharsets;
  *     executed are not counted: an unknown command, a bad argument, a write in read-only mode
  */
 public record EngineInfo(long lastAssigned, long commitPoint, int pendingWrites, long failurePoint, int keys,
-        int expires, long expiredKeys, long commandsProcessed) {
+        int expires, long expiredKeys, long commandsProcessed, long memtableBytes) {
 
     /**
      * Turns {@code INFO} into its reply's text. Called on the executor thread, so it must not wait

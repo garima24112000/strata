@@ -29,19 +29,19 @@ public record DurableLog(StartState state, CommitStage stage, long records, long
     /**
      * Locks the directory, which is created if it is missing, and recovers it.
      *
-     * @param maxLogBytes the log stops accepting writes instead of growing beyond this
+     * @param maxDiskBytes no more writes are accepted instead of letting log files and tables grow beyond this
      * @param segmentBytes {@link #DEFAULT_SEGMENT_BYTES}, except in tests that need many files
      * @param memtables when committed writes go into tables; null for never. Tables that are there already are read in both cases
      * @param info gets one line about what was found
      * @param warnings gets a line for an interrupted write that was cut, and later for a stalled disk or a failure of the log
      * @throws IOException if the server must not start with this directory; the message says why
      */
-    public static DurableLog open(Path path, LogLevel level, long maxLogBytes, long segmentBytes, MemtableLimits memtables,
+    public static DurableLog open(Path path, LogLevel level, long maxDiskBytes, long segmentBytes, MemtableLimits memtables,
             Consumer<String> info, Consumer<String> warnings) throws IOException {
         RealDirectory directory = RealDirectory.open(path, warnings);
         long started = System.nanoTime();
         DurableLog log = openIn(directory, new LogSettings(segmentBytes, LogSettings.DEFAULT.bufferBytes()),
-                LogLimits.of(level, maxLogBytes), memtables, LogClock.SYSTEM, StartState.empty(), warnings);
+                LogLimits.of(level, maxDiskBytes), memtables, LogClock.SYSTEM, StartState.empty(), warnings);
         info.accept("log in " + directory.path() + ": " + (log.records == 0 ? "new and empty" : log.records
                 + " records recovered, through seq " + log.state.lastSeq()
                 + (log.checkpoint == 0 ? "" : ", those up to seq " + log.checkpoint + " from tables") + ", in "
@@ -73,15 +73,15 @@ public record DurableLog(StartState state, CommitStage stage, long records, long
             Flusher flusher = null;
             Memtables memtables = null;
             if (memtableLimits != null) {
-                flusher = new Flusher(opened.tables(), opened.writer(), memtableLimits.flushThreads());
+                flusher = new Flusher(opened.tables(), opened.writer(), memtableLimits.flushThreads(), memtableLimits.maxFrozen());
                 memtables = new Memtables(memtableLimits, base.store(), recovery.unflushed, flusher);
-                if (memtables.isFull()) {
+                if (memtables.mustFreeze()) {
                     memtables.freeze(lastTime);
                 }
             }
             StartState state = new StartState(base.store(), opened.lastSeq(), lastTime, memtables);
             ready = true;
-            return new DurableLog(state, new LogCommitStage(opened.writer(), directory, limits, clock, warnings, flusher),
+            return new DurableLog(state, new LogCommitStage(opened.writer(), opened.tables(), directory, limits, clock, warnings, flusher),
                     opened.records(), opened.tables().checkpoint());
         } finally {
             if (!ready) {

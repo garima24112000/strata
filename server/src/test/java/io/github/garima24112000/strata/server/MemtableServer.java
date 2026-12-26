@@ -16,7 +16,7 @@ public final class MemtableServer {
 
     public static void main(String[] args) throws Exception {
         ServerLog log = ServerLog.stderr();
-        DurableLog recovered = DurableLog.open(Path.of(args[2]), LogLevel.EVERYSEC, Persistence.DEFAULT.maxLogBytes(),
+        DurableLog recovered = DurableLog.open(Path.of(args[2]), LogLevel.EVERYSEC, Persistence.DEFAULT.maxDiskBytes(),
                 Persistence.DEFAULT.segmentBytes(), args[0].equals("on") ? MemtableLimits.DEFAULT : null, log::info, log::warn);
         ExecutorSettings settings = StrataServer.executorSettings(log);
         StrataServer server = StrataServer.start(ServerConfig.defaults().withPort(Integer.parseInt(args[1])), recovered.stage(),

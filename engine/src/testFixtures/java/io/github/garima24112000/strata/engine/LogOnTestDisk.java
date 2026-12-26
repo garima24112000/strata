@@ -31,9 +31,9 @@ public final class LogOnTestDisk {
     public final List<String> warnings = new CopyOnWriteArrayList<>();
     public final DurableLog log;
 
-    LogOnTestDisk(PowerLossDisk disk, LogSettings settings, long maxLogBytes, UnaryOperator<Directory> between)
+    LogOnTestDisk(PowerLossDisk disk, LogSettings settings, long maxDiskBytes, UnaryOperator<Directory> between)
             throws IOException {
-        this(disk, settings, LogLimits.of(LogLevel.ALWAYS, maxLogBytes), between);
+        this(disk, settings, LogLimits.of(LogLevel.ALWAYS, maxDiskBytes), between);
     }
 
     LogOnTestDisk(PowerLossDisk disk, LogSettings settings, LogLimits limits, UnaryOperator<Directory> between)

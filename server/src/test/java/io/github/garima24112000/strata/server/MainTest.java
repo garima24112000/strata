@@ -41,12 +41,12 @@ class MainTest {
         Persistence none = Main.parse(new String[0]).persistence();
         assertEquals(new Persistence(Persistence.Durability.ALWAYS, Path.of("strata-data"), 8L << 30, 64L << 20), none);
         assertEquals(new Persistence(Persistence.Durability.NONE, Path.of("/x/y"), 1000, 64L << 20),
-                Main.parse(new String[] {"--dir", "/x/y", "--durability", "none", "--max-log-bytes", "1000"}).persistence());
+                Main.parse(new String[] {"--dir", "/x/y", "--durability", "none", "--max-disk-bytes", "1000"}).persistence());
         assertEquals(none, Main.parse(new String[] {"--durability", "always"}).persistence());
         assertEquals(none.withDurability(Persistence.Durability.EVERYSEC),
                 Main.parse(new String[] {"--durability", "everysec"}).persistence());
-        for (String[] wrong : new String[][] {{"--durability", "sometimes"}, {"--durability", "EVERYSEC"}, {"--max-log-bytes", "0"},
-                {"--max-log-bytes", "8g"}, {"--dir"}, {"--dir", "a\0b"}}) {
+        for (String[] wrong : new String[][] {{"--durability", "sometimes"}, {"--durability", "EVERYSEC"}, {"--max-disk-bytes", "0"},
+                {"--max-disk-bytes", "8g"}, {"--dir"}, {"--dir", "a\0b"}}) {
             assertThrows(IllegalArgumentException.class, () -> Main.parse(wrong), String.join(" ", wrong));
         }
     }

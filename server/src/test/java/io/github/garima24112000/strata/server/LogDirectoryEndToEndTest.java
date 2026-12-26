@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.garima24112000.strata.engine.LogSecrets;
+import io.github.garima24112000.strata.engine.MemtableLimits;
+import io.github.garima24112000.strata.server.Persistence.Durability;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -82,7 +84,7 @@ class LogDirectoryEndToEndTest {
     @Test
     void atTheLogsLimitTheServerIsReadOnlyAlsoAfterARestart() throws Exception {
         ServerConfig small = config();
-        small = small.withPersistence(small.persistence().withMaxLogBytes(300));
+        small = small.withPersistence(small.persistence().withMaxDiskBytes(300));
         String readOnly = "-READONLY persistence failed at seq 3; no writes are accepted until restart\r\n";
         String uncertain = "-UNCERTAIN persistence failed at seq 3; the outcome of this write is unknown\r\n";
         String value = "v".repeat(40);
@@ -95,9 +97,23 @@ class LogDirectoryEndToEndTest {
         } finally {
             server.close();
         }
-        assertTrue(log.contains("half of its limit") && log.contains("above the limit of 300 (--max-log-bytes)"), log.lines().toString());
+        assertTrue(log.contains("half of its limit") && log.contains("above the limit of 300 (--max-disk-bytes)"), log.lines().toString());
         assertEquals(List.of("$40\r\n" + value + "\r\n", uncertain), serve(small, args("GET k"), args("SET k " + value)));
         assertEquals(List.of("+OK\r\n"), serve(config(), args("SET k " + value)), "a higher limit lets it go on");
+    }
+
+    /** ADR-011, section 12: tables are written at both levels with the server's own limits, and never without a log. */
+    @Test
+    void theServerHasMemtablesUnlessNothingIsSaved() throws Exception {
+        assertEquals(new MemtableLimits(64L << 20, 256L << 20, 2, 2), MemtableLimits.DEFAULT);
+        for (Durability level : Durability.values()) {
+            ServerConfig config = config().withPersistence(new Persistence(level, directory.resolve("data-" + level),
+                    Persistence.DEFAULT.maxDiskBytes(), Persistence.DEFAULT.segmentBytes()));
+            serve(config, args("SET k v"));
+            String info = serve(config, args("INFO persistence")).getLast(); // after a start, so the write is committed
+            assertEquals(level != Durability.NONE, info.contains("\r\nmemtable_bytes:"), info);
+            assertFalse(info.contains("\r\nmemtable_bytes:0\r\n"), "the write is in a memtable: " + info);
+        }
     }
 
     @Test

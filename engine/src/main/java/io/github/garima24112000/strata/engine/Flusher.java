@@ -21,6 +21,7 @@ import java.util.function.Predicate;
  *   <li>T-1: a table is begun only when all its writes are synced in the log ({@link #syncedThrough}).
  *   <li>T-3: a finished table waits until all earlier ones are finished. Whichever thread finishes the missing one installs all that are
  *       ready, in one manifest. No thread waits with a table.
+ *   <li>The gate: when the active memtable is full and as many frozen ones wait as may, the log writes nothing more ({@link #isGateClosed}).
  *   <li>The first failure is final. It is reported to the commit stage, and nothing begins after it.
  * </ul>
  *
@@ -49,6 +50,8 @@ final class Flusher {
     private final List<Thread> threads = new ArrayList<>();
     private Runnable askForSync;
     private Consumer<Throwable> onFailure;
+    private Runnable onGateOpened;
+    private final int maxFrozen;
 
     private final ReentrantLock lock = new ReentrantLock();
     /** Anything below has changed. */
@@ -59,12 +62,15 @@ final class Flusher {
     private long synced;
     private boolean installing;
     private int written;
+    /** The active memtable is full and could not be frozen. Changed with {@link #lock} held. */
+    private volatile boolean gateClosed;
     private volatile boolean stopped;
 
     /** @param log shortened after each install */
-    Flusher(TableStore tables, LogWriter log, int threads) {
+    Flusher(TableStore tables, LogWriter log, int threads, int maxFrozen) {
         this.tables = tables;
         this.log = log;
+        this.maxFrozen = maxFrozen;
         for (int i = 1; i <= threads; i++) {
             this.threads.add(Thread.ofPlatform().name("strata-flush-" + i).daemon(true).unstarted(this::run));
         }
@@ -74,8 +80,10 @@ final class Flusher {
      * @param synced D at the start; {@link Long#MAX_VALUE} at the level {@code always}, where every committed write is synced
      * @param askForSync called when a memtable waits for D
      * @param onFailure gets the first failure
+     * @param onGateOpened called after an install that opened the gate
      */
-    void start(long synced, Runnable askForSync, Consumer<Throwable> onFailure) {
+    void start(long synced, Runnable askForSync, Consumer<Throwable> onFailure, Runnable onGateOpened) {
+        this.onGateOpened = onGateOpened;
         this.askForSync = askForSync;
         this.onFailure = onFailure;
         syncedThrough(synced);
@@ -97,6 +105,23 @@ final class Flusher {
         }
     }
 
+    /**
+     * Whether one more frozen memtable may wait. Asked by the executor when the active one is full; if not, the gate closes until one is
+     * installed.
+     */
+    boolean hasRoom() {
+        return locked(() -> {
+            boolean room = flushes.size() < maxFrozen;
+            gateClosed = !room && !stopped;
+            return room;
+        });
+    }
+
+    /** Whether the log must not write now. Never after a failure or a stop, because nothing would open it then. Any thread. */
+    boolean isGateClosed() {
+        return gateClosed;
+    }
+
     /** Every write up to {@code seq} is synced in the log. */
     void syncedThrough(long seq) {
         locked(() -> {
@@ -110,6 +135,7 @@ final class Flusher {
     void stop() {
         locked(() -> {
             stopped = true;
+            gateClosed = false;
             changed.signalAll();
             return null;
         });
@@ -188,13 +214,18 @@ final class Flusher {
         while (!ready.isEmpty()) {
             install(ready);
             int installed = ready.size();
-            locked(() -> { // the memtables may go; nobody else installs yet
+            boolean opened = locked(() -> { // the memtables may go; nobody else installs yet
                 for (int i = 0; i < installed; i++) {
                     flushes.removeFirst();
                 }
                 changed.signalAll();
-                return null;
+                boolean wasClosed = gateClosed;
+                gateClosed = false;
+                return wasClosed;
             });
+            if (opened) {
+                onGateOpened.run();
+            }
             log.deleteThrough(tables.checkpoint(), () -> stopped);
             ready = locked(() -> {
                 installing = false;
@@ -226,6 +257,16 @@ final class Flusher {
             clockFloor = Math.max(clockFloor, flush.memtable.expiryTime());
         }
         tables.install(ready.stream().map(flush -> flush.table).toList(), ready.getLast().memtable.lastTime(), clockFloor);
+    }
+
+    /** What the memtables are charged that are not installed. */
+    long charge() {
+        return locked(() -> flushes.stream().mapToLong(flush -> flush.memtable.charge()).sum());
+    }
+
+    /** How many frozen memtables are not installed. */
+    int frozen() {
+        return locked(flushes::size);
     }
 
     private interface Action<T> {
@@ -269,7 +310,7 @@ final class Flusher {
         return written;
     }
 
-    /** How many frozen memtables are not installed. */
+    /** As {@link #frozen}, inside {@link #await}. */
     int waiting() {
         return flushes.size();
     }

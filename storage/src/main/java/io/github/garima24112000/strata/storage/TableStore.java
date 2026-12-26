@@ -17,6 +17,8 @@ public final class TableStore {
     private final Directory directory;
     private final long logId;
     private final AtomicLong nextNumber;
+    /** The size of every table written, installed or not. */
+    private final AtomicLong writtenBytes;
     /** The one on the disk, or null before the first. */
     private volatile Manifest manifest;
 
@@ -25,6 +27,7 @@ public final class TableStore {
         this.logId = logId;
         this.nextNumber = new AtomicLong(nextNumber);
         this.manifest = manifest;
+        this.writtenBytes = new AtomicLong(tableBytes());
     }
 
     /** The number of a new table. Numbers only grow. */
@@ -56,6 +59,7 @@ public final class TableStore {
         if (stopped.getAsBoolean()) {
             return null;
         }
+        writtenBytes.addAndGet(table.bytes());
         directory.sync();
         return table;
     }
@@ -82,6 +86,23 @@ public final class TableStore {
     public long checkpoint() {
         Manifest now = manifest;
         return now == null ? 0 : now.checkpoint();
+    }
+
+    /** How many tables the manifest lists. */
+    public int tables() {
+        Manifest now = manifest;
+        return now == null ? 0 : now.tables().size();
+    }
+
+    /** The size of the tables that the manifest lists. */
+    public long tableBytes() {
+        Manifest now = manifest;
+        return now == null ? 0 : now.tables().stream().mapToLong(ListedTable::bytes).sum();
+    }
+
+    /** What all tables take on the disk, also those that are not listed yet. */
+    public long writtenBytes() {
+        return writtenBytes.get();
     }
 
     /** The lowest time that the clock of the next start may show. */
