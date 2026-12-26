@@ -1460,3 +1460,12 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: the test follows each table and the install separately, so a place can belong to several rows. Found on the way: at `everysec` the test's wait for the flushes could end while a memtable still waited for the sync of the log. It now waits until all are installed.
 - Regression test: the one above.
 - Planted or real: real, in a test.
+
+### 2026-12-26 · Step 8.6 · With the gate, a write no longer always has a table of its own
+- Symptom: `FlushIndexReuseTest.theNewestEntryAtAReusedIndexWins` found K at 2 instead of 3 after all flushes had ended.
+- How found: the full build, after the gate was built.
+- Minimal reproduction: a limit of one record for each memtable, three writes, and the first two flushes not installed when the third write commits.
+- Root cause: not a bug in the server. A full memtable is no longer frozen while two wait. It stays the active one until the next write, also when the others are installed in the meantime. The older tests rely on one table for each write.
+- Fix: those tests use limits without the gate (`FlushKit.EACH`). The tests of the gate and of the stop use the server's two (`EACH_WITH_GATE`). No check was changed.
+- Regression test: `FlushGateTest.writesWaitWhileTooManyMemtablesWait` writes once more after the gate has opened, and expects everything in tables then.
+- Planted or real: real, in tests.
