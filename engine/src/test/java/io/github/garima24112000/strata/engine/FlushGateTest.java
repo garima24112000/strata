@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.garima24112000.strata.faults.GatedDisk;
 import io.github.garima24112000.strata.faults.PowerLossDisk;
 import io.github.garima24112000.strata.faults.RecordingDisk.Kind;
 import java.time.Duration;
@@ -200,6 +201,83 @@ class FlushGateTest {
         try (Harness h = FlushKit.start(higher, Harness.START)) {
             FlushKit.run(h, Cmd.set("k", "x"));
             assertEquals(0, h.failurePoint(), "a higher limit does");
+        }
+    }
+
+    // ---- a restart at the limit, with a log that no table holds yet
+
+    private static final MemtableLimits OF_2000_BYTES = new MemtableLimits(Long.MAX_VALUE, 2_000);
+    private static final long LIMIT = 5_000;
+
+    /** No table is finished, so the log alone reaches the limit. Returns F: the disk then holds the writes before it. */
+    private static long fillWithLog(LogOnTestDisk log) throws Exception {
+        log.gate.hold(Kind.FORCE, "table-");
+        try (Harness h = FlushKit.start(log, Harness.START)) {
+            Client c = h.client();
+            for (int i = 1; ; i++) {
+                c.send(Cmd.set("k", "v".repeat(300) + i));
+                if (c.awaitReplies(i, Harness.LIMIT).getLast().result() instanceof Result.Err) {
+                    log.gate.release();
+                    return i;
+                }
+            }
+        }
+    }
+
+    private static LogOnTestDisk restarted(LogOnTestDisk log, LogLevel level, boolean holdTables) throws Exception {
+        return new LogOnTestDisk(log.disk.afterPowerLoss(), LogOnTestDisk.SMALL, LogLimits.of(level, LIMIT), OF_2000_BYTES, disk -> {
+            if (holdTables) {
+                ((GatedDisk) disk).hold(Kind.FORCE, "table-");
+            }
+            return disk;
+        });
+    }
+
+    private static LogOnTestDisk atTheLimit(LogLevel level) throws Exception {
+        return new LogOnTestDisk(new PowerLossDisk(), LogOnTestDisk.SMALL, LogLimits.of(level, LIMIT), OF_2000_BYTES, UnaryOperator.identity());
+    }
+
+    /** ADR-011, section 9: the start writes the replayed memtable into a table and deletes the log files, so there is room again. */
+    @ParameterizedTest
+    @EnumSource(LogLevel.class)
+    void aRestartAtTheLimitCanMakeRoom(LogLevel level) throws Exception {
+        LogOnTestDisk full = atTheLimit(level);
+        long f = fillWithLog(full);
+        LogOnTestDisk log = restarted(full, level, false);
+        assertEquals(f - 1, log.log.state().lastSeq());
+        try (Harness h = FlushKit.start(log, Harness.START)) {
+            FlushKit.awaitInstalled(log);
+            LogInfo info = log.info();
+            assertEquals(f - 1, info.checkpointSeq());
+            assertTrue(info.logBytes() + info.tableBytes() < LIMIT / 2, "there is room again: " + info);
+            FlushKit.run(h, Cmd.set("k", "new"));
+            assertEquals(0, h.failurePoint(), "the write is accepted");
+            assertEquals(f, h.commitPoint());
+        }
+        LogOnTestDisk last = restarted(log, level, false);
+        assertEquals(FlushKit.statesAfter(Cmd.set("k", "new")).getLast(), FlushKit.content(last));
+    }
+
+    /** A write that comes before the log files are deleted fails, and that stops the flush: the next start is at the same place. */
+    @ParameterizedTest
+    @EnumSource(LogLevel.class)
+    void aWriteTooEarlyAfterARestartAtTheLimitFails(LogLevel level) throws Exception {
+        LogOnTestDisk log = atTheLimit(level);
+        long f = fillWithLog(log);
+        for (int start = 1; start <= 3; start++) {
+            log = restarted(log, level, true);
+            assertEquals(f - 1, log.log.state().lastSeq(), "start " + start);
+            assertEquals(0, log.log.checkpoint(), "start " + start);
+            try (Harness h = FlushKit.start(log, Harness.START)) {
+                Client c = h.client();
+                c.send(Cmd.set("k", "v".repeat(300) + f)); // as long as the one that did not fit before
+                c.awaitReplies(1, Harness.LIMIT);
+                c.send(Cmd.set("k", "y"));
+                assertEquals(List.of(Cmd.uncertainWrite(f), Cmd.readOnly(f)), Cmd.results(c.awaitReplies(2, Harness.LIMIT)), "start " + start);
+                log.gate.release();
+                log.flusher().await(Flusher::isStopped);
+            }
+            assertEquals(0, FlushKit.checkpoint(log), "start " + start + ": nothing was installed");
         }
     }
 

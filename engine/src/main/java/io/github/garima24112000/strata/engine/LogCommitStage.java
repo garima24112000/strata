@@ -84,8 +84,9 @@ final class LogCommitStage implements CommitStage {
     private boolean awaitingFlush;
     private long awaitingFlushSince;
     private final Stall flushStall = new Stall();
-    private long logBytes;
-    private int logSegments;
+    /** At the last commit, with the files deleted since the start: a flush deletes more at any time. */
+    private long bytesWithDeleted;
+    private int segmentsWithDeleted;
 
     /**
      * @param directory closed, and so unlocked, by {@link #close}
@@ -102,8 +103,8 @@ final class LogCommitStage implements CommitStage {
         this.flusher = flusher;
         this.lastSubmitted = writer.written().seq();
         this.unsynced = new UnsyncedWrites(writer.written());
-        this.logBytes = writer.logBytes();
-        this.logSegments = writer.segments();
+        this.bytesWithDeleted = writer.bytesWithDeleted();
+        this.segmentsWithDeleted = writer.segmentsWithDeleted();
     }
 
     @Override
@@ -290,8 +291,8 @@ final class LogCommitStage implements CommitStage {
             noteSynced(now); // this thread syncs too, when it starts a new file
             boolean first = unsynced.isEmpty();
             unsynced.acknowledged(through, now);
-            logBytes = writer.logBytes();
-            logSegments = writer.segments();
+            bytesWithDeleted = writer.bytesWithDeleted();
+            segmentsWithDeleted = writer.segmentsWithDeleted();
             if (first || moreThanHalf()) {
                 syncDue.signal();
             }
@@ -489,7 +490,8 @@ final class LogCommitStage implements CommitStage {
         try {
             long now = clock.nanoTime();
             return new LogInfo(limits.level(), unsynced.durableSeq(), unsynced.bytes(),
-                    unsynced.maxBytes(), millis(unsynced.age(now)), millis(unsynced.maxAge(now)), diskStall.on, logBytes, logSegments,
+                    unsynced.maxBytes(), millis(unsynced.age(now)), millis(unsynced.maxAge(now)), diskStall.on,
+                    bytesWithDeleted - writer.deletedBytes(), segmentsWithDeleted - writer.deletedSegments(),
                     tables.checkpoint(), tables.tables(), tables.tableBytes(), flusher == null ? 0 : flusher.frozen(), flushStall.on);
         } finally {
             lock.unlock();

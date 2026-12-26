@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
@@ -46,8 +47,12 @@ public final class LogWriter implements Closeable {
     private StorageFile file;
     /** All files but the last one, the oldest first. Added to by the appending thread, taken from by {@link #deleteThrough}. */
     private final ConcurrentLinkedDeque<FinishedFile> finished;
-    /** The size of all {@link #finished}. */
-    private final AtomicLong earlierBytes;
+    /** The size and number of all files before this one, deleted or not. Only the appending thread uses them. */
+    private long earlierBytes;
+    private int earlierFiles;
+    /** Of them, what {@link #deleteThrough} has deleted. */
+    private final AtomicLong deletedBytes = new AtomicLong();
+    private final AtomicInteger deletedFiles = new AtomicInteger();
     /** The size of the file without what is still in the buffer. */
     private long filePosition;
     /** The first seq of the file, which its name says. */
@@ -75,7 +80,8 @@ public final class LogWriter implements Closeable {
         this.file = file;
         this.firstSeq = header.firstSeq();
         this.finished = new ConcurrentLinkedDeque<>(finished);
-        this.earlierBytes = new AtomicLong(finished.stream().mapToLong(FinishedFile::bytes).sum());
+        this.earlierBytes = finished.stream().mapToLong(FinishedFile::bytes).sum();
+        this.earlierFiles = finished.size();
         this.filePosition = filePosition;
         this.lastSeq = lastSeq;
         this.lastTime = lastTime;
@@ -222,7 +228,8 @@ public final class LogWriter implements Closeable {
                 SegmentHeader header = SegmentHeader.forNewFile(lastSeq + 1, lastTime, log);
                 StorageFile next = createSegment(directory, header);
                 output.startFile(header);
-                earlierBytes.addAndGet(filePosition); // before the file can be deleted
+                earlierBytes += filePosition;
+                earlierFiles++;
                 finished.addLast(new FinishedFile(LogFormat.logName(firstSeq), lastSeq, filePosition));
                 firstSeq = lastSeq + 1;
                 StorageFile previous = file;
@@ -254,7 +261,8 @@ public final class LogWriter implements Closeable {
             }
             directory.delete(oldest.name());
             finished.removeFirst();
-            earlierBytes.addAndGet(-oldest.bytes());
+            deletedBytes.addAndGet(oldest.bytes());
+            deletedFiles.incrementAndGet();
             deleted = true;
         }
         if (deleted && !stopped.getAsBoolean()) {
@@ -279,12 +287,32 @@ public final class LogWriter implements Closeable {
 
     /** The size of the whole log, with what is appended and not yet written. */
     public long logBytes() {
-        return earlierBytes.get() + filePosition + output.buffered();
+        return bytesWithDeleted() - deletedBytes();
+    }
+
+    /** As {@link #logBytes}, with the files that have been deleted since the start. */
+    public long bytesWithDeleted() {
+        return earlierBytes + filePosition + output.buffered();
+    }
+
+    /** The size of the files deleted since the start. Any thread. */
+    public long deletedBytes() {
+        return deletedBytes.get();
     }
 
     /** How many files the log has. */
     public int segments() {
-        return finished.size() + 1;
+        return segmentsWithDeleted() - deletedSegments();
+    }
+
+    /** As {@link #segments}, with the files that have been deleted since the start. */
+    public int segmentsWithDeleted() {
+        return earlierFiles + 1;
+    }
+
+    /** How many files have been deleted since the start. Any thread. */
+    public int deletedSegments() {
+        return deletedFiles.get();
     }
 
     /** What all records appended by this process take in the log, written or not. */

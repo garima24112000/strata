@@ -1469,3 +1469,13 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: those tests use limits without the gate (`FlushKit.EACH`). The tests of the gate and of the stop use the server's two (`EACH_WITH_GATE`). No check was changed.
 - Regression test: `FlushGateTest.writesWaitWhileTooManyMemtablesWait` writes once more after the gate has opened, and expects everything in tables then.
 - Planted or real: real, in tests.
+
+### 2026-12-26 · Step 8.7 · `INFO` still counted deleted log files until the next write
+- Symptom: a server at its disk limit was started again. The start wrote a table and deleted 5 of 6 log files. The size and the number of log files in `INFO` stayed as they were before.
+- How found: the first run of the new test `FlushGateTest.aRestartAtTheLimitCanMakeRoom`.
+- Minimal reproduction: write until log files can be deleted, hold the flush, let it go on, and read `INFO` without another write.
+- Root cause: the commit stage copied both numbers from the log only when a batch was committed. A deletion happens on a flush thread, afterwards. Without a new write nothing copied them again. The limit itself was never wrong: it is checked against the log's own count.
+- Why it matters: the way out of a full server is to wait until `INFO` shows room, and only then to write. It never showed any.
+- Fix: the log counts what it deleted, and `INFO` subtracts that at the moment it is asked.
+- Regression test: the one above.
+- Planted or real: real.
