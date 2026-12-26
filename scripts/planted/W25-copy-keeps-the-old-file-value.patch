@@ -1,9 +1,9 @@
 diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
 --- a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
 +++ b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
-@@ -144,7 +144,7 @@
+@@ -142,7 +142,7 @@
+             file = LogWriter.createSegment(directory, header);
              goodBytes = LogFormat.HEADER_BYTES;
-             files = 1;
          } else {
 -            header = SegmentHeader.forNewFile(last.firstSeq(), last.header().timeFloor(), last.header().log());
 +            header = last.header();

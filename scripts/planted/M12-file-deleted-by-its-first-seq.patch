@@ -1,0 +1,12 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java b/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/LogWriter.java
+@@ -248,7 +248,7 @@
+      */
+     public void deleteThrough(long checkpoint, BooleanSupplier stopped) throws IOException {
+         boolean deleted = false;
+-        for (FinishedFile oldest = finished.peekFirst(); oldest != null && oldest.lastSeq() <= checkpoint; oldest = finished.peekFirst()) {
++        for (FinishedFile oldest = finished.peekFirst(); oldest != null && LogFormat.firstSeqOf(oldest.name()) <= checkpoint; oldest = finished.peekFirst()) {
+             if (stopped.getAsBoolean() || hasFailed()) {
+                 return;
+             }

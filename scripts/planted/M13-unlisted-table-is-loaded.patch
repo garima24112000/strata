@@ -1,9 +1,9 @@
 diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
 --- a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
 +++ b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
-@@ -77,6 +77,23 @@
-             earlierBytes += sizeOf(leftover);
-         }
+@@ -74,6 +74,23 @@
+         List<Segment> segments = readHeaders(logs.subList(begin, logs.size()), manifest);
+         List<String> leftovers = logs.subList(0, begin); // the tables hold all that is in them; never read
  
 +        for (String name : tables.reversed()) {
 +            if (manifest == null || manifest.tables().stream().noneMatch(listed -> listed.name().equals(name))) {

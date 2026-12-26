@@ -1,0 +1,11 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/Flusher.java b/engine/src/main/java/io/github/garima24112000/strata/engine/Flusher.java
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/Flusher.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/Flusher.java
+@@ -186,6 +186,7 @@
+             return nextToInstall();
+         });
+         while (!ready.isEmpty()) {
++            log.deleteThrough(ready.getLast().table.maxSeq(), () -> stopped);
+             install(ready);
+             int installed = ready.size();
+             locked(() -> { // the memtables may go; nobody else installs yet

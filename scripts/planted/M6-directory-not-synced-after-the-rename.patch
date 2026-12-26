@@ -1,0 +1,11 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/Manifest.java b/storage/src/main/java/io/github/garima24112000/strata/storage/Manifest.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/Manifest.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/Manifest.java
+@@ -142,7 +142,6 @@
+             file.force(true);
+         }
+         directory.rename(TEMPORARY, NAME);
+-        directory.sync();
+     }
+ 
+     /** Never the log id (ADR-004, section 1). */

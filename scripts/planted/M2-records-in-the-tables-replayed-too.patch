@@ -1,0 +1,15 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
+@@ -82,9 +82,8 @@
+         handler.tablesRead(checkpoint);
+ 
+         SegmentReader reader = new SegmentReader((seq, time, count, effects) -> {
+-            if (seq > checkpoint) {
+-                handler.record(seq, time, count, effects);
+-            } else if (seq == checkpoint && time != timeOfCheckpoint) {
++            handler.record(seq, time, count, effects);
++            if (seq == checkpoint && time != timeOfCheckpoint) {
+                 throw new StartRefusedException("the log's record of seq " + seq + " has the time " + time + ", but " + Manifest.NAME
+                         + " says " + timeOfCheckpoint + ". Nothing was changed.");
+             }

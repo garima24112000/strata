@@ -1,0 +1,11 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
+@@ -133,7 +133,6 @@
+             // (ADR-011, section 6, row 6-7). No log file may be deleted before this.
+             manifest = new Manifest(manifest.edition() + 1, manifest.logId(), checkpoint, timeOfCheckpoint, manifest.clockFloor(),
+                     nextTable, manifest.tables());
+-            manifest.replaceIn(directory);
+         }
+         SegmentHeader header;
+         StorageFile file;
