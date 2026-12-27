@@ -60,7 +60,7 @@ class PowerLossRestartTest {
 
     /**
      * The start trusts a manifest whose name is not synced, and deletes the log files that it makes superfluous. Then the power fails,
-     * everywhere from that start on. Planted M10R.
+     * everywhere from that start on.
      */
     @Test
     void aKillAfterARenameThenAPowerFailure() throws Exception {
@@ -83,6 +83,39 @@ class PowerLossRestartTest {
         assertEquals(Map.of(), run.problems());
         run.checkWhole();
         return run.tally();
+    }
+
+    /**
+     * The same, and the sync behind the rename has failed: no later sync of the directory makes that name safe, only a new manifest does
+     * (ADR-011, section 6, row 6-7). Planted M10R.
+     */
+    @Test
+    void aFailedSyncAfterARenameThenAPowerFailure() throws Exception {
+        for (Persistence.Durability level : PowerLossTest.LEVELS) {
+            Tally tally = Tally.NONE;
+            long failures = 0;
+            for (int i = 0; i < 3; i++) {
+                PowerLossRun run = failedSyncAfterARename(level, TestServer.taskLayer(), new Random().nextLong(), PowerLossTest.KEPT);
+                failures += run.failures();
+                tally = tally.plus(run.tally());
+            }
+            System.out.println("power loss: a failed sync after a rename, " + level + ", " + TestServer.taskLayer() + ": " + failures + " failures, " + tally);
+            assertEquals(3, failures, "every start ended after the failed sync");
+        }
+    }
+
+    /** One run of it, with small log files, so that the start has some to delete. */
+    static PowerLossRun failedSyncAfterARename(Persistence.Durability level, ServerConfig.Layer layer, long seed, Path kept) throws Exception {
+        Setting setting = new Setting(level, layer, PowerLossTest.SMALL_B, 1_500, 1_000, 100_000, 5_000);
+        PowerLossRun run = new PowerLossRun("failed-sync-after-a-rename", setting, seed, kept);
+        run.failSyncAfterTheNextManifest();
+        PowerLossMachine.Crashed crashed = run.load(PowerLossRun.mixed(setting.padding()), COMMANDS, new Events(0, COMMANDS - 10));
+        run.restart(crashed);
+        run.load(PowerLossRun.mixed(setting.padding()), COMMANDS / 2, Events.NONE);
+        run.failEverywhere();
+        assertEquals(Map.of(), run.problems());
+        run.checkWhole();
+        return run;
     }
 
     /**

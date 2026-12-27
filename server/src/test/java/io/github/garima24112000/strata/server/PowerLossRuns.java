@@ -70,6 +70,9 @@ final class PowerLossRuns {
         if (kind == SETTINGS.length) {
             return PowerLossRestartTest.restarts(PowerLossRestartTest.setting(level, layer, new Random(seed).nextInt(4)), seed, kept);
         }
+        if (kind > SETTINGS.length && new Random(seed).nextBoolean()) {
+            return PowerLossRestartTest.failedSyncAfterARename(level, layer, seed, kept).tally();
+        }
         if (kind > SETTINGS.length) {
             return PowerLossRestartTest.failedSync(PowerLossRestartTest.setting(level, layer, new Random(seed).nextInt(4)), seed, kept).tally();
         }

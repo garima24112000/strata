@@ -602,7 +602,7 @@ The gate keeps the log above K near 1.2 GiB, so the cap no longer has a use for 
 | **M23** | A failed flush is only logged | `FlushFailureTest.aFailedFlushMakesTheNodeReadOnly` | 8.6 |
 | **M24** | The gate does not look at the waiting memtables | `FlushGateTest.writesWaitWhileTooManyMemtablesWait` | 8.6 |
 
-M1, M3, M5, M8 and M10 are planted again in step 8.7 and must then be caught through what clients were told, or by R8. Their second rows in `bugs.tsv` are M1R, M3R, M5R, M8R and M10R.
+M1, M3, M5, M8 and M10 are planted again in step 8.7 and must then be caught through what clients were told, or by R8. Their second rows in `bugs.tsv` are M1R, M3R, M5R, M8R and M10R. M10 needs more than a kill between the rename and its sync: the start syncs the directory for the last log file before it deletes any, and that makes the name safe too. Only if the sync behind the rename had *failed* does it not. So M10R's test lets that sync fail.
 
 ## 12. Build split
 

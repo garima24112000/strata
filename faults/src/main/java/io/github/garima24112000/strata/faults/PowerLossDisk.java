@@ -75,6 +75,8 @@ public final class PowerLossDisk implements Directory {
     private boolean locked;
     private int syncsToFail;
     private int directorySyncsToFail;
+    /** Or null. */
+    private String failAfterRenameTo;
     private long usable = Long.MAX_VALUE;
     private LongSupplier syncNanos = () -> 0;
 
@@ -108,6 +110,11 @@ public final class PowerLossDisk implements Directory {
     /** The next {@code count} syncs of the directory fail. The changes of names that they should have saved stay loose for good. */
     public void failDirectorySyncs(int count) {
         locked(() -> directorySyncsToFail = count);
+    }
+
+    /** The first sync of the directory after the next rename to {@code name} fails, as {@link #failDirectorySyncs} says. */
+    public void failDirectorySyncAfterRenameTo(String name) {
+        locked(() -> failAfterRenameTo = name);
     }
 
     public void usableBytes(long bytes) {
@@ -339,6 +346,10 @@ public final class PowerLossDisk implements Directory {
             names.remove(from);
             names.put(to, file);
             journal.add(new DiskEvent.Rename(file.number, from, to));
+            if (to.equals(failAfterRenameTo)) {
+                directorySyncsToFail = 1;
+                failAfterRenameTo = null;
+            }
         } finally {
             lock.unlock();
         }

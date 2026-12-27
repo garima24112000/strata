@@ -463,6 +463,11 @@ final class PowerLossRun {
         }
     }
 
+    /** See {@link PowerLossMachine#failSyncAfterTheNextManifest}. */
+    void failSyncAfterTheNextManifest() {
+        machine.failSyncAfterTheNextManifest();
+    }
+
     /** The process dies between the rename of a manifest and its sync, somewhere in the last start; the server starts again. */
     void restartAfterARename() throws IOException {
         restart(machine.killedAfterARename(random).orElseThrow(() -> new AssertionError(name + ": no manifest was replaced")));

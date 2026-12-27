@@ -166,6 +166,11 @@ public final class PowerLossMachine {
         disk.failSyncs(1);
     }
 
+    /** The next manifest gets its name, and the sync that would make it safe fails. */
+    public void failSyncAfterTheNextManifest() {
+        disk.failDirectorySyncAfterRenameTo("MANIFEST");
+    }
+
     /** What the log records behind {@code seq} and up to {@code through} take, as the log's gate counts them. */
     public long bytes(long seq, long through) {
         return bytesThrough.get(through) - bytesThrough.get(seq);
