@@ -251,9 +251,22 @@ final class PowerLossRun {
         }
     }
 
-    /** What happens while the clients run. Each number is one of replies; 0 for never. */
-    record Events(int failSyncAfter, int crashAfter) {
+    /**
+     * What happens while the clients run. Each number is one of replies; 0 for never.
+     *
+     * @param crashAfterFailure counted from the first reply that tells of a failure of the log, that one included
+     */
+    record Events(int failSyncAfter, int crashAfter, int crashAfterFailure) {
         static final Events NONE = new Events(0, 0);
+
+        Events(int failSyncAfter, int crashAfter) {
+            this(failSyncAfter, crashAfter, 0);
+        }
+
+        /** For a failure on a thread of the server's own: no number of replies says when it has happened. */
+        static Events crashAfterFailure(int replies) {
+            return new Events(0, 0, replies);
+        }
     }
 
     /**
@@ -318,6 +331,7 @@ final class PowerLossRun {
                     }
                 });
         AtomicInteger received = new AtomicInteger();
+        AtomicInteger sinceFailure = new AtomicInteger();
         List<PowerLossMachine.Crashed> crashed = new CopyOnWriteArrayList<>();
         List<Future<Sent>> clients = new ArrayList<>();
         try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -327,18 +341,21 @@ final class PowerLossRun {
                         new String[] {"PTTL", key}));
             }
             Load readBack = (r, client, index) -> reads.get(index);
-            clients.add(pool.submit(() -> client(server, nextClient++, readBack, reads.size(), 1, new Random(0), () -> { }, crashed)));
+            clients.add(pool.submit(() -> client(server, nextClient++, readBack, reads.size(), 1, new Random(0), reply -> { }, crashed)));
             clients.getFirst().get();
             long seed = random.nextLong();
             for (int i = 0; i < count; i++) {
                 int client = nextClient++;
                 int atOnce = count > 1 && i < 2 ? MOST_AT_ONCE : 1;
-                clients.add(pool.submit(() -> client(server, client, load, commands / count, atOnce, new Random(seed + client), () -> {
+                clients.add(pool.submit(() -> client(server, client, load, commands / count, atOnce, new Random(seed + client), reply -> {
                     int n = received.incrementAndGet();
                     if (n == events.failSyncAfter()) {
                         now.failNextSync();
                     }
                     if (n == events.crashAfter()) {
+                        crashed.add(now.afterProcessCrash());
+                    }
+                    if ((sinceFailure.get() > 0 || History.tellsOfAFailure(reply)) && sinceFailure.incrementAndGet() == events.crashAfterFailure()) {
                         crashed.add(now.afterProcessCrash());
                     }
                 }, crashed)));
@@ -361,8 +378,12 @@ final class PowerLossRun {
         return crashed.isEmpty() ? null : crashed.getFirst();
     }
 
+    private interface OnReply {
+        void accept(Result reply);
+    }
+
     /** One client: it sends the next commands when it has all replies, and stops after a crash. */
-    private Sent client(StrataServer server, int client, Load load, int commands, int atOnce, Random random, Runnable onReply,
+    private Sent client(StrataServer server, int client, Load load, int commands, int atOnce, Random random, OnReply onReply,
             List<?> crashed) throws IOException {
         Sent sent = new Sent(client);
         try (RespClient c = new RespClient(server.address())) {
@@ -379,7 +400,7 @@ final class PowerLossRun {
                     Result reply = HistoryChecker.toResult(c.read());
                     sent.entries.add(new Entry(client, sent.entries.size(), Stream.of(command).map(a -> a.getBytes(StandardCharsets.US_ASCII)).toList(),
                             Outcome.OK, 0, 0, 0, at, System.nanoTime() - began, reply)); // the server's part follows in finish()
-                    onReply.run();
+                    onReply.accept(reply);
                 }
             }
         }

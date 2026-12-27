@@ -1,6 +1,7 @@
 package io.github.garima24112000.strata.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.garima24112000.strata.engine.PowerLossMachine;
@@ -73,10 +74,13 @@ class PowerLossRestartTest {
         }
     }
 
-    /** One run of it. The setting must have small memtables. */
+    /**
+     * One run of it. The setting must have small memtables. The first load writes enough for more than three of them: the third waits until
+     * the first is a table (ADR-011, the gate), so a manifest is replaced however slow the thread that flushes is.
+     */
     static Tally killedAfterARename(Setting setting, long seed, Path kept) throws Exception {
         PowerLossRun run = new PowerLossRun("after-a-rename", setting, seed, kept);
-        run.load(PowerLossRun.mixed(setting.padding()), COMMANDS, Events.NONE);
+        run.load(PowerLossRun.mixed(setting.padding()), 4 * COMMANDS, Events.NONE);
         run.restartAfterARename();
         run.load(PowerLossRun.mixed(setting.padding()), COMMANDS / 2, Events.NONE);
         run.failEverywhere();
@@ -104,12 +108,17 @@ class PowerLossRestartTest {
         }
     }
 
-    /** One run of it, with small log files, so that the start has some to delete. */
+    /**
+     * One run of it, with small log files, so that the start has some to delete. The sync fails on the thread that flushes, at a time of
+     * its own, so the clients go on until one of them hears of it; the many commands are only the end of a run in which none does.
+     */
     static PowerLossRun failedSyncAfterARename(Persistence.Durability level, ServerConfig.Layer layer, long seed, Path kept) throws Exception {
         Setting setting = new Setting(level, layer, PowerLossTest.SMALL_B, 1_500, 1_000, 100_000, 5_000);
         PowerLossRun run = new PowerLossRun("failed-sync-after-a-rename", setting, seed, kept);
         run.failSyncAfterTheNextManifest();
-        PowerLossMachine.Crashed crashed = run.load(PowerLossRun.mixed(setting.padding()), COMMANDS, new Events(0, COMMANDS - 10));
+        PowerLossMachine.Crashed crashed = run.load(PowerLossRun.mixed(setting.padding()), 20 * COMMANDS,
+                Events.crashAfterFailure(10));
+        assertNotNull(crashed, "a client heard of the failed sync");
         run.restart(crashed);
         run.load(PowerLossRun.mixed(setting.padding()), COMMANDS / 2, Events.NONE);
         run.failEverywhere();
