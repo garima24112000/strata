@@ -19,7 +19,7 @@ public final class RealDiskLogs {
 
     /**
      * A log that gives each log file a second name in {@code kept} before it deletes it, so that a test can read the whole log afterwards.
-     * The file with the highest name is not kept: a start deletes it if it was never finished, and nothing is in it.
+     * If {@code kept} is on another file system (LazyFS), it gets a copy instead. The file with the highest name is not kept: a start deletes it if it was never finished, and nothing is in it.
      */
     public static DurableLog keepingDeletedFiles(Path path, Path kept, LogLevel level, long maxDiskBytes, long segmentBytes,
             MemtableLimits memtables, Consumer<String> info, Consumer<String> warnings) throws IOException {
@@ -33,7 +33,11 @@ public final class RealDiskLogs {
             if (name.startsWith("wal-") && directory.list().stream().anyMatch(other -> other.startsWith("wal-") && other.compareTo(name) > 0)) {
                 Path link = kept.resolve(name + ".new");
                 Files.deleteIfExists(link);
-                Files.createLink(link, path.resolve(name));
+                if (Files.getFileStore(kept).equals(Files.getFileStore(path))) {
+                    Files.createLink(link, path.resolve(name));
+                } else {
+                    Files.copy(path.resolve(name), link);
+                }
                 Files.move(link, kept.resolve(name), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             }
             directory.delete(name);
@@ -69,9 +73,10 @@ public final class RealDiskLogs {
             directory.sync();
         }
 
+        /** LazyFS does not say how large it is: total and free are 0, and the server would see a full disk. No real volume has a total of 0. */
         @Override
         public long usableBytes() throws IOException {
-            return directory.usableBytes();
+            return Files.getFileStore(path).getTotalSpace() == 0 ? Files.getFileStore(kept).getUsableSpace() : directory.usableBytes();
         }
 
         @Override

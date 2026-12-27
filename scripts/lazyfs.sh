@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
-# The crash harness on LazyFS, a file system for Linux that forgets what was not synced (ADR-005, section 7): a second opinion about the
+# The crash harness on LazyFS, a file system for Linux that forgets what was not synced (ADR-005, section 7; ADR-011): a second opinion about the
 # syncs of files, with the real server, real system calls and a file system written by someone else. By hand; not part of scripts/ci.sh.
 #
-#   scripts/lazyfs.sh                 100 cycles for each level, then 20 with a torn write, then the proof with a planted bug
+#   scripts/lazyfs.sh                 100 cycles for each level, then 20 with a torn write, then the proof with planted bugs
 #   scripts/lazyfs.sh --cycles 10     that many for each level
 #   scripts/lazyfs.sh --torn 5        that many with a torn write for each level
 #
 # One cycle: 8 clients load the server, kill -9, LazyFS drops what is not synced, a new start, and everything read back must be explained
 # by what the clients had been told. With a torn write, LazyFS writes a part of one write of the log and dies.
-# The proof: with planted bug H1 (the log counts a batch as synced without a sync) the same run must fail.
+# Log files of 500 bytes and a table for about every 4,000 bytes of log; one server in five has the sizes of the production server. With a
+# torn write the log is one large file, so no log file is deleted.
+# The proof: the same run must fail with planted bug H1 (the log counts a batch as synced without a sync) and with M5 (a table is not
+# synced before the manifest names it). Then 10 more cycles for each level without a bug must pass.
+# The two levels run side by side, each in a container of its own with 2 processors.
 #
 # Needs Docker, already running: this script never starts, stops or configures it. It builds the image strata-lazyfs:0.3.1 once (only
 # this needs the network; it also fetches the two base images named in scripts/lazyfs/Dockerfile). Each run is one container with a name
@@ -21,6 +25,7 @@
 set -euo pipefail
 
 readonly IMAGE="strata-lazyfs:0.3.1"
+readonly PLANTED="H1 M5"
 cycles=100
 torn=20
 while [ "$#" -gt 0 ]; do
@@ -44,13 +49,15 @@ dirty=""; [ -z "$(git status --porcelain)" ] || dirty="-dirty"
 out="$root/build/lazyfs/$(git rev-parse --short=7 HEAD)$dirty-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$out"
 work=$(mktemp -d "${TMPDIR:-/tmp}/strata-lazyfs.XXXXXX")
-cidfile="$work/container"
-stop_own() { # the container whose id this script was given, and no other
-  if [ -s "$cidfile" ]; then docker kill "$(cat "$cidfile")" >/dev/null 2>&1 || true; fi
+stop_own() { # the containers whose ids this script was given, and no other
+  local cidfile
+  for cidfile in "$work"/container-*; do
+    if [ -s "$cidfile" ]; then docker kill "$(cat "$cidfile")" >/dev/null 2>&1 || true; fi
+  done
 }
 cleanup() {
   stop_own
-  git -C "$root" worktree remove --force "$work/h1" >/dev/null 2>&1 || true
+  for bug in $PLANTED; do git -C "$root" worktree remove --force "$work/$bug" >/dev/null 2>&1 || true; done
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -88,7 +95,7 @@ prepare() {
 
 # run NAME CLASSES LEVEL KIND CYCLES -> the exit code of the run in a container of its own; its output is in $out/NAME/run.txt
 run() {
-  local name=$1 classes=$2 rc=0
+  local name=$1 classes=$2 rc=0 cidfile="$work/container-$1"
   mkdir -p "$out/$name"
   rm -f "$cidfile"
   docker run --rm --cidfile "$cidfile" --name "strata-lazyfs-$$-$name" --label strata=lazyfs --network none \
@@ -101,35 +108,56 @@ run() {
   return "$rc"
 }
 
+# levels SUFFIX KIND CYCLES: both levels at the same time, without a bug
+levels() {
+  local level pids="" pid
+  for level in always everysec; do
+    run "$level-$1" "$work/classes" "$level" "$2" "$3" &
+    pids="$pids $!"
+  done
+  for level in always everysec; do
+    pid=${pids# }; pid=${pid%% *}; pids=${pids# "$pid"}
+    if wait "$pid" && grep "^lazyfs: PASS" "$out/$level-$1/run.txt" | tee -a "$out/session.txt"; then continue; fi
+    failed=1
+    echo "lazyfs: FAIL $level $1; the end of $out/$level-$1/run.txt:" | tee -a "$out/session.txt"
+    tail -n 15 "$out/$level-$1/run.txt"
+  done
+}
+
 start=$(date +%s)
 failed=0
 prepare "$root" "$work/classes"
-for kind in clear torn; do
-  for level in always everysec; do
-    count=$cycles; [ "$kind" = clear ] || count=$torn
-    if run "$level-$kind" "$work/classes" "$level" "$kind" "$count"; then
-      grep "^lazyfs: PASS" "$out/$level-$kind/run.txt" | tee -a "$out/session.txt" || { failed=1; echo "lazyfs: FAIL $level $kind: no result"; }
-    else
-      failed=1
-      echo "lazyfs: FAIL $level $kind; the end of $out/$level-$kind/run.txt:" | tee -a "$out/session.txt"
-      tail -n 15 "$out/$level-$kind/run.txt"
-    fi
-  done
+for bug in $PLANTED; do
+  git worktree add --quiet --detach "$work/$bug" HEAD
+  git -C "$work/$bug" apply "$root/scripts/planted/$bug"-*.patch
+  prepare "$work/$bug" "$work/$bug-classes"
 done
+levels clear clear "$cycles"
+levels torn torn "$torn"
 
-# The proof that it bites, with HEAD and the bug. Only missing writes count, not a run that failed for another reason.
-git worktree add --quiet --detach "$work/h1" HEAD
-git -C "$work/h1" apply "$root/scripts/planted/H1-batch-counted-as-synced-without-a-sync.patch"
-prepare "$work/h1" "$work/h1-classes"
-if run planted-H1 "$work/h1-classes" always clear 10; then
-  failed=1
-  echo "lazyfs: FAIL: planted bug H1 was not found" | tee -a "$out/session.txt"
-elif grep -q -E "^lazyfs: FAIL.*(acknowledged, but the log ends at seq|the log is damaged)" "$out/planted-H1/run.txt"; then
-  echo "lazyfs: planted bug H1 was found: synced writes are missing, as they must be" | tee -a "$out/session.txt"
-else
-  failed=1
-  echo "lazyfs: FAIL: the run with planted bug H1 failed for another reason; see $out/planted-H1/run.txt" | tee -a "$out/session.txt"
-fi
+# The proof that it bites, with HEAD and one bug. Only the damage that the bug must do counts, not a run that failed for another reason.
+for bug in $PLANTED; do
+  if run "planted-$bug" "$work/$bug-classes" always clear 10; then
+    failed=1
+    echo "lazyfs: FAIL: planted bug $bug was not found" | tee -a "$out/session.txt"
+    continue
+  fi
+  case "$bug" in
+    H1) sign="acknowledged, but the log ends at seq|the log is damaged" ;;
+    M5) sign="table-[0-9]+[^ ]* is damaged" ;;
+  esac
+  # What the checker says, or why the server refused to start after the power failure.
+  evidence="$out/planted-$bug/evidence.txt"
+  cp "$out/planted-$bug/run.txt" "$evidence"
+  find "$out/planted-$bug/build" -name 'after-*.log' -exec cat {} + >>"$evidence" 2>/dev/null || true
+  if grep -q "^lazyfs: FAIL" "$out/planted-$bug/run.txt" && found=$(grep -o -m 1 -E ".{0,60}($sign).{0,160}" "$evidence"); then
+    echo "lazyfs: planted bug $bug was found: $(printf %s "$found" | head -n 1)" | tee -a "$out/session.txt"
+  else
+    failed=1
+    echo "lazyfs: FAIL: the run with planted bug $bug failed for another reason; see $out/planted-$bug/run.txt" | tee -a "$out/session.txt"
+  fi
+done
+levels clean-again clear 10
 
 others >"$out/containers-after.txt"
 if ! diff "$out/containers-before.txt" "$out/containers-after.txt"; then

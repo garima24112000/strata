@@ -95,15 +95,16 @@ class CrashHarnessTest {
      * @param deletedLogs log files that had been deleted by then
      * @param inFlush kills after which a table or a manifest was unfinished or not in use yet
      * @param inDeletion kills after which a log file was there that nobody needed any more
+     * @param lost acknowledged writes that a power failure took; only {@code everysec} allows any
      */
     record Tally(int kills, long writes, long acknowledged, long replies, long found, long files, int newFiles, long expiriesRead,
-            long tables, long deletedLogs, int inFlush, int inDeletion) {
-        static final Tally NONE = new Tally(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            long tables, long deletedLogs, int inFlush, int inDeletion, long lost) {
+        static final Tally NONE = new Tally(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
         Tally plus(Tally t) {
             return new Tally(kills + t.kills, writes + t.writes, acknowledged + t.acknowledged, replies + t.replies, found + t.found,
                     files + t.files, newFiles + t.newFiles, expiriesRead + t.expiriesRead, tables + t.tables, deletedLogs + t.deletedLogs,
-                    inFlush + t.inFlush, inDeletion + t.inDeletion);
+                    inFlush + t.inFlush, inDeletion + t.inDeletion, lost + t.lost);
         }
 
         @Override
@@ -177,6 +178,7 @@ class CrashHarnessTest {
         int files = 0;
         int inFlush = 0;
         int inDeletion = 0;
+        long acknowledgedLost = 0;
         TablesAlone tables = null;
         Path deleted = directory.resolve("deleted");
         HistoryChecker all = new HistoryChecker(State.EMPTY); // for the tables, which may hold less than the start before found
@@ -204,6 +206,8 @@ class CrashHarnessTest {
                 if (volume.losesPower()) {
                     HistoryFile.write(new History(List.of(start)), directory.resolve("everything-" + cycle + ".txt"));
                     List<Entry> left = CrashHistory.afterPowerFailure(start, through);
+                    acknowledgedLost += start.entries().stream().filter(e -> e.reply() != null && e.outcome() != History.Outcome.UNCERTAIN
+                            && e.seq() > through).count();
                     start = new Start(level, B, start.fromSeq(), left, killed(start.fromSeq(), left));
                 }
                 start = new Start(start.level(), start.limit(), start.fromSeq(), start.entries(), start.end().withCheckpoint(tables.checkpoint()));
@@ -236,7 +240,7 @@ class CrashHarnessTest {
         int deletedLogs = Files.isDirectory(deleted) ? logFiles(deleted).size() : 0;
         delete(directory);
         return new Tally(cycles, state.seq(), acknowledged, answered, found, files, newFiles, expiriesRead, tables == null ? 0 : tables.tables(),
-                deletedLogs, inFlush, inDeletion);
+                deletedLogs, inFlush, inDeletion, acknowledgedLost);
     }
 
     private static String option(Persistence.Durability level) {
