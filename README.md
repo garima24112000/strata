@@ -11,7 +11,7 @@ Section 6 added the write-ahead log ([ADR-004](docs/adr/004-write-ahead-log.md))
 [Section 6](docs/section-6.md) sums up what was built, checked and measured. Sections 1 to 5 are summed up in [Week 1](docs/week-1.md).
 Section 7 added a simulated disk that loses its power, and a checker that knows what each client was told ([ADR-005](docs/adr/005-power-loss-history-checker.md), [Section 7](docs/section-7.md)).
 [Guarantees](docs/guarantees.md) says what holds after a crash of the process, a power failure, a failed write or sync, a stalled disk and a damaged log, each with its test. The entries for a power failure rest on simulation only, and hold only if
-the disk honours fsync: no real power was cut, and the second opinion planned with LazyFS has not been run.
+the disk honours fsync: no real power was cut. A second opinion, the real server on LazyFS, agrees within its limits.
 Section 5 added lists, hashes, `INFO`, `DBSIZE` and the client suites ([ADR-010](docs/adr/010-lists-hashes.md)). No measured case became slower, and no large
 read or pop holds up another client longer than Redis does.
 Section 4 added time and expiry, counters, `MGET`, and `MSET` as one write
@@ -162,7 +162,7 @@ order of the writes. `scripts/ci.sh` runs 10 such kills for each level; the long
 ([ADR-005](docs/adr/005-power-loss-history-checker.md)). `scripts/ci.sh` makes a few of these runs at each level and on both connection layers; 1,000 at each level
 (`--runs 1000`) must pass before a section that changes the log closes. A failure keeps the history of the run, the disk's files and an explanation.
 
-`scripts/lazyfs.sh` runs the crash harness on LazyFS, a file system for Linux that forgets what was not synced. It needs Docker, already running, and never starts it. By hand only. **It has not been run on LazyFS yet.**
+`scripts/lazyfs.sh` runs the crash harness on LazyFS, a file system for Linux that forgets what was not synced. It needs Docker, already running, and never starts it. By hand only. Last run in step 8.8; what it can and cannot show is in [Guarantees](docs/guarantees.md).
 
 `scripts/clients.sh` tests the server with redis-py, a Python client library, on both connection layers. The
 packages are pinned with hashes and installed once into `build/clients/`. `scripts/clients.sh --upstream` runs

@@ -621,6 +621,8 @@ Each step also brings its crash points, its planted bugs and its part of the doc
 
 LazyFS can check steps 2 and 5 of the sync order. It cannot check the directory syncs of steps 3, 7 and 9, because it passes changes of names straight to the disk below (ADR-005, section 7).
 
+**As run (step 8.8).** 100 cycles at each level pass. A missing sync of the log (H1) and of a table (M5, step 2) are found. Few kills come between the writing and the sync of a table or a manifest: 2 of 100 at `always`, none at `everysec`. So step 5, the sync of the manifest, is hardly tested there and rests on the simulated disk (M4).
+
 ## 13. Open questions
 
 | # | Question | Settled in |
@@ -628,7 +630,7 @@ LazyFS can check steps 2 and 5 of the sync order. It cannot check the directory 
 | 1 | What an entry in a memtable is charged, and whether the second structure slows the executor by 10% or more (ADR-001's limit for a real difference) | The charge: settled in step 8.3 (section 1). The executor: settled in step 8.3 (section 8), the design stays; `HSET` is measured again in step 8.9 |
 | 2 | Are 64 MiB, 256 MiB, 2 waiting memtables and 2 threads right? They are computed, not measured | Step 8.9 |
 | 3 | How long does a start take with many tables, up to the cap? | Step 8.9 |
-| 4 | Does LazyFS run here at all? | Step 8.8 |
+| 4 | Does LazyFS run here at all? | Settled in step 8.8: yes (ADR-005, section 7) |
 | 5 | How `DBSIZE` counts when a lookup can be a disk read | Section 9's design |
 | 6 | Where the value comes from when an `EXPIRE` changes a string that is only on disk: read it for the memtable, or store the expiry alone | Section 9's design |
 | 7 | The block size, and the bloom filter's format | Section 9's design |

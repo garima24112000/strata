@@ -445,6 +445,16 @@ By hand only: `scripts/lazyfs.sh`. It needs Docker, because macOS has no FUSE of
 - **The base images** are fixed by their digests, LazyFS by its commit.
 - **The proof with H1** counts only if the run fails because acknowledged writes are missing or the log is called damaged, not if it fails in another way.
 
+### As run (step 8.8)
+
+LazyFS runs in Docker Desktop on an ARM Mac with what the plan above allows: `SYS_ADMIN`, `/dev/fuse`, no network. The results are in the [results log](../../results/results-log.md), the limits in [guarantees.md](../guarantees.md). What was read in its source is now tried:
+
+- Unsynced content is gone after `clear-cache`, also in a file that was renamed after it was written. Creating, renaming and deleting stay.
+- A torn write ends LazyFS, and the mount after it goes on with what was synced.
+- **New:** LazyFS does not say how large it is (no `statfs`), and the server refuses to start on a disk without room. The harness gives it the free space of its own disk instead.
+- **New:** the packages of the image had to be fixed too: Debian 11's mirror no longer has all of them.
+- The harness has tables and log deletion now, and M5 (a table is not synced) is planted besides H1.
+
 ## 8. What guarantees.md may claim after this section
 
 Added in step 7.4, each with its test. Nothing more than this:

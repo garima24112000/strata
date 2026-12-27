@@ -890,3 +890,11 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - The crash harness keeps each deleted log file under a second name, because it takes the time of every write from the log.
 - `power-loss.sh` also makes a few runs with the real limit of 32 MiB, half of them with tables. Before, only the test did.
 - Alternatives considered: a second reader for the tables, only for tests (it would have to follow each change of the format, and the tables are also compared with the clients' commands); reading the time of old writes from the tables (they do not have it, and the check would believe what it checks).
+
+### 2026-12-27 · Step 8.8 · LazyFS with tables and log deletion
+- Decision: on LazyFS the crash harness has the same sizes as without it: small memtables and log files, and one server in five with the shipped sizes. With a torn write the log stays one large file, because LazyFS must be told the file's name before the write.
+- M5 (a table is not synced before the manifest names it) is planted there next to H1 (a log batch is not synced), because tables are what is new. After the planted bugs the clean code runs again.
+- The two levels run side by side, each in its own container with 2 processors.
+- A deleted log file is copied, not linked, when the harness keeps it on another file system than the data.
+- The packages of the image come from Debian's archive as of a fixed day; the base images and LazyFS were fixed already.
+- Alternatives considered: a newer Debian or Ubuntu for the image (LazyFS names only Debian 11 and Ubuntu 20.04 as tested); an option of the server to skip its check for free space (a change of the server for the sake of a test).

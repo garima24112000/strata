@@ -1515,3 +1515,30 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: before the first reading, the test waits until every closed test server has been collected (`TestServer.liveHeapWithoutClosedServers`). `HashCommandsTest.aHugeHgetallIsStreamed` and `MgetCommandsTest.aReplyAboveTwoGiBIsStreamed` take their first reading the same way now. There a reading that is too high could not fail the test, but could hide growth.
 - Regression test: the three tests. With the fix, 0 of 178 pairs failed under the same load.
 - Planted or real: real, in a test. The server itself was right.
+
+### 2026-12-27 · Step 8.8 · The crash harness can blame the tables for its own guess (open)
+- Symptom: `CrashHarnessTest`'s cycles on LazyFS failed once on unchanged server code at `everysec`: "the tables alone are not the state after the writes up to seq 558: b is absent and must be @1798404128250=100.194".
+- How found: the first short run of `scripts/lazyfs.sh` with tables, cycle 3 of seed 7751090793049940839. The full run after it (2 x 100 cycles) did not meet it.
+- Minimal reproduction: not reduced yet. It needs a kill that leaves two commands of different clients without a reply, `PEXPIRE b 95` and `DEL b b`, of which one was written, at seq 558; a restart after more than 95 ms; and a table that holds seq 558. The kept directory: `build/lazyfs/2f36a02-dirty-20261227-154146/everysec-clear/`.
+- Root cause: in the harness, not in the server. After the restart `b` is absent in both cases, so both commands explain what is read, and `CrashHistory.explain` takes the first way that fits: the `PEXPIRE`. The record at seq 558 in the log is the `DEL`, and the table rightly has a delete marker for it. One cycle later R8 compares the tables with the wrong guess. The same can happen without LazyFS, in `scripts/crash.sh` and in CI.
+- Fix: none yet. It changes how the test decides, so it waits for the owner's decision.
+- Regression test: none yet.
+- Planted or real: real, in a test. The server was right.
+
+### 2026-12-27 · Step 8.8 · On LazyFS every start was refused: "the disk has 0"
+- Symptom: in the first run of the server on LazyFS each start after a kill ended with "the start needs 614 bytes to rewrite the last log file, and the disk has 0".
+- How found: the first run of `scripts/lazyfs.sh` that got as far as the server.
+- Minimal reproduction: mount LazyFS 0.3.1 and run `stat -f` on it: 0 blocks in total, 0 available.
+- Root cause: LazyFS does not implement `statfs`, so the system reports a volume of size 0. The server refuses to start on a full disk, as it should.
+- Fix: only in the harness: `RealDiskLogs` takes the free space of the harness's own disk if the volume says that its total size is 0. The server is unchanged: on a file system without `statfs` it does not start again after its first run.
+- Regression test: `scripts/lazyfs.sh`.
+- Planted or real: real (a surprise, not a bug).
+
+### 2026-12-27 · Step 8.8 · The image for LazyFS could not be built any more
+- Symptom: `docker build` failed with "404 Not Found" for packages such as `git` and `perl`.
+- How found: the first build of the image. The script was written in step 7.4 without Docker.
+- Minimal reproduction: `apt-get update` and `apt-get install git` in the Debian 11 base image that the Dockerfile names.
+- Root cause: Debian 11 is out of support. Its mirror still has the lists of its security updates, but no longer all files in them. The base image was fixed by its digest, the packages were not fixed at all.
+- Fix: the packages come from snapshot.debian.org as of 2026-08-01.
+- Regression test: none; the image is built only by hand.
+- Planted or real: real, in a script.

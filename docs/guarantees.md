@@ -31,13 +31,19 @@ holds. The design behind each entry is [ADR-004](adr/004-write-ahead-log.md); fo
     manifest, and blocks of deleted files that show up again. `PowerLossTest.theTablesAloneAreTheWritesUpToK`: the tables, read without the log, hold exactly the writes up to the point from which the log is still there.
     **Not run:** a power failure during a flush of a memtable of the server's own size, 64 MiB.
   - `PowerLossRestartTest`: `whatFollowsARestartIsSafe`, `aFailedSyncThenARestartThenAPowerFailure`: several starts, with process crashes, power failures and a failed sync between them.
-  - LazyFS, a file system that forgets what was not synced, was planned as a second opinion. **It has not been run.** `scripts/lazyfs.sh` is ready for it and needs Docker.
+  - LazyFS, a file system for Linux that forgets what was not synced, as a second opinion: `scripts/lazyfs.sh`, by hand, last run in step 8.8. The real server with 8 clients, most of the time with small memtables and log files so that it writes
+    tables and deletes log files; `kill -9`, LazyFS drops all unsynced data, a restart, and the history checker. After 100 of 100 such kills no acknowledged write was missing, and after 20 of 20 with one torn write of the log. With the sync of
+    the log or of a table taken out, the same run fails. **What it cannot show:**
+    - It drops unsynced data at the level of files: all that was not synced goes, and nothing else. It does not tear sectors; the torn writes are one log write in three parts, never a table or a manifest.
+    - It never loses a name: creating, renaming and deleting reach the disk below at once. So the syncs of the directory are tested only on the simulated disk.
+    - Only 2 of the 100 kills hit a table or a manifest that was not synced yet. The sync of the manifest was not taken out there; the simulated disk covers it.
+    - It ran on Linux in a container, not on macOS and APFS. It says nothing about a real drive.
 
 ### Power failure or crash of the operating system, `everysec`
 
 - **What holds:** if the disk honours fsync, the state is again the one after all writes up to some point in their order, but acknowledged writes at the end can be missing: at most 32 MiB of log records.
 - **Conditions and limits:** as under `always`. There is **no** limit in time. Clients may have read values that are missing afterwards.
-- **How it is tested:** simulated, as under `always`; LazyFS has not been run here either.
+- **How it is tested:** simulated, as under `always`; and on LazyFS with the same limits: 100 of 100 kills, and 20 of 20 with a torn write, were explained. Acknowledged writes were missing at the end, as allowed, at most 24,565 bytes of log at once.
   - `PowerLossTest`: `everysecLosesAtMostB` with a small limit, `everysecLosesAtMostTheRealB` with 32 MiB, `theRecoveredStateIsAPrefix`, `anMsetIsThereCompletelyOrNotAtAll`.
   - `PowerLossRestartTest`, as above.
 
@@ -88,7 +94,7 @@ holds. The design behind each entry is [ADR-004](adr/004-write-ahead-log.md); fo
 
 - **Room on the disk.** Until tables are merged (Section 11), old versions of a key are never removed from them. So a server that keeps overwriting the same keys reaches `--max-disk-bytes` and becomes read-only, however little live data it has.
   Reads go on, and nothing acknowledged is lost. A restart helps only if it can turn log files into a smaller table ([ADR-011](adr/011-flush-manifest-checkpoint.md), section 9). A higher limit helps.
-- **Anything on Linux.** Nothing has been run there.
+- **Anything on Linux.** Only the runs on LazyFS were made there, in a container.
 - **Network volumes.** The server refuses the known ones.
 - **Drives that ignore a request to flush their cache.**
 - **Damage by the drive itself,** also to synced bytes beside a write that was cut off.

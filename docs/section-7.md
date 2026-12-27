@@ -3,9 +3,9 @@
 Purpose: what Section 7 built, how it was checked, what it found, and what is missing. Written at the end of the section (2026-12-25).
 
 `kill -9` cannot show a missing sync, because the operating system still has every written byte. This section lets the power fail instead, on a simulated disk, and judges what the restarted server shows by what each client had been told.
-What exactly holds, and under which conditions, is in [guarantees.md](guarantees.md); this page is not a second list of promises. **Everything here is simulated: no real power was cut, and LazyFS, planned as a second opinion, has not been run.**
+What exactly holds, and under which conditions, is in [guarantees.md](guarantees.md); this page is not a second list of promises. **Everything here is simulated: no real power was cut.** LazyFS, the second opinion, was not run in this section; it was in step 8.8.
 
-Numbers come only from the [results log](../results/results-log.md), rows of 2026-12-24 and 2026-12-25. All were taken on one 8-core Mac.
+Numbers come only from the [results log](../results/results-log.md), rows of 2026-12-24 and 2026-12-25, and for LazyFS of 2026-12-27. All were taken on one 8-core Mac.
 
 ## What was built
 
@@ -18,7 +18,7 @@ The design is [ADR-005](adr/005-power-loss-history-checker.md).
 | The checker (`HistoryChecker`) | Seven rules. The state found must be exactly the one after all writes up to some seq, and that seq must cover everything any client was told. Under `everysec` at most 32 MiB of log may be missing |
 | The runs (`PowerLossTest`, `PowerLossRestartTest`) | The real server with 8 clients on the simulated disk; both levels, both connection layers; also several starts with process crashes, power failures and a failed sync between them |
 | `scripts/power-loss.sh` | As many of these runs as asked for. A failure keeps the history, the disk's files and an explanation |
-| `scripts/lazyfs.sh` | The crash harness on LazyFS, in a container. Ready, not run |
+| `scripts/lazyfs.sh` | The crash harness on LazyFS, in a container. Not run in this section; run in step 8.8 |
 | The log's files | Each has a random value of its own that every record's tag covers, so a record in a reused disk block is never taken for a new one |
 
 ### Why "every acknowledged key exists" is not enough
@@ -35,7 +35,7 @@ point, not a set of keys. The example is ADR-005, section 4, and `HistoryRulesTe
 | Planted bugs (`scripts/planted.sh`) | 144 of 144 caught; the unmodified code passes | a944627 |
 | Comparison with redis-server 8.12.2 (`scripts/compat.sh`) | 151 of 177 cases the same, 26 known differences, none new; the same on both layers and at both levels | a944627 |
 | redis-py's own tests (`scripts/clients.sh --upstream`) | 59 of 79 pass, 20 fail for listed reasons, 0 unexpected, on each layer | a944627 |
-| LazyFS (`scripts/lazyfs.sh`) | **Not run**: Docker was not running | |
+| LazyFS (`scripts/lazyfs.sh`) | **Not run in this section**: Docker was not running. Run in step 8.8, with tables: 100 of 100 kills explained at each level, two planted missing syncs found | 956f0cd |
 
 - The checker is checked too: wrong histories made by hand for each rule, and 16 planted bugs that must be caught through what clients were told, among them the four of the plan: a skipped sync, a record applied twice, half an `MSET`, and an early reply.
 - The simulated disk is compared with a second, slower version of its model in random runs.
@@ -64,9 +64,9 @@ All are in [ADR-005](adr/005-power-loss-history-checker.md); smaller ones are in
 
 ## Known to be missing or limited
 
-- **LazyFS has not been run.** Nobody else's idea of a power failure has been tried on the server. LazyFS would not test the sync of a directory either.
+- **LazyFS was missing at the end of this section; it ran in step 8.8** and found no fault of the server. Still missing: it does not test the sync of a directory, does not tear sectors, and ran on Linux in a container ([guarantees.md](guarantees.md)).
 - **No real power failure**, and no drive that ignores a flush.
-- **Only macOS and APFS.** Nothing was run on Linux.
+- **Only macOS and APFS.** Nothing was run on Linux in this section; since step 8.8 only the runs on LazyFS.
 - **At most 32 MiB of acknowledged writes can be lost at `everysec`**, with no limit in time. That is the level's design.
 - **Logs written before step 7.2 are refused.** Nothing had been released.
 - **The log is never shortened**, and all data must fit in memory, as before. Section 8 changes the first.
