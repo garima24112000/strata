@@ -1494,6 +1494,6 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - How found: the baseline of `scripts/planted.sh`, with three test runs side by side. The bugs of that part were not tried, so the whole run did not count.
 - Minimal reproduction: the same run with 80 commands and a kill after 70 replies, instead of 160 and 150. The failure is then missing in about 1 of 15 runs. With 160 it did not come back in several thousand runs, but the replies before the first error came close to the end of the load.
 - Root cause: the sync fails on the thread that flushes, and the test only counted replies. If the flush came late, the server was killed before the failure, or before a client heard of it.
-- Fix: the clients go on until one of them hears of the failure, and the kill comes 10 replies later. `aKillAfterARenameThenAPowerFailure` relied on a flush within 160 commands in the same way. It now writes enough that the gate must have waited for one.
+- Fix: the clients go on until one of them hears of the failure, and the kill comes 10 replies later. `aKillAfterARenameThenAPowerFailure` relied on a flush within 160 commands in the same way. Its clients now go on until there is a table. A first version wrote four times as much instead; on a busy machine that took longer than the test's 60 s, because each power failure had more to check.
 - Regression test: both tests, and M10R.
 - Planted or real: real, in a test.

@@ -74,13 +74,10 @@ class PowerLossRestartTest {
         }
     }
 
-    /**
-     * One run of it. The setting must have small memtables. The first load writes enough for more than three of them: the third waits until
-     * the first is a table (ADR-011, the gate), so a manifest is replaced however slow the thread that flushes is.
-     */
+    /** One run of it. The setting must have small memtables. The first load goes on until a manifest has been replaced. */
     static Tally killedAfterARename(Setting setting, long seed, Path kept) throws Exception {
         PowerLossRun run = new PowerLossRun("after-a-rename", setting, seed, kept);
-        run.load(PowerLossRun.mixed(setting.padding()), 4 * COMMANDS, Events.NONE);
+        run.load(PowerLossRun.mixed(setting.padding()), 20 * COMMANDS, Events.crashAfterATable(COMMANDS));
         run.restartAfterARename();
         run.load(PowerLossRun.mixed(setting.padding()), COMMANDS / 2, Events.NONE);
         run.failEverywhere();

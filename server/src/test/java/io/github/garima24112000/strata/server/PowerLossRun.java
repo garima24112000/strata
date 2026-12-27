@@ -254,18 +254,24 @@ final class PowerLossRun {
     /**
      * What happens while the clients run. Each number is one of replies; 0 for never.
      *
+     * @param tableFirst the crash also waits until a flush has installed a table
      * @param crashAfterFailure counted from the first reply that tells of a failure of the log, that one included
      */
-    record Events(int failSyncAfter, int crashAfter, int crashAfterFailure) {
+    record Events(int failSyncAfter, int crashAfter, boolean tableFirst, int crashAfterFailure) {
         static final Events NONE = new Events(0, 0);
 
         Events(int failSyncAfter, int crashAfter) {
-            this(failSyncAfter, crashAfter, 0);
+            this(failSyncAfter, crashAfter, false, 0);
         }
 
-        /** For a failure on a thread of the server's own: no number of replies says when it has happened. */
+        /** The clients stop after so many replies, or later, when there is a table: no number of replies says when a flush has ended. */
+        static Events crashAfterATable(int replies) {
+            return new Events(0, replies, true, 0);
+        }
+
+        /** For a failure on a thread of the server's own, which happens at a time of its own too. */
         static Events crashAfterFailure(int replies) {
-            return new Events(0, 0, replies);
+            return new Events(0, 0, false, replies);
         }
     }
 
@@ -352,7 +358,7 @@ final class PowerLossRun {
                     if (n == events.failSyncAfter()) {
                         now.failNextSync();
                     }
-                    if (n == events.crashAfter()) {
+                    if (events.tableFirst() ? n >= events.crashAfter() && crashed.isEmpty() && now.stage().logInfo().tables() > 0 : n == events.crashAfter()) {
                         crashed.add(now.afterProcessCrash());
                     }
                     if ((sinceFailure.get() > 0 || History.tellsOfAFailure(reply)) && sinceFailure.incrementAndGet() == events.crashAfterFailure()) {
