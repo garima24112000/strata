@@ -108,7 +108,7 @@ class PendingWriteChargeTest {
     private static void check(String what, int connections, int commands, IntFunction<String[]> command) throws Exception {
         try (TestServer t = new TestServer(ServerConfig.defaults(), ControllableCommitStage.paused())) {
             List<RespClient> clients = new ArrayList<>();
-            long before = liveHeap();
+            long before = TestServer.liveHeapWithoutClosedServers();
             int n = 0;
             for (int c = 0; c < connections; c++) {
                 RespClient client = t.client();

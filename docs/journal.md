@@ -1506,3 +1506,12 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: the test stops trying states when it has kept five refused starts, because then it fails in any case. On correct code there are none, so it tries every state as before. With M5 it now fails on its own check after about 1 s. The time limit is unchanged.
 - Regression test: M5.
 - Planted or real: real, in a test. M5 itself is planted.
+
+### 2026-12-27 · Step 8.7 · A heap measurement counted the closed server of the test before it
+- Symptom: `PendingWriteChargeTest.anMsetHoldsAtMostItsCharge` failed once on unchanged code: "the measurement saw the writes: -10134704 bytes for 20".
+- How found: the baseline of `scripts/planted.sh` on 1ef5d28, with three test runs side by side. The 57 bugs of that part were not tried, so the whole run did not count.
+- Minimal reproduction: run `aPushOfManyElementsHoldsAtMostItsCharge` and then this test, again and again, in 3 JVMs next to 16 busy processes on 8 cores. 23 of 184 pairs failed with this message, on both connection layers. On a quiet machine there was none.
+- Root cause: the test compares the live heap before and after its writes. The first reading was about 33 MB too high, which is what the writes of the test before it hold. That server was closed and its threads were joined. But `Thread.join` returns a moment before the JVM drops its own reference to the ended thread, and the thread still refers to its task, and so to the server. Heap dumps at that moment showed the four ended threads of the closed server and, through them, its million list elements. On a busy machine the moment lasted up to 143 ms.
+- Fix: before the first reading, the test waits until every closed test server has been collected (`TestServer.liveHeapWithoutClosedServers`). `HashCommandsTest.aHugeHgetallIsStreamed` and `MgetCommandsTest.aReplyAboveTwoGiBIsStreamed` take their first reading the same way now. There a reading that is too high could not fail the test, but could hide growth.
+- Regression test: the three tests. With the fix, 0 of 178 pairs failed under the same load.
+- Planted or real: real, in a test. The server itself was right.

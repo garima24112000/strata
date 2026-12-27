@@ -141,7 +141,7 @@ class HashCommandsTest {
                 assertEquals(":1\r\n", c.readText());
             }
             Connection connection = t.onlyConnection();
-            long before = liveHeap();
+            long before = TestServer.liveHeapWithoutClosedServers();
             c.send("HGETALL", "h");
             long length = "*8\r\n".length() + 4 * ("$2\r\nf0\r\n".length() + ("$" + size + "\r\n").length() + size + 2L);
             TestServer.await("the whole reply counted as output",
