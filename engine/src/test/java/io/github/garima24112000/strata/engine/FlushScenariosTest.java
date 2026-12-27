@@ -63,6 +63,14 @@ class FlushScenariosTest {
             }
         }
 
+        /**
+         * Enough refused starts are kept, so every test that uses this fails whatever else is tried. With a file that is never synced the
+         * states to try grow without end, and the test would reach its time limit before it could say what is wrong.
+         */
+        private boolean settled() {
+            return refused.size() >= PROBLEMS_KEPT;
+        }
+
         private static void keep(List<String> problems, String problem) {
             if (problems.size() < PROBLEMS_KEPT) {
                 problems.add(problem);
@@ -228,9 +236,16 @@ class FlushScenariosTest {
     }
 
     private static void tryStates(Seen seen, String what, Cut cut, History history, long atLeast) {
+        if (seen.settled()) {
+            return;
+        }
         seen.places++;
         seen.mostPieces = Math.max(seen.mostPieces, cut.loosePieces());
-        cut.all(left -> seen.check(what + left.what(), left.recover(), history, atLeast));
+        cut.all(left -> {
+            if (!seen.settled()) {
+                seen.check(what + left.what(), left.recover(), history, atLeast);
+            }
+        });
     }
 
     // ---- which row of the table in section 6 a place belongs to

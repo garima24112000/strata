@@ -1497,3 +1497,12 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: the clients go on until one of them hears of the failure, and the kill comes 10 replies later. `aKillAfterARenameThenAPowerFailure` relied on a flush within 160 commands in the same way. Its clients now go on until there is a table. A first version wrote four times as much instead; on a busy machine that took longer than the test's 60 s, because each power failure had more to check.
 - Regression test: both tests, and M10R.
 - Planted or real: real, in a test.
+
+### 2026-12-27 · Step 8.7 · M5 was missed: its test tried so many crash states that it never came to its check
+- Symptom: `scripts/planted.sh` reported M5 (a table is not synced before the manifest names it) as missed. `FlushScenariosTest.aPowerFailureAtEveryStepStarts` failed on its limit of 60 s, not on its own check.
+- How found: the full planted run on f6f2a61, 172 of 173.
+- Minimal reproduction: plant M5 and run only that test, on a quiet machine. It reaches the limit there too.
+- Root cause: the test tries every state that a power failure can leave, and looks at the result at the end. With M5 no table is ever synced, so each new one multiplies the states. The first refused starts were found at once, but never reported.
+- Fix: the test stops trying states when it has kept five refused starts, because then it fails in any case. On correct code there are none, so it tries every state as before. With M5 it now fails on its own check after about 1 s. The time limit is unchanged.
+- Regression test: M5.
+- Planted or real: real, in a test. M5 itself is planted.
