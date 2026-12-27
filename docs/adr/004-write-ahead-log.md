@@ -628,7 +628,9 @@ The manifest stores the time of the record at the checkpoint and a clock floor (
 - **Writes without a reply.** A record can be in the log although its reply was never released, so nobody knows its seq. The harness gives such seqs to the
   commands without a reply in every way that keeps each client's order. At least one way must explain every reply and everything read after the restart.
   To keep the ways few, two clients send up to 4 commands at once and the others one.
-- **The log is used for one thing only:** the time of each record, which an expiry needs. For every write with a reply it must equal the time the server reported.
+- **The log is used for two things only.** The time of each record, which an expiry needs; for every write with a reply it must equal the time the server reported. And since step 8.9, to check
+  the commands: each record must be exactly the one that the command given its seq makes. Several commands without a reply can explain what is read; then the record chooses. It only chooses among commands that clients sent, in their
+  order. A record that none of them makes is a failure. What a record must be is worked out from the client's command, not by the server's code.
 - **All cycles are one history.** Each part is checked from the state the server started with, and at the end the whole history is checked once more from seq 1.
 - **Many cycles (step 6.5).** `scripts/crash.sh` gives a directory 50 cycles and then starts an empty one, because the log is never shortened and every start reads all of it. Each directory is one history. Several
   harnesses run side by side; the kill comes after a number of replies, so a busy machine does not change what is tested.
@@ -668,6 +670,8 @@ There is no hosted CI, so "nightly" means that script, started by hand or by a l
 | W17 | The checksum leaves out the length | `RecordFormatTest.everyChangedByteIsDetected` |
 | W18 | A short `write` is taken as complete | `LogStageTest.aShortWriteIsCompleted` |
 | W19 | `everysec` reports before the write, with a delay between them | `CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill` |
+| W28 | A new expiry less than 100 ms away is logged as a delete, which no client sent | `CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill` |
+| W29 | A value that expires within 100 ms is logged as another value | `CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill` |
 | W20 | A second server may open the same directory | `LogDirectoryTest.aSecondServerIsRefused` |
 | W21 | The tag is not checked | `RecoveryTest.aForgedRecordInsideAValueIsCutNotDamage` |
 | W22 | A new file does not wait for the other thread's sync of the old one (added in step 6.4) | `LogWriterThreadsTest.aNewFileWaitsForARunningSync` |

@@ -1,0 +1,26 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java b/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
+index 1aa03d2..e099915 100644
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/LogCommitStage.java
+@@ -187,6 +187,12 @@ final class LogCommitStage implements CommitStage {
+         }
+     }
+ 
++    private static CommitRecord logged(CommitRecord record) {
++        return new CommitRecord(record.seq(), record.time(), record.effects().stream().<Effect>map(e -> {
++            return e instanceof Effect.Expire x && x.at() < record.time() + 100 ? new Effect.Delete(x.key()) : e;
++        }).toList(), record.bytes());
++    }
++
+     /**
+      * Writes what is queued, up to the size of a batch or of a gate, and syncs it if its report has to wait for that. Returns null if
+      * something has failed before anything was written.
+@@ -196,7 +202,7 @@ final class LogCommitStage implements CommitStage {
+         boolean largerThanTheGate = false;
+         CommitRecord next;
+         while ((next = queue.peek()) != null) {
+-            LogRecord record = EffectCodec.toLog(next);
++            LogRecord record = EffectCodec.toLog(logged(next));
+             long size = LogWriter.bytesOf(record);
+             if (bytes == 0) {
+                 if (!awaitGates(size)) {

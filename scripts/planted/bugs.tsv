@@ -120,6 +120,8 @@ W13	W13-gate-does-not-check-the-age.patch	:engine:test	EverysecLimitTest.newWrit
 W14	W14-durable-point-read-after-the-sync.patch	:engine:test	EverysecLimitTest.aRecordWrittenDuringASyncIsNotCountedAsSynced	fail	What was written during a sync counts as synced by it
 W15	W15-failed-sync-under-everysec-only-logged.patch	:engine:test	LogFailureTest.aFailedSyncUnderEverysecStopsTheNode	fail	Under everysec a failed sync is only logged
 W19	W19-everysec-reports-before-the-write.patch	:server:test	CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill	fail	Under everysec a write is acknowledged 5 ms before it is written
+W28	W28-short-expiry-logged-as-a-delete.patch	:server:test	CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill	fail	A new expiry less than 100 ms away is logged as a delete, which no client sent
+W29	W29-wrong-value-logged-for-a-short-lived-key.patch	:server:test	CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill	fail	A value that expires within 100 ms is logged as another value: hardly any read after the restart can show it
 W22	W22-new-file-does-not-wait-for-a-sync.patch	:storage:test	LogWriterThreadsTest.aNewFileWaitsForARunningSync	fail	A new log file is started while the other thread syncs the old one
 W23	W23-close-on-a-stalled-disk-tells-nobody.patch	:server:test	StalledShutdownTest.waitingClientsAreToldAndTheNextStartIsRight	fail	Stopping on a stalled disk gives up without failing the writes that are left
 W24	W24-file-value-not-in-the-tag.patch	:storage:test	PowerLossScenariosTest.oldRecordsInFreedBlocksAreNeverTakenForNewOnes	fail	The value of the file is not in the tag, so a record of a deleted file is taken for a record of this one

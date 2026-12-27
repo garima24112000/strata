@@ -1,6 +1,8 @@
 package io.github.garima24112000.strata.server;
 
 import io.github.garima24112000.strata.engine.Command;
+import io.github.garima24112000.strata.engine.Effect;
+import io.github.garima24112000.strata.engine.LogRecords;
 import io.github.garima24112000.strata.engine.Result;
 import io.github.garima24112000.strata.server.History.Entry;
 import io.github.garima24112000.strata.server.History.Start;
@@ -24,6 +26,10 @@ import java.util.TreeMap;
  * been written without a reply. So the seqs nobody was told about are given to those commands in every way that keeps each
  * client's order, and at least one way must explain all replies and everything read after the restart. The commands are applied, not
  * what the log says about them, so a mistake in the log's encoding cannot hide itself.
+ *
+ * <p>Several ways may fit what was read. So each record of the log must also be exactly the one that the command given its seq makes
+ * ({@link ExpectedRecord}). A record only chooses among commands that clients sent, in an order they can have had; one that no such
+ * command makes is a failure, and so is one that differs from its acknowledged command.
  */
 final class CrashHistory {
     /** Far above what a run needs; reaching it fails the run instead of filling the heap. */
@@ -90,8 +96,13 @@ final class CrashHistory {
      * Explains one start that ended with a kill.
      *
      * @param state the state it had started in
+     * @param log every record from seq 1 on
      */
-    static Outcome explain(State state, Start start, long through, Map<Long, Long> times, List<Op> after) {
+    static Outcome explain(State state, Start start, long through, LogRecords log, List<Op> after) {
+        return explain(state, start, through, log.times(), log.effects(), after);
+    }
+
+    static Outcome explain(State state, Start start, long through, Map<Long, Long> times, TreeMap<Long, List<Effect>> effects, List<Op> after) {
         List<Op> answered = new ArrayList<>();
         Map<Integer, List<Unanswered>> unanswered = new TreeMap<>();
         for (Entry entry : start.entries()) {
@@ -102,7 +113,7 @@ final class CrashHistory {
                 answered.add(entry.op());
             }
         }
-        return explain(state, answered, List.copyOf(unanswered.values()), through, times, after);
+        return explain(state, answered, List.copyOf(unanswered.values()), through, times, effects, after);
     }
 
     private record Node(State state, int[] next, Node before, Op added) {
@@ -117,10 +128,11 @@ final class CrashHistory {
      * @param unanswered each client's other commands, in order
      * @param through the last seq the restarted server has
      * @param times the time of each record in the log
+     * @param effects what each record from seq 1 on changes; null only for a history made by hand that is not about the records
      * @param after what was read right after the restart, before any new write
      */
     static Outcome explain(State start, List<Op> answered, List<List<Unanswered>> unanswered, long through, Map<Long, Long> times,
-            List<Op> after) {
+            TreeMap<Long, List<Effect>> effects, List<Op> after) {
         List<String> problems = new ArrayList<>();
         TreeMap<Long, Op> known = new TreeMap<>();
         TreeMap<Long, List<Op>> reads = new TreeMap<>();
@@ -155,6 +167,10 @@ final class CrashHistory {
             lastKnown[c] = answered.stream().filter(op -> op.client() == client).mapToLong(Op::position).max().orElse(0);
         }
 
+        ExpectedRecord expected = new ExpectedRecord();
+        if (effects != null) {
+            effects.headMap(start.seq(), true).values().forEach(expected::passed);
+        }
         List<Node> nodes = fitting(List.of(new Node(start, new int[unanswered.size()], null, null)),
                 reads.getOrDefault(start.seq(), List.of()), problems);
         for (long seq = start.seq() + 1; seq <= through && !nodes.isEmpty(); seq++) {
@@ -162,9 +178,10 @@ final class CrashHistory {
             Set<String> seen = new HashSet<>();
             problems.clear();
             Op answer = known.get(seq);
+            List<Effect> record = effects == null ? null : effects.getOrDefault(seq, List.of());
             for (Node node : nodes) {
                 if (answer != null) {
-                    add(node, answer, node.next(), next, seen, problems);
+                    add(node, answer, node.next(), expected, record, next, seen, problems);
                     continue;
                 }
                 for (int c = 0; c < lastKnown.length; c++) {
@@ -176,7 +193,8 @@ final class CrashHistory {
                         if (isWrite(u.command())) {
                             int[] used = node.next().clone();
                             used[c] = i + 1;
-                            add(node, new Op(u.client(), u.index(), u.command(), null, seq, seq, times.get(seq)), used, next, seen, problems);
+                            add(node, new Op(u.client(), u.index(), u.command(), null, seq, seq, times.get(seq)), used, expected, record, next, seen,
+                                    problems);
                         }
                         if (alwaysHasASeq(u.command())) {
                             break; // it cannot be passed over
@@ -189,7 +207,11 @@ final class CrashHistory {
             }
             if (next.isEmpty()) {
                 problems.addFirst("seq " + seq + " of " + through + " cannot be explained"
-                        + (answer == null ? " by any command without a reply: " + unanswered : ""));
+                        + (answer == null ? " by any command without a reply: " + unanswered : "")
+                        + (record == null ? "" : "; the log's record is " + ExpectedRecord.text(record)));
+            }
+            if (record != null) {
+                expected.passed(record);
             }
             nodes = fitting(next, reads.getOrDefault(seq, List.of()), problems);
         }
@@ -208,10 +230,15 @@ final class CrashHistory {
         return new Outcome(HistoryChecker.checkPart(start, ops).problems(), ops, end, found);
     }
 
-    private static void add(Node node, Op write, int[] used, List<Node> next, Set<String> seen, List<String> problems) {
+    private static void add(Node node, Op write, int[] used, ExpectedRecord expected, List<Effect> record, List<Node> next, Set<String> seen,
+            List<String> problems) {
         Part part = HistoryChecker.checkPart(node.state(), List.of(write));
+        String difference = record == null || !part.problems().isEmpty() ? null
+                : expected.difference(record, write, node.state().entries(), part.end().entries());
         if (!part.problems().isEmpty()) {
             problems.addAll(part.problems());
+        } else if (difference != null) {
+            problems.add(difference);
         } else if (seen.add(Arrays.toString(used) + part.end().text())) {
             next.add(new Node(part.end(), used, node, write));
         }

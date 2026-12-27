@@ -1516,13 +1516,13 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Regression test: the three tests. With the fix, 0 of 178 pairs failed under the same load.
 - Planted or real: real, in a test. The server itself was right.
 
-### 2026-12-27 · Step 8.8 · The crash harness can blame the tables for its own guess (open)
+### 2026-12-27 · Step 8.8 · The crash harness can blame the tables for its own guess
 - Symptom: `CrashHarnessTest`'s cycles on LazyFS failed once on unchanged server code at `everysec`: "the tables alone are not the state after the writes up to seq 558: b is absent and must be @1798404128250=100.194".
 - How found: the first short run of `scripts/lazyfs.sh` with tables, cycle 3 of seed 7751090793049940839. The full run after it (2 x 100 cycles) did not meet it.
-- Minimal reproduction: not reduced yet. It needs a kill that leaves two commands of different clients without a reply, `PEXPIRE b 95` and `DEL b b`, of which one was written, at seq 558; a restart after more than 95 ms; and a table that holds seq 558. The kept directory: `build/lazyfs/2f36a02-dirty-20261227-154146/everysec-clear/`.
+- Minimal reproduction: a string `b`; a kill that leaves two commands of different clients without a reply, `PEXPIRE b 95` and `DEL b b`, of which the second was written; and a restart after more than 95 ms. `CrashHistoryTest.theLogsRecordChoosesBetweenTwoCommandsThatBothFit` has it by hand.
 - Root cause: in the harness, not in the server. After the restart `b` is absent in both cases, so both commands explain what is read, and `CrashHistory.explain` takes the first way that fits: the `PEXPIRE`. The record at seq 558 in the log is the `DEL`, and the table rightly has a delete marker for it. One cycle later R8 compares the tables with the wrong guess. The same can happen without LazyFS, in `scripts/crash.sh` and in CI.
-- Fix: none yet. It changes how the test decides, so it waits for the owner's decision.
-- Regression test: none yet.
+- Fix (step 8.9): each record of the log must be exactly the one that the command given its seq makes (`ExpectedRecord`, worked out from the client's command and the checker's own states, not by the server's code). So the record chooses among commands that clients sent, in an order they can have had. It never adds one: a record that none of them makes is a failure. Records of acknowledged writes are compared too.
+- Regression test: the one above. `CrashHistoryTest.aRecordThatNoSentCommandMakesIsFound`, `aWrongValueInTheLogIsFound`, `theRecordsKeepAClientsOrder` and `theRecordsOfListsAndHashesMustFitExactly` show that the record cannot excuse a wrong server. So do the planted bugs W28 and W29. In one run of each, the harness before the fix missed W29 and found W28 only through later commands on the same key.
 - Planted or real: real, in a test. The server was right.
 
 ### 2026-12-27 · Step 8.8 · On LazyFS every start was refused: "the disk has 0"

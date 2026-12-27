@@ -5,7 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.garima24112000.strata.engine.Command;
 import io.github.garima24112000.strata.engine.DurableLog;
-import io.github.garima24112000.strata.engine.LogTimes;
+import io.github.garima24112000.strata.engine.LogRecords;
 import io.github.garima24112000.strata.engine.Result;
 import io.github.garima24112000.strata.engine.TablesAlone;
 import io.github.garima24112000.strata.protocol.BulkString;
@@ -195,7 +195,8 @@ class CrashHarnessTest {
                 inFlush += tables.inAFlush() ? 1 : 0;
                 inDeletion += tables.leftoverLogs() > 0 ? 1 : 0;
                 Path log = wholeLog(deleted, copy, directory.resolve("log-" + cycle));
-                Map<Long, Long> times = LogTimes.of(log);
+                LogRecords records = LogRecords.of(log);
+                Map<Long, Long> times = records.times();
                 newFiles += lastFileHasNoRecord(copy, times.size()) ? 1 : 0;
                 files = logFiles(log).size();
 
@@ -211,7 +212,7 @@ class CrashHarnessTest {
                     start = new Start(level, B, start.fromSeq(), left, killed(start.fromSeq(), left));
                 }
                 start = new Start(start.level(), start.limit(), start.fromSeq(), start.entries(), start.end().withCheckpoint(tables.checkpoint()));
-                Outcome outcome = CrashHistory.explain(state, start, through, times, after.entries().stream().map(Entry::op).toList());
+                Outcome outcome = CrashHistory.explain(state, start, through, records, after.entries().stream().map(Entry::op).toList());
                 starts.add(CrashHistory.resolved(start, outcome, times));
                 starts.add(after);
                 Files.write(directory.resolve("problems-" + cycle + ".txt"), outcome.problems());
