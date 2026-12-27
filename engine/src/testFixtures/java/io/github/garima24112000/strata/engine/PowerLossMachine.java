@@ -229,6 +229,18 @@ public final class PowerLossMachine {
         ((LogCommitStage) log.stage()).flusher().await(f -> f.waiting() == 0 && f.isIdle() || f.isStopped());
     }
 
+    /** This process, killed when a flush had given the new manifest its name, and before that name was synced; one of these places. */
+    public Optional<Crashed> killedAfterARename(Random random) {
+        List<String> lines = disk.recordBefore(calls(), calls() - callsAtStart);
+        List<Integer> places = new ArrayList<>();
+        for (int i = 0; i < lines.size(); i++) {
+            if (lines.get(i).startsWith("rename MANIFEST")) {
+                places.add(callsAtStart + i + 1);
+            }
+        }
+        return places.isEmpty() ? Optional.empty() : Optional.of(processCrashAt(places.get(random.nextInt(places.size())), false));
+    }
+
     private Recovered recover(PowerLossDisk left) {
         TablesAlone tables;
         try {

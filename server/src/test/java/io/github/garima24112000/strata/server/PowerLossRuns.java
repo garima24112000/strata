@@ -64,6 +64,9 @@ final class PowerLossRuns {
     }
 
     private static Tally run(Persistence.Durability level, ServerConfig.Layer layer, int kind, long seed, Path kept) throws Exception {
+        if (kind == SETTINGS.length && new Random(seed).nextBoolean()) {
+            return PowerLossRestartTest.killedAfterARename(PowerLossRestartTest.setting(level, layer, 0), seed, kept);
+        }
         if (kind == SETTINGS.length) {
             return PowerLossRestartTest.restarts(PowerLossRestartTest.setting(level, layer, new Random(seed).nextInt(4)), seed, kept);
         }

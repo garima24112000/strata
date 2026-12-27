@@ -59,6 +59,33 @@ class PowerLossRestartTest {
     }
 
     /**
+     * The start trusts a manifest whose name is not synced, and deletes the log files that it makes superfluous. Then the power fails,
+     * everywhere from that start on. Planted M10R.
+     */
+    @Test
+    void aKillAfterARenameThenAPowerFailure() throws Exception {
+        for (Persistence.Durability level : PowerLossTest.LEVELS) {
+            Tally tally = Tally.NONE;
+            for (int i = 0; i < 3; i++) {
+                tally = tally.plus(killedAfterARename(setting(level, TestServer.taskLayer(), 0), new Random().nextLong(), PowerLossTest.KEPT));
+            }
+            System.out.println("power loss: a kill after a rename, " + level + ", " + TestServer.taskLayer() + ": " + tally);
+        }
+    }
+
+    /** One run of it. The setting must have small memtables. */
+    static Tally killedAfterARename(Setting setting, long seed, Path kept) throws Exception {
+        PowerLossRun run = new PowerLossRun("after-a-rename", setting, seed, kept);
+        run.load(PowerLossRun.mixed(setting.padding()), COMMANDS, Events.NONE);
+        run.restartAfterARename();
+        run.load(PowerLossRun.mixed(setting.padding()), COMMANDS / 2, Events.NONE);
+        run.failEverywhere();
+        assertEquals(Map.of(), run.problems());
+        run.checkWhole();
+        return run.tally();
+    }
+
+    /**
      * After a failed sync the system may count data as written that is not on the disk. The process dies, the next one reads that data and
      * tells clients about it; then the power fails. Planted H14.
      */

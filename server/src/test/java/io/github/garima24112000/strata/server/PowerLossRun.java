@@ -463,6 +463,11 @@ final class PowerLossRun {
         }
     }
 
+    /** The process dies between the rename of a manifest and its sync, somewhere in the last start; the server starts again. */
+    void restartAfterARename() throws IOException {
+        restart(machine.killedAfterARename(random).orElseThrow(() -> new AssertionError(name + ": no manifest was replaced")));
+    }
+
     /** The server starts again after a process crash. */
     void restart(PowerLossMachine.Crashed crashed) throws IOException {
         Promised promised = new Promised();
