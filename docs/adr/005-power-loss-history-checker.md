@@ -51,6 +51,7 @@ A power failure can happen between any two calls, and during any call. For the c
 | Rename | Old or new, never neither and never half. By luck until the directory is synced |
 | Delete | The file may come back until the directory is synced |
 | Several changes of names since the last directory sync | Each on its own, in any combination |
+| Changes of names before a **failed** directory sync (step 8.5) | Each stays uncertain for good, whatever later syncs report, until a newer change of the same name is synced |
 | A sync that **failed** | Its data stays unsynced for good, also if a later sync succeeds (ADR-004, section 7) |
 
 **Why 512 bytes.** It is the smallest unit in use. The development Mac's drive has 4,096-byte blocks (`diskutil info /`), and operating systems write whole pages of 4 KiB or 16 KiB. Smaller pieces
@@ -78,6 +79,9 @@ S7 says that overwriting one sector was atomic on the systems tested, and S8 tha
 - It could be avoided by filling up to the next sector after each sync, up to 511 bytes for each batch. Not done.
 - **Not covered:** garbage in sectors that were not being written, and a whole sector of garbage without a write to it. That is damage by the drive itself.
 - **Rate:** about 1 in 10 random states has a torn sector. More would hide the plain losses, because everything behind a torn record is cut.
+
+**Amended in step 8.7: at every place, not at a low rate.** Where few pieces are loose, all states are tried, and those had no torn sectors at all. The random states had one in ten. Now each place with a loose sector also gets one random state in which
+one sector, chosen from all files, is torn. The runs count how many of these states have the torn sector in the log, in a table and in a manifest that is being written.
 
 ### Old blocks
 
@@ -214,7 +218,7 @@ start 1  always  B 33554432  from-seq 0
 1  3  17  OK         41  41  1766600000123  8123456  8354460  SET k1 3.17  +OK
 1  5  9   OK         -   41  1766600000123  8130021  8328241  GET k1       $3.17
 1  3  18  UNCERTAIN  ?   ?   ?              8391177  -        DEL k1       ~
-end 1    kill  committed 41  failed-from -  lost-bytes 0
+end 1    kill  committed 41  failed-from -  lost-bytes 0  tables-through 30
 start 2  always  B 33554432  from-seq 41
 ```
 
@@ -288,6 +292,10 @@ A read whose key was last written at or after F may still have either answer, `-
 
 It begins with S(e+1) = the state at P and seq P+1. Seqs above P of the old start are finished: those writes never appear again.
 Leaving them out, all starts together are one history, and it must satisfy R1 and R2 as a whole.
+
+### R8. The tables alone (step 8.7)
+
+The tables that a crash leaves, read without the log, are the state after exactly the writes 1 to K. [ADR-011](011-flush-manifest-checkpoint.md), section 11, has the details. The end line's `tables-through` is K; it is left out without tables.
 
 ### Settled while building (step 7.3)
 
@@ -385,7 +393,7 @@ Checking any history of overlapping operations for a legal order takes exponenti
   H11 swaps neighbours only if both hold strings or deletions: with a list or a hash the store itself refuses the wrong order.
 - **H13 no longer depends on luck (step 7.4).** It needs a write during a sync and another one after it, which the random loads give only by chance. `PowerLossTest.aStartNeverRefusesAfterAPowerFailure` now begins with a run in which the sync waits for
   the client and the client for the sync. With the bug the second record says that the first is synced, so losing the first looks like damage. All states are tried there.
-- **The checker is checked too:** one hand-made wrong history for each rule R1 to R7, and the table of section 4.
+- **The checker is checked too:** one hand-made wrong history for each rule R1 to R8, and the table of section 4.
 
 ## 7. LazyFS
 
@@ -436,6 +444,16 @@ By hand only: `scripts/lazyfs.sh`. It needs Docker, because macOS has no FUSE of
   So the log is one large file in these runs, and the harness asks for the tear at a random place in the load.
 - **The base images** are fixed by their digests, LazyFS by its commit.
 - **The proof with H1** counts only if the run fails because acknowledged writes are missing or the log is called damaged, not if it fails in another way.
+
+### As run (step 8.8)
+
+LazyFS runs in Docker Desktop on an ARM Mac with what the plan above allows: `SYS_ADMIN`, `/dev/fuse`, no network. The results are in the [results log](../../results/results-log.md), the limits in [guarantees.md](../guarantees.md). What was read in its source is now tried:
+
+- Unsynced content is gone after `clear-cache`, also in a file that was renamed after it was written. Creating, renaming and deleting stay.
+- A torn write ends LazyFS, and the mount after it goes on with what was synced.
+- **New:** LazyFS does not say how large it is (no `statfs`), and the server refuses to start on a disk without room. The harness gives it the free space of its own disk instead.
+- **New:** the packages of the image had to be fixed too: Debian 11's mirror no longer has all of them.
+- The harness has tables and log deletion now, and M5 (a table is not synced) is planted besides H1.
 
 ## 8. What guarantees.md may claim after this section
 

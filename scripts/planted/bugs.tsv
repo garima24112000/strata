@@ -120,6 +120,8 @@ W13	W13-gate-does-not-check-the-age.patch	:engine:test	EverysecLimitTest.newWrit
 W14	W14-durable-point-read-after-the-sync.patch	:engine:test	EverysecLimitTest.aRecordWrittenDuringASyncIsNotCountedAsSynced	fail	What was written during a sync counts as synced by it
 W15	W15-failed-sync-under-everysec-only-logged.patch	:engine:test	LogFailureTest.aFailedSyncUnderEverysecStopsTheNode	fail	Under everysec a failed sync is only logged
 W19	W19-everysec-reports-before-the-write.patch	:server:test	CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill	fail	Under everysec a write is acknowledged 5 ms before it is written
+W28	W28-short-expiry-logged-as-a-delete.patch	:server:test	CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill	fail	A new expiry less than 100 ms away is logged as a delete, which no client sent
+W29	W29-wrong-value-logged-for-a-short-lived-key.patch	:server:test	CrashHarnessTest.everyAcknowledgedWriteSurvivesAKill	fail	A value that expires within 100 ms is logged as another value: hardly any read after the restart can show it
 W22	W22-new-file-does-not-wait-for-a-sync.patch	:storage:test	LogWriterThreadsTest.aNewFileWaitsForARunningSync	fail	A new log file is started while the other thread syncs the old one
 W23	W23-close-on-a-stalled-disk-tells-nobody.patch	:server:test	StalledShutdownTest.waitingClientsAreToldAndTheNextStartIsRight	fail	Stopping on a stalled disk gives up without failing the writes that are left
 W24	W24-file-value-not-in-the-tag.patch	:storage:test	PowerLossScenariosTest.oldRecordsInFreedBlocksAreNeverTakenForNewOnes	fail	The value of the file is not in the tag, so a record of a deleted file is taken for a record of this one
@@ -147,3 +149,32 @@ H13	W14-durable-point-read-after-the-sync.patch	:server:test	PowerLossTest.aStar
 H14	W16-last-file-continued-in-place.patch	:server:test	PowerLossRestartTest.aFailedSyncThenARestartThenAPowerFailure	fail	The last file is continued in place, not rewritten (the patch of W16)
 H15	Q2-overlay-read-without-dependency.patch	:server:test	PowerLossTest.nothingAnyoneSawIsLostUnderAlways	fail	A read of a pending value records no dependency (the patch of Q2)
 H16	H16-expiry-counted-from-the-restart.patch	:server:test	PowerLossTest.theRecoveredStateIsAPrefix	fail	Recovery counts expiry times from the restart
+M4	M4-manifest-renamed-before-its-sync.patch	:storage:test	ManifestTest.aPowerFailureLeavesTheOldOrTheNewOne	fail	The manifest is renamed before its sync
+M14	M14-damaged-manifest-counts-as-none.patch	:storage:test	ManifestTest.aDamagedManifestStopsTheStart	fail	A damaged manifest counts as none
+M15	M15-file-value-not-in-the-checksums.patch	:storage:test	TableFormatTest.aBlockOfAnotherTableIsDamage	fail	The file value is not in a table's checksums
+M21	M21-removed-field-leaves-no-marker.patch	:engine:test	MemtableTest.aRemovedFieldStaysRemovedAboveAnOlderTable	fail	A removed hash field leaves no marker in the memtable
+M22	M22-expiry-of-an-older-string-not-in-the-memtable.patch	:engine:test	MemtableTest.anExpiryOfAnOlderStringKeepsItsValue	fail	An EXPIRE of a string that an older table holds is not in the memtable
+M1	M1-table-installed-before-earlier-ones.patch	:engine:test	FlushOrderTest.kNeverPassesAnUnflushedRange	fail	K passes an unflushed range: a finished table is installed without waiting for earlier ones (the check of the manifest is off too)
+M5	M5-table-not-synced.patch	:engine:test	FlushScenariosTest.aPowerFailureAtEveryStepStarts	fail	A table is not synced before the manifest names it
+M7	M7-directory-not-synced-after-the-table.patch	:engine:test	FlushScenariosTest.aPowerFailureAtEveryStepStarts	fail	The directory is not synced after a table is written
+M8	M8-memtable-filled-at-the-execution.patch	:engine:test	FlushFailureTest.noTableHoldsAWriteFromFOn	fail	The memtable is filled at the execution, not at the commit, so a flush holds a write past F
+M9	M9-flush-does-not-wait-for-the-sync.patch	:engine:test	FlushOrderTest.noTableIsBegunBeforeItsWritesAreSynced	fail	At everysec a flush does not wait until its writes are synced in the log
+M13	M13-unlisted-table-is-loaded.patch	:engine:test	CheckpointRecoveryTest.aTableThatIsNotListedIsRemovedUnread	fail	A table that is not listed is loaded
+M16	M16-start-ignores-the-manifests-times.patch	:engine:test	FlushExpiryTest.checkpointStoresTheHighestTime	fail	A start ignores the manifest's times, so the clock starts too early
+M17	M17-clock-floor-is-only-the-time-of-k.patch	:engine:test	FlushExpiryTest.aDroppedKeyStaysExpiredWhenTheClockGoesBack	fail	The clock floor is only the time of the last record in the tables
+M18	M18-flush-drops-expired-entries-by-the-clock.patch	:engine:test	FlushExpiryTest.flushKeepsAnExpiredEntryAPendingRecordMayNeed	fail	A flush drops expired entries by the clock, also those that a pending record may need
+M19	M19-expired-entry-leaves-no-marker.patch	:engine:test	FlushExpiryTest.flushTombstonesAnExpiredEntryAboveAnOlderVersion	fail	A flush drops an expired entry without a delete marker
+M20	M20-oldest-entry-at-a-reused-index-wins.patch	:engine:test	FlushIndexReuseTest.theNewestEntryAtAReusedIndexWins	fail	A list index that was written again is resolved by the oldest entry
+M2	M2-records-in-the-tables-replayed-too.patch	:engine:test	CheckpointRecoveryTest.noRecordIsAppliedTwiceAfterACrashDuringLogDeletion	fail	A start also applies the records of the chain that are in the tables
+M3	M3-log-files-deleted-before-the-manifest.patch	:engine:test	FlushScenariosTest.aPowerFailureAtEveryStepLosesNothing	fail	Log files are deleted before the manifest that makes them superfluous is safe
+M6	M6-directory-not-synced-after-the-rename.patch	:engine:test	FlushScenariosTest.aPowerFailureAtEveryStepLosesNothing	fail	The directory is not synced after the manifest is renamed
+M10	M10-start-does-not-replace-the-manifest.patch	:engine:test	FlushScenariosTest.aKillAfterTheRenameThenAPowerFailure	fail	A start deletes log files without replacing the manifest first
+M11	M11-chain-begins-at-the-first-file.patch	:engine:test	CheckpointRecoveryTest.aGapAmongDeletedLogFilesIsNotDamage	fail	The chain begins at the first log file that is found
+M12	M12-file-deleted-by-its-first-seq.patch	:storage:test	LogDeletionTest.aFileWithARecordAboveKStays	fail	A log file is deleted when its first seq, not its last, is at most K
+M23	M23-failed-flush-is-only-logged.patch	:engine:test	FlushFailureTest.aFailedFlushMakesTheNodeReadOnly	fail	A failed flush is only logged
+M24	M24-gate-does-not-look-at-the-memtables.patch	:engine:test	FlushGateTest.writesWaitWhileTooManyMemtablesWait	fail	The gate does not look at the waiting memtables
+M1R	M1-table-installed-before-earlier-ones.patch	:server:test	PowerLossTest.theTablesAloneAreTheWritesUpToK	fail	A finished table is installed without waiting for earlier ones (the patch of M1, under a running server)
+M3R	M3-log-files-deleted-before-the-manifest.patch	:server:test	PowerLossTest.aStartNeverRefusesAfterAPowerFailure	fail	Log files are deleted before the manifest that makes them superfluous is safe (the patch of M3, under a running server)
+M5R	M5-table-not-synced.patch	:server:test	PowerLossTest.theTablesAloneAreTheWritesUpToK	fail	A table is not synced before the manifest names it (the patch of M5, under a running server)
+M8R	M8-memtable-filled-at-the-execution.patch	:server:test	PowerLossTest.anMsetIsThereCompletelyOrNotAtAll	fail	The memtable is filled at the execution, not at the commit (the patch of M8, under a running server)
+M10R	M10-start-does-not-replace-the-manifest.patch	:server:test	PowerLossRestartTest.aFailedSyncAfterARenameThenAPowerFailure	fail	A start deletes log files without replacing the manifest first (the patch of M10, under a running server)

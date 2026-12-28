@@ -23,10 +23,11 @@ import java.util.Locale;
  * start 1   always   B 33554432   from-seq 0
  * 1   3   17   OK         41   41   1766600000123   8123456   8354460   SET k1 3.17%{1800}   +OK
  * 1   3   18   UNCERTAIN  ?    ?    ?               8391177   -         DEL k1               ~
- * end 1   kill   committed 41   failed-from -   lost-bytes 0
+ * end 1   kill   committed 41   failed-from -   lost-bytes 0   tables-through 30
  * </pre>
  *
  * <ul>
+ *   <li>{@code tables-through} is left out if there were no tables.
  *   <li>A seq is {@code -} if the command got none, and {@code ?} if nobody knows.
  *   <li>Bytes that are not printable, spaces, {@code %} and {@code ~} are written as {@code %xx}. {@code %{n}} stands for n times
  *       {@code x}, the padding that makes values large.
@@ -65,7 +66,8 @@ final class HistoryFile {
             End end = start.end();
             out.append("end ").append(i + 1).append('\t').append(lower(end.how())).append("\tcommitted ").append(end.committed())
                     .append("\tfailed-from ").append(end.failedFrom() == 0 ? "-" : end.failedFrom() + (end.syncFailed() ? " sync" : " write"))
-                    .append("\tlost-bytes ").append(end.lostBytes()).append('\n');
+                    .append("\tlost-bytes ").append(end.lostBytes())
+                    .append(end.checkpoint() == 0 ? "" : "\ttables-through " + end.checkpoint()).append('\n');
         }
         return out.toString();
     }
@@ -186,7 +188,7 @@ final class HistoryFile {
         boolean failed = !failure.equals("-");
         return new End(How.valueOf(fields[1].toUpperCase(Locale.ROOT)), number(fields[2], "committed "),
                 failed ? Long.parseLong(failure.substring(0, failure.indexOf(' '))) : 0, failure.endsWith(" sync"),
-                number(fields[4], "lost-bytes "));
+                number(fields[4], "lost-bytes "), fields.length == 5 ? 0 : number(fields[5], "tables-through "));
     }
 
     private static Entry entry(String[] f) {

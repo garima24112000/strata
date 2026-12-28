@@ -230,8 +230,26 @@ final class HistoryChecker {
         }
     }
 
-    /** What a server shows after a restart: why it refused to start, or its last seq and everything in its store. The others are null or 0. */
-    record Found(String refused, State state) {
+    /**
+     * What a server shows after a restart: why it refused to start, or its last seq and everything in its store. The others are null or 0.
+     *
+     * @param time where the server's time starts: entries that have expired by then may be missing, because a flush may drop them
+     *     (ADR-009, E-5). {@link Long#MIN_VALUE} if none may be
+     */
+    record Found(String refused, State state, long time) {
+        Found(String refused, State state) {
+            this(refused, state, Long.MIN_VALUE);
+        }
+    }
+
+    /**
+     * What the tables hold without the log.
+     *
+     * @param unreadable why they cannot be read, or null
+     * @param state K, and everything in the tables
+     * @param clockFloor entries that had expired by then may be missing
+     */
+    record Tables(String unreadable, State state, long clockFloor) {
     }
 
     /** The highest seq that a released reply relied on, and that command. */
@@ -262,7 +280,9 @@ final class HistoryChecker {
         /** R4: more than B is lost. */
         LIMIT,
         /** R5: the server does not start. */
-        START
+        START,
+        /** R8: the tables alone do not hold what they must (ADR-011, section 11). */
+        TABLES
     }
 
     record Problem(Broken broken, String text) {
@@ -309,6 +329,10 @@ final class HistoryChecker {
                         end.syncFailed(), (from, through) -> end.lostBytes());
                 c.afterCrash(crash, new Found(null, new State(found, null)))
                         .forEach(p -> c.problems.add("after start " + number + ": " + p));
+                if (end.checkpoint() > found) {
+                    c.problems.add("after start " + number + ": the tables held the writes up to seq " + end.checkpoint()
+                            + ", but the next start goes on from " + found);
+                }
                 if (found > c.last) {
                     return c.problems;
                 }
@@ -431,7 +455,7 @@ final class HistoryChecker {
             return List.of(new Problem(Broken.PREFIX, "the last seq found is " + seq + ", but the last write had seq " + last));
         }
         if (found.state().entries() != null) {
-            String difference = new State(seq, state(seq)).difference(found.state());
+            String difference = difference(found.state(), found.time());
             if (!difference.isEmpty()) {
                 broken.add(new Problem(Broken.PREFIX, "the state found is not the one after the writes up to seq " + seq
                         + ", the last seq found: " + difference));
@@ -451,6 +475,37 @@ final class HistoryChecker {
                     + crash.need().op()));
         }
         return broken;
+    }
+
+    /** What differs between {@code found} and the state after the writes up to its seq. What had expired by {@code time} may be missing. */
+    private String difference(State found, long time) {
+        Map<Key, KeyState> expected = new HashMap<>(state(found.seq()));
+        expected.entrySet().removeIf(e -> !Expiry.live(e.getValue().at(), time) && !found.entries().containsKey(e.getKey()));
+        return new State(found.seq(), expected).difference(found);
+    }
+
+    /**
+     * What is wrong with the tables that a crash left (R8).
+     *
+     * @param committed the last seq that can have been committed
+     * @param lastFound the last seq that the start finds, or {@link Long#MAX_VALUE} if it refuses
+     */
+    List<Problem> afterCrash(Tables tables, long committed, long lastFound) {
+        if (tables.unreadable() != null) {
+            return List.of(new Problem(Broken.TABLES, "the listed tables cannot be read: " + tables.unreadable()));
+        }
+        long k = tables.state().seq();
+        if (k > Math.min(committed, last)) {
+            return List.of(new Problem(Broken.TABLES, "the tables hold the writes up to seq " + k + ", but only those up to "
+                    + Math.min(committed, last) + " were committed"));
+        }
+        if (k > lastFound) {
+            return List.of(new Problem(Broken.TABLES, "the tables hold the writes up to seq " + k + ", but the start finds only those up to "
+                    + lastFound));
+        }
+        String difference = difference(tables.state(), tables.clockFloor());
+        return difference.isEmpty() ? List.of() : List.of(new Problem(Broken.TABLES,
+                "the tables alone are not the state after the writes up to seq " + k + ": " + difference));
     }
 
     /**

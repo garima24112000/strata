@@ -4,6 +4,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.garima24112000.strata.engine.Command;
+import io.github.garima24112000.strata.engine.Effect;
+import io.github.garima24112000.strata.engine.Expiry;
+import io.github.garima24112000.strata.engine.HashHeader;
+import io.github.garima24112000.strata.engine.Key;
+import io.github.garima24112000.strata.engine.ListHeader;
 import io.github.garima24112000.strata.engine.Result;
 import io.github.garima24112000.strata.protocol.ArrayValue;
 import io.github.garima24112000.strata.protocol.BulkString;
@@ -53,7 +58,7 @@ class CrashHistoryTest {
     }
 
     private static Outcome explain(List<Op> answered, List<List<Unanswered>> unanswered, long through, Op... after) {
-        return CrashHistory.explain(State.EMPTY, answered, unanswered, through, times(through), List.of(after));
+        return CrashHistory.explain(State.EMPTY, answered, unanswered, through, times(through), null, List.of(after));
     }
 
     private static void assertProblem(String expected, Outcome outcome) {
@@ -133,9 +138,9 @@ class CrashHistoryTest {
         TreeMap<Long, Long> times = new TreeMap<>(times(2));
         times.put(2L, T);
         assertProblem("record times go back at seq 2", CrashHistory.explain(State.EMPTY, TWO.subList(0, 1), List.of(unanswered(2, "SET a 2")),
-                2, times, List.of()));
+                2, times, null, List.of()));
         times.put(2L, T + 50);
-        assertProblem("the log's record has the time", CrashHistory.explain(State.EMPTY, TWO, List.of(), 2, times, List.of()));
+        assertProblem("the log's record has the time", CrashHistory.explain(State.EMPTY, TWO, List.of(), 2, times, null, List.of()));
     }
 
     /** An expiry in the log is judged with the time of its write: PTTL after the restart. */
@@ -145,6 +150,118 @@ class CrashHistoryTest {
         for (long left : new long[] {4_901, 4_902}) {
             Op pttl = new Op(99, 1, command("PTTL a"), new Result.Int(left), 0, 1, T + 100);
             assertEquals(left == 4_901, explain(answered, List.of(), 1, pttl).problems().isEmpty(), "PTTL " + left);
+        }
+    }
+
+    // ---- the log's records
+
+    private static Key key(String name) {
+        return Key.of(bytes(name));
+    }
+
+    private static byte[] bytes(String text) {
+        return text.getBytes(StandardCharsets.US_ASCII);
+    }
+
+    private static byte[][] all(String... values) {
+        return Stream.of(values).map(CrashHistoryTest::bytes).toArray(byte[][]::new);
+    }
+
+    private static Effect put(String key, String value) {
+        return new Effect.Put(key(key), bytes(value), Expiry.NONE);
+    }
+
+    /** With the log's records, one for each seq from 1 on. */
+    private static Outcome explain(List<Op> answered, List<List<Unanswered>> unanswered, List<List<Effect>> records, Op... after) {
+        TreeMap<Long, List<Effect>> effects = new TreeMap<>();
+        records.forEach(record -> effects.put(effects.size() + 1L, record));
+        return CrashHistory.explain(State.EMPTY, answered, unanswered, records.size(), times(records.size()), effects, List.of(after));
+    }
+
+    private static final List<Op> B_IS_THERE = List.of(write(1, 1, "SET b 1", Result.OK));
+    private static final List<List<Unanswered>> TWO_WAYS = List.of(unanswered(106, "PEXPIRE b 95"), unanswered(107, "DEL b b"));
+
+    /**
+     * Found by the harness itself (journal, step 8.8). Both commands explain that b is gone when it is read, 98 ms later. The harness
+     * took the first, and then blamed the tables, which rightly held the second.
+     */
+    @Test
+    void theLogsRecordChoosesBetweenTwoCommandsThatBothFit() {
+        Op gone = get(2, "b", null);
+        for (int first = 0; first < 2; first++) { // whichever client comes first
+            List<List<Unanswered>> sent = List.of(TWO_WAYS.get(first), TWO_WAYS.get(1 - first));
+            Outcome deleted = explain(B_IS_THERE, sent, List.of(List.of(put("b", "1")), List.of(new Effect.Delete(key("b")))), gone);
+            assertEquals(List.of(), deleted.problems());
+            assertEquals(List.of(1, 99, 107), deleted.ops().stream().map(Op::client).toList());
+            assertEquals("", deleted.end().text());
+
+            Outcome expires = explain(B_IS_THERE, sent, List.of(List.of(put("b", "1")), List.of(new Effect.Expire(key("b"), T + 2 + 95))), gone);
+            assertEquals(List.of(), expires.problems());
+            assertEquals(List.of(1, 99, 106), expires.ops().stream().map(Op::client).toList());
+            assertEquals("b@1097=1 ", expires.end().text());
+        }
+    }
+
+    /** What is read fits a command that was sent, but the log holds something else. */
+    @Test
+    void aRecordThatNoSentCommandMakesIsFound() {
+        Op gone = get(2, "b", null);
+        for (Effect wrong : List.of(new Effect.Delete(key("c")), new Effect.Expire(key("b"), T + 2 + 94), put("b", "2"))) {
+            assertProblem("seq 2 of 2 cannot be explained", explain(B_IS_THERE, TWO_WAYS, List.of(List.of(put("b", "1")), List.of(wrong)), gone));
+        }
+        // More or less than one command's effects.
+        assertProblem("seq 2 of 2 cannot be explained", explain(B_IS_THERE, TWO_WAYS,
+                List.of(List.of(put("b", "1")), List.of(new Effect.Delete(key("b")), new Effect.Delete(key("c")))), gone));
+        assertProblem("seq 2 of 2 cannot be explained", explain(B_IS_THERE, TWO_WAYS, List.of(List.of(put("b", "1")), List.of()), gone));
+        // Nobody sent anything more.
+        assertProblem("seq 2 of 2 cannot be explained", explain(B_IS_THERE, List.of(),
+                List.of(List.of(put("b", "1")), List.of(new Effect.Delete(key("b")))), gone));
+    }
+
+    /** Nobody read the wrong value, so only the record shows it. */
+    @Test
+    void aWrongValueInTheLogIsFound() {
+        List<List<Unanswered>> sent = List.of(unanswered(2, "SET a 2"));
+        assertEquals(List.of(), explain(B_IS_THERE, sent, List.of(List.of(put("b", "1")), List.of(put("a", "2")))).problems());
+        assertProblem("the log's record is [put a 3 no expiry], and must be [put a 2 no expiry]",
+                explain(B_IS_THERE, sent, List.of(List.of(put("b", "1")), List.of(put("a", "3")))));
+        // An acknowledged write's record too.
+        assertProblem("the log's record is [put b 2 no expiry], and must be [put b 1 no expiry]",
+                explain(B_IS_THERE, List.of(), List.of(List.of(put("b", "2")))));
+    }
+
+    /** A record cannot put a client's commands in an order it did not send them in. */
+    @Test
+    void theRecordsKeepAClientsOrder() {
+        List<List<Unanswered>> sent = List.of(unanswered(2, "SET a 2", "SET c 3"));
+        List<Effect> a = List.of(put("a", "2"));
+        List<Effect> c = List.of(put("c", "3"));
+        assertEquals(List.of(), explain(B_IS_THERE, sent, List.of(List.of(put("b", "1")), a, c)).problems());
+        assertProblem("seq 2 of 3 cannot be explained", explain(B_IS_THERE, sent, List.of(List.of(put("b", "1")), c, a)));
+        assertProblem("seq 2 of 2 cannot be explained", explain(B_IS_THERE, sent, List.of(List.of(put("b", "1")), c)));
+    }
+
+    /** Which end a pop took from, and which list or hash was changed, shows only in the record. */
+    @Test
+    void theRecordsOfListsAndHashesMustFitExactly() {
+        List<Op> answered = List.of(write(1, 1, "LPUSH l x x x", new Result.Int(3)), write(1, 2, "HSET h f 1 g 2", new Result.Int(2)));
+        List<Effect> push = List.of(new Effect.ListWrite(key("l"), new ListHeader(1, -3, 0, Expiry.NONE), -3, all("x", "x", "x")));
+        List<Effect> set = List.of(new Effect.HashWrite(key("h"), new HashHeader(2, 2, Expiry.NONE), new Key[] {key("g"), key("f")},
+                all("2", "1"), new Key[0]));
+        List<List<Unanswered>> pops = List.of(unanswered(2, "LPOP l"), unanswered(3, "RPOP l"));
+        for (int client = 2; client <= 3; client++) {
+            ListHeader left = client == 2 ? new ListHeader(1, -2, 0, Expiry.NONE) : new ListHeader(1, -3, -1, Expiry.NONE);
+            Outcome popped = explain(answered, pops, List.of(push, set, List.of(new Effect.ListWrite(key("l"), left))));
+            assertEquals(List.of(), popped.problems());
+            assertEquals(client, popped.ops().getLast().client());
+        }
+        assertProblem("seq 3 of 3 cannot be explained", explain(answered, pops,
+                List.of(push, set, List.of(new Effect.ListWrite(key("l"), new ListHeader(2, -2, 0, Expiry.NONE)))))); // another list
+        List<List<Unanswered>> removal = List.of(unanswered(2, "HDEL h f nothing"));
+        for (String field : List.of("f", "g")) {
+            Outcome removed = explain(answered, removal, List.of(push, set, List.of(new Effect.HashWrite(key("h"),
+                    new HashHeader(2, 1, Expiry.NONE), new Key[0], new byte[0][], new Key[] {key(field)}))));
+            assertEquals(field.equals("f"), removed.problems().isEmpty(), field + ": " + removed.problems());
         }
     }
 
@@ -161,7 +278,7 @@ class CrashHistoryTest {
     private static Outcome afterPowerFailure(Persistence.Durability level, List<Entry> entries, long through, Op... after) {
         History.End end = new History.End(History.How.KILL, 0, 0, false, 0);
         List<Entry> left = CrashHistory.afterPowerFailure(new History.Start(level, 32L << 20, 0, entries, end), through);
-        return CrashHistory.explain(State.EMPTY, new History.Start(level, 32L << 20, 0, left, end), through, times(through), List.of(after));
+        return CrashHistory.explain(State.EMPTY, new History.Start(level, 32L << 20, 0, left, end), through, times(through), null, List.of(after));
     }
 
     private static final List<Entry> THREE = List.of(entry(1, 0, "SET a 1", History.Outcome.OK, 1, 1, Result.OK),

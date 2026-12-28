@@ -7,11 +7,11 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.Locale;
 import java.util.Random;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 /**
  * Cycles of {@link CrashHarnessTest} on LazyFS, for {@code scripts/lazyfs.sh} (ADR-005, section 7). LazyFS keeps what is not synced in
@@ -38,6 +38,8 @@ final class LazyFsCycles {
             Tally all = Tally.NONE;
             long mostLost = 0;
             int lossy = 0;
+            int lossyFlushes = 0;
+            int shipped = 0;
             while (all.kills() < cycles) {
                 long seed = new Random().nextLong();
                 Lazy volume = new Lazy(torn, Path.of(args[4]), Path.of(args[5]), commands, finished, args[8], seed);
@@ -53,18 +55,22 @@ final class LazyFsCycles {
                 all = all.plus(tally);
                 mostLost = Math.max(mostLost, volume.mostLost);
                 lossy += volume.lossy;
+                lossyFlushes += volume.lossyFlushes;
+                shipped += volume.shipped;
                 System.out.println("lazyfs: " + name + ", seed " + seed + ": " + text(tally) + " (" + all.kills() + " of " + cycles + ")");
             }
-            System.out.println("lazyfs: PASS " + name + ": " + text(all) + "; " + (torn ? "a write torn before each kill"
-                    : lossy + " kills after which unsynced log bytes were gone, at most " + mostLost));
+            System.out.println("lazyfs: PASS " + name + ": " + text(all) + "; " + shipped + " kills with the shipped sizes; "
+                    + (torn ? "a write torn before each kill" : lossy + " kills after which unsynced log bytes were gone, at most " + mostLost
+                    + "; " + lossyFlushes + " after which unsynced bytes of a table or a manifest were gone"));
         }
         System.exit(0);
     }
 
-    /** Not the tally's own text: under {@code everysec} acknowledged writes may be lost, and those are not counted here. */
+    /** Not the tally's own text: under {@code everysec} acknowledged writes may be lost. */
     private static String text(Tally t) {
-        return t.kills() + " kills explained, " + t.writes() + " writes there after them, " + t.found() + " of these without a reply, " + t.files()
-                + " log files";
+        return t.kills() + " kills explained, " + t.writes() + " writes there after them, " + t.found() + " of these without a reply, " + t.acknowledged()
+                + " acknowledged writes kept, " + t.lost() + " lost, " + t.tables() + " tables, " + t.files() + " log files, " + t.deletedLogs()
+                + " log files deleted, " + t.inFlush() + " kills in the middle of a flush, " + t.inDeletion() + " before the end of a deletion";
     }
 
     private static void mount(String command) throws IOException, InterruptedException {
@@ -78,6 +84,9 @@ final class LazyFsCycles {
         /** Of the three parts of the torn write, the ones that reach the disk. */
         private static final String[] KEPT = {"1", "2", "3", "1,2", "1,3", "2,3"};
 
+        private static final String LOG = ".*\\.log";
+        private static final String FLUSH = "table-.*|MANIFEST.*";
+
         private final boolean torn;
         private final Path mounted;
         private final Path below;
@@ -88,6 +97,8 @@ final class LazyFsCycles {
         private final String directory;
         private long mostLost;
         private int lossy;
+        private int lossyFlushes;
+        private int shipped;
 
         private Lazy(boolean torn, Path mounted, Path below, RandomAccessFile commands, RandomAccessFile finished, String mountCommand, long seed) {
             this.torn = torn;
@@ -105,10 +116,15 @@ final class LazyFsCycles {
             return mounted.resolve(directory);
         }
 
-        /** One large file, because LazyFS is told the name of the file before the write that it tears. */
+        /**
+         * As without LazyFS: mostly small, so that most servers write tables and delete log files, and some as shipped. For a torn write the
+         * log is one large file, because LazyFS is told the name of the file before the write that it tears; then no log file is deleted.
+         */
         @Override
-        public long segmentBytes() {
-            return torn ? 64L << 20 : CrashHarnessTest.Volume.super.segmentBytes();
+        public CrashHarnessTest.Sizes sizes(Random any) {
+            CrashHarnessTest.Sizes sizes = CrashHarnessTest.Volume.super.sizes(any);
+            shipped += sizes.memtableBytes() == 0 ? 1 : 0;
+            return torn ? new CrashHarnessTest.Sizes(64L << 20, sizes.memtableBytes()) : sizes;
         }
 
         @Override
@@ -148,7 +164,8 @@ final class LazyFsCycles {
                 mount(mountCommand); // what LazyFS had in its memory is gone with it
                 return 0;
             }
-            long before = bytes(data);
+            long before = bytes(data, LOG);
+            long flushes = bytes(data, FLUSH);
             tell("lazyfs::clear-cache");
             FutureTask<String> answer = new FutureTask<>(finished::readLine);
             Thread.ofPlatform().daemon(true).start(answer);
@@ -156,9 +173,10 @@ final class LazyFsCycles {
             if (!"finished::clear-cache".equals(line)) {
                 throw new IOException("LazyFS answered: " + line);
             }
-            long lost = before - bytes(data);
+            long lost = before - bytes(data, LOG);
             mostLost = Math.max(mostLost, lost);
             lossy += lost > 0 ? 1 : 0;
+            lossyFlushes += bytes(data, FLUSH) < flushes ? 1 : 0;
             return lost;
         }
 
@@ -166,10 +184,13 @@ final class LazyFsCycles {
             commands.write((command + "\n").getBytes(StandardCharsets.US_ASCII));
         }
 
-        private static long bytes(Path data) throws IOException {
+        /** The size of the files whose names match. */
+        private static long bytes(Path data, String names) throws IOException {
             long bytes = 0;
-            for (Path file : CrashHarnessTest.logFiles(data)) {
-                bytes += Files.size(file);
+            try (Stream<Path> files = Files.list(data)) {
+                for (Path file : files.filter(f -> f.getFileName().toString().matches(names)).toList()) {
+                    bytes += Files.size(file);
+                }
             }
             return bytes;
         }

@@ -517,6 +517,9 @@ in [compatibility.md](../compatibility.md#info-and-dbsize-step-54-adr-010-sectio
 `oldest_unsynced_ms`, `max_oldest_unsynced_ms`, `log_stalled`, `log_bytes` and `log_segments`, and `persistence` no longer always says `none`. Without a log only `durability:none` is shown: the others describe a thing that is not there. The log id and the secret are never shown
 (ADR-004, section 1).
 
+**Amended by ADR-011 (section 1), built in step 8.6:** with a log, the section also gains `checkpoint_seq`, `tables`, `table_bytes`, `memtable_bytes`,
+`frozen_memtables` and `flush_stalled`.
+
 **`DBSIZE`** counts keys in the state at its position, including the client's own pending writes, so
 `SET` then `DBSIZE` in one pipeline counts the new key. If anything is pending it depends on the last
 assigned seq. The executor keeps the count as writes execute, so the cost does not grow with the

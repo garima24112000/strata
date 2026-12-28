@@ -12,7 +12,13 @@ package io.github.garima24112000.strata.engine;
  * @param stalled whether the disk has kept the log waiting for so long that the server warns
  * @param logBytes the size of all log files at the last commit
  * @param logSegments how many files there were then
+ * @param checkpointSeq K: every write up to it is in the tables
+ * @param tables how many tables the manifest lists
+ * @param tableBytes their size
+ * @param frozenMemtables how many memtables are full and not yet in a listed table
+ * @param flushStalled whether writes have waited for a flush for so long that the server warns
  */
 public record LogInfo(LogLevel level, long durableSeq, long unsyncedBytes, long maxUnsyncedBytes, long oldestUnsyncedMillis,
-        long maxOldestUnsyncedMillis, boolean stalled, long logBytes, int logSegments) {
+        long maxOldestUnsyncedMillis, boolean stalled, long logBytes, int logSegments,
+        long checkpointSeq, int tables, long tableBytes, int frozenMemtables, boolean flushStalled) {
 }

@@ -1,7 +1,7 @@
 diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java b/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
 --- a/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
 +++ b/storage/src/main/java/io/github/garima24112000/strata/storage/SegmentReader.java
-@@ -73,14 +73,18 @@ final class SegmentReader {
+@@ -87,14 +87,18 @@
          fileChecksum.reset();
          fileChecksum.update(header.encode());
  
@@ -21,9 +21,9 @@ diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/Segme
 +            readRecords(name, file, size, header, next);
 +            return null;
          }
-         LaterRecordSearch.Found later =
-                 new LaterRecordSearch(file, size, bad.offset(), seq, lastTime, header, buffer).find();
-@@ -101,11 +105,11 @@ final class SegmentReader {
+         if (seq <= checkpoint) {
+             throw new DamagedLogException(name, bad.offset(), seq, bad.reason() + "; the tables hold everything up to seq " + checkpoint
+@@ -119,11 +123,11 @@
      }
  
      /** Returns null at a clean end of the file. */

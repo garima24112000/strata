@@ -1398,3 +1398,156 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: an outcome keeps only the part from the first loose sector on. The states are the same. The runs at `always` also became faster, because the whole copies were compared too.
 - Regression test: `PowerLossDiskProperties` compares the states with the slow model; the runs also pass with a heap of 340 MB instead of 512 MB.
 - Planted or real: real (in a test tool).
+
+### 2026-12-25 · Step 8.2 · A test's old manifest was not there at the first power failure
+- Symptom: `ManifestTest.aPowerFailureLeavesTheOldOrTheNewOne` found no manifest after a power failure "after call 0", where the old one was expected.
+- How found: the first run of the test.
+- Minimal reproduction: `PowerLossDisk.put` on a new disk, then `forEachCut`: the first place is the one before the `put`.
+- Root cause: `put` is recorded like a call, so a power failure can come before it. The test took the file for something that had always been there.
+- Fix: the test puts the file on one disk and goes on with `afterPowerLoss()`, a disk that begins with it.
+- Regression test: the test itself. Three planted bugs of this step (M4, M14, M15) are checked by `scripts/planted.sh`.
+- Planted or real: real (a mistake in a test; no product code was wrong).
+
+### 2026-12-25 · Step 8.2 · Planted bug M15 was caught for the wrong reason
+- Symptom: with the file value left out of the checksums, `TableFormatTest.aBlockOfAnotherTableIsDamage` failed, as it should, but its message was about the footer, not about the exchanged block.
+- How found: reading the messages of the first run of the step's planted bugs, and not only its table.
+- Minimal reproduction: at 1a1ddaa, `scripts/planted.sh M15`, then `M15.failed.txt`.
+- Root cause: the test put the other table's block into the stored example. The patched code cannot read the stored example at all, whatever is in it, so the test never got to the block.
+- Fix: the test exchanges parts between two tables that the running code has written.
+- Regression test: M15 now fails because the exchanged block is accepted ("nothing was thrown").
+- Planted or real: real (a weak test).
+
+### 2026-12-26 · Step 8.4 · Three planted bugs had not applied since step 8.3
+- Symptom: `git apply --check` refused the patches of E18, Q6 and T10, before anything of step 8.4 had been written.
+- How found: a check of all patches at the beginning of the step's code.
+- Minimal reproduction: at a20ee2a, `git apply --check scripts/planted/Q6-commit-applies-latest-pending-value.patch`.
+- Root cause: step 8.3 added the memtable's lines next to the ones that these patches change. In that step only its own planted bugs were run.
+- Fix: the three patches are remade, with ten others that the changes of step 8.4 touched. Each still plants the same mistake.
+- Regression test: none new. `scripts/planted.sh` calls a patch that does not apply an error, but only when that bug is run; the full run comes before the section closes.
+- Planted or real: real (stale test patches; no product code was wrong).
+
+### 2026-12-26 · Step 8.4 · Power-loss runs with memtables wrote no tables
+- Symptom: with memtables on, 0 of about 15,000 states of the mixed load had a table.
+- How found: a new check in `PowerLossTest` that enough states come from tables. Without it the runs would have passed and shown nothing.
+- Minimal reproduction: the mixed load of `PowerLossTest` with a memtable limit of 3,000 bytes of charge and no limit for its log.
+- Root cause: the load has few keys and writes them again and again, and the charge counts a key once. So the memtable never got full.
+- Fix: the runs limit the log of a memtable too. That is the case this limit exists for (ADR-011, section 1).
+- Regression test: the check itself.
+- Planted or real: real (a gap in a test).
+
+### 2026-12-26 · Step 8.5 · A new log file after a failed directory sync of a flush
+- Symptom: a flush fails when it syncs the directory. Before the commit stage hears of it, the log thread can start its next file. Its own sync of the directory then succeeds, although it says nothing about names that the failed sync should have saved. Writes in that file are acknowledged, and a power failure can take the file's name. The other direction is the same: after a failed sync of the log thread, a flush could take its manifest for safe.
+- How found: thinking about when a log file may be deleted; then shown by a test.
+- Minimal reproduction: at 11d2cec with the simulated disk of this step, `LogDeletionTest.afterAFailedDirectorySyncOfAFlushNoLogFileIsStarted`: "nothing was thrown".
+- Root cause: since step 8.4 two kinds of threads sync the directory, and each knew only of its own failures until the report had gone through the commit stage. The simulated disk could not show it: it had no failed syncs of the directory.
+- Fix: all syncs of the directory go through one guard. They run one after the other, and after the first failure every later sync and every deletion is refused (ADR-011, section 9).
+- Regression test: the test above, and the rest of `LogDeletionTest`.
+- Planted or real: real (product code; no released server wrote tables).
+
+### 2026-12-26 · Step 8.5 · The test of "applied once" had no record at or below K to skip
+- Symptom: planted bug M2 (a start also applies the log's records at or below K) was caught at first, then missed by the same test.
+- How found: the first catch was a failure in the setup that the test shared with others, not its own check. Without that setup, `planted.sh` reported M2 as missed.
+- Root cause: in the test's log the file behind K began exactly at K + 1. So the log that a start reads held no record at or below K, and half of the check could not fail.
+- Fix: K and K + 1 are now in one file, and the test checks that first.
+- Regression test: `CheckpointRecoveryTest.noRecordIsAppliedTwiceAfterACrashDuringLogDeletion`, with M2.
+- Planted or real: real, in a test.
+
+### 2026-12-26 · Step 8.5 · A crash test that sometimes did not see the row "after 9"
+- Symptom: once, on unchanged code and with three test runs side by side, `FlushScenariosTest` failed: no place of the run at `always` belonged to the row "after 9" of ADR-011's crash table. No crash state was wrong.
+- How found: the check that every row was seen, in the first run of `scripts/planted.sh`, which has no bug planted.
+- Minimal reproduction: `FlushScenariosTest.aPlaceBelongsToTheRowsOfBothThreads`, with a sequence of calls from a real run. The whole failure did not come back in several thousand runs. But all four deletions of a run were always completed, and the test counted between one and four of them.
+- Root cause: the test kept one current row for two flush threads. When one thread began a table while the other deleted log files, the row of the deletion was forgotten. If that happens to every deletion of a run, the row is missing.
+- Fix: the test follows each table and the install separately, so a place can belong to several rows. Found on the way: at `everysec` the test's wait for the flushes could end while a memtable still waited for the sync of the log. It now waits until all are installed.
+- Regression test: the one above.
+- Planted or real: real, in a test.
+
+### 2026-12-26 · Step 8.6 · With the gate, a write no longer always has a table of its own
+- Symptom: `FlushIndexReuseTest.theNewestEntryAtAReusedIndexWins` found K at 2 instead of 3 after all flushes had ended.
+- How found: the full build, after the gate was built.
+- Minimal reproduction: a limit of one record for each memtable, three writes, and the first two flushes not installed when the third write commits.
+- Root cause: not a bug in the server. A full memtable is no longer frozen while two wait. It stays the active one until the next write, also when the others are installed in the meantime. The older tests rely on one table for each write.
+- Fix: those tests use limits without the gate (`FlushKit.EACH`). The tests of the gate and of the stop use the server's two (`EACH_WITH_GATE`). No check was changed.
+- Regression test: `FlushGateTest.writesWaitWhileTooManyMemtablesWait` writes once more after the gate has opened, and expects everything in tables then.
+- Planted or real: real, in tests.
+
+### 2026-12-26 · Step 8.7 · `INFO` still counted deleted log files until the next write
+- Symptom: a server at its disk limit was started again. The start wrote a table and deleted 5 of 6 log files. The size and the number of log files in `INFO` stayed as they were before.
+- How found: the first run of the new test `FlushGateTest.aRestartAtTheLimitCanMakeRoom`.
+- Minimal reproduction: write until log files can be deleted, hold the flush, let it go on, and read `INFO` without another write.
+- Root cause: the commit stage copied both numbers from the log only when a batch was committed. A deletion happens on a flush thread, afterwards. Without a new write nothing copied them again. The limit itself was never wrong: it is checked against the log's own count.
+- Why it matters: the way out of a full server is to wait until `INFO` shows room, and only then to write. It never showed any.
+- Fix: the log counts what it deleted, and `INFO` subtracts that at the moment it is asked.
+- Regression test: the one above.
+- Planted or real: real.
+
+### 2026-12-26 · Step 8.7 · A test compared `DBSIZE` of two servers that remove expired keys at different times
+- Symptom: `RealDiskFlushTest` failed once on unchanged code: `DBSIZE` was 9 and must be 8.
+- How found: the baseline of `scripts/planted.sh`, with two test runs side by side.
+- Minimal reproduction: let one of the test's two servers remove expired keys every 1 ms and the other seldom.
+- Root cause: `DBSIZE` also counts expired keys that are not removed yet, as in Redis (compatibility.md). Each server removes them in random samples, by the real time. So the two numbers may differ for a moment, and the test sent `DBSIZE` among its random commands.
+- Fix: the test no longer compares these. Instead, after every start and at the end of every run, both servers must come to a `DBSIZE` that is exactly the number of keys that `EXISTS` finds. The test's clock stands still, so this must happen. Before, that was not checked at all.
+- Regression test: `RealDiskFlushTest.nothingIsLostOverManyFlushesAndRestarts`; it passed with the setup of the reproduction.
+- Planted or real: real, in a test.
+
+### 2026-12-26 · Step 8.7 · A test killed the server after 150 replies, sometimes before the flush had failed
+- Symptom: `PowerLossRestartTest.aFailedSyncAfterARenameThenAPowerFailure` failed once on unchanged code: 2 starts of 3 had ended after the failed sync, not 3.
+- How found: the baseline of `scripts/planted.sh`, with three test runs side by side. The bugs of that part were not tried, so the whole run did not count.
+- Minimal reproduction: the same run with 80 commands and a kill after 70 replies, instead of 160 and 150. The failure is then missing in about 1 of 15 runs. With 160 it did not come back in several thousand runs, but the replies before the first error came close to the end of the load.
+- Root cause: the sync fails on the thread that flushes, and the test only counted replies. If the flush came late, the server was killed before the failure, or before a client heard of it.
+- Fix: the clients go on until one of them hears of the failure, and the kill comes 10 replies later. `aKillAfterARenameThenAPowerFailure` relied on a flush within 160 commands in the same way. Its clients now go on until there is a table. A first version wrote four times as much instead; on a busy machine that took longer than the test's 60 s, because each power failure had more to check.
+- Regression test: both tests, and M10R.
+- Planted or real: real, in a test.
+
+### 2026-12-27 · Step 8.7 · M5 was missed: its test tried so many crash states that it never came to its check
+- Symptom: `scripts/planted.sh` reported M5 (a table is not synced before the manifest names it) as missed. `FlushScenariosTest.aPowerFailureAtEveryStepStarts` failed on its limit of 60 s, not on its own check.
+- How found: the full planted run on f6f2a61, 172 of 173.
+- Minimal reproduction: plant M5 and run only that test, on a quiet machine. It reaches the limit there too.
+- Root cause: the test tries every state that a power failure can leave, and looks at the result at the end. With M5 no table is ever synced, so each new one multiplies the states. The first refused starts were found at once, but never reported.
+- Fix: the test stops trying states when it has kept five refused starts, because then it fails in any case. On correct code there are none, so it tries every state as before. With M5 it now fails on its own check after about 1 s. The time limit is unchanged.
+- Regression test: M5.
+- Planted or real: real, in a test. M5 itself is planted.
+
+### 2026-12-27 · Step 8.7 · A heap measurement counted the closed server of the test before it
+- Symptom: `PendingWriteChargeTest.anMsetHoldsAtMostItsCharge` failed once on unchanged code: "the measurement saw the writes: -10134704 bytes for 20".
+- How found: the baseline of `scripts/planted.sh` on 1ef5d28, with three test runs side by side. The 57 bugs of that part were not tried, so the whole run did not count.
+- Minimal reproduction: run `aPushOfManyElementsHoldsAtMostItsCharge` and then this test, again and again, in 3 JVMs next to 16 busy processes on 8 cores. 23 of 184 pairs failed with this message, on both connection layers. On a quiet machine there was none.
+- Root cause: the test compares the live heap before and after its writes. The first reading was about 33 MB too high, which is what the writes of the test before it hold. That server was closed and its threads were joined. But `Thread.join` returns a moment before the JVM drops its own reference to the ended thread, and the thread still refers to its task, and so to the server. Heap dumps at that moment showed the four ended threads of the closed server and, through them, its million list elements. On a busy machine the moment lasted up to 143 ms.
+- Fix: before the first reading, the test waits until every closed test server has been collected (`TestServer.liveHeapWithoutClosedServers`). `HashCommandsTest.aHugeHgetallIsStreamed` and `MgetCommandsTest.aReplyAboveTwoGiBIsStreamed` take their first reading the same way now. There a reading that is too high could not fail the test, but could hide growth.
+- Regression test: the three tests. With the fix, 0 of 178 pairs failed under the same load.
+- Planted or real: real, in a test. The server itself was right.
+
+### 2026-12-27 · Step 8.8 · The crash harness can blame the tables for its own guess
+- Symptom: `CrashHarnessTest`'s cycles on LazyFS failed once on unchanged server code at `everysec`: "the tables alone are not the state after the writes up to seq 558: b is absent and must be @1798404128250=100.194".
+- How found: the first short run of `scripts/lazyfs.sh` with tables, cycle 3 of seed 7751090793049940839. The full run after it (2 x 100 cycles) did not meet it.
+- Minimal reproduction: a string `b`; a kill that leaves two commands of different clients without a reply, `PEXPIRE b 95` and `DEL b b`, of which the second was written; and a restart after more than 95 ms. `CrashHistoryTest.theLogsRecordChoosesBetweenTwoCommandsThatBothFit` has it by hand.
+- Root cause: in the harness, not in the server. After the restart `b` is absent in both cases, so both commands explain what is read, and `CrashHistory.explain` takes the first way that fits: the `PEXPIRE`. The record at seq 558 in the log is the `DEL`, and the table rightly has a delete marker for it. One cycle later R8 compares the tables with the wrong guess. The same can happen without LazyFS, in `scripts/crash.sh` and in CI.
+- Fix (step 8.9): each record of the log must be exactly the one that the command given its seq makes (`ExpectedRecord`, worked out from the client's command and the checker's own states, not by the server's code). So the record chooses among commands that clients sent, in an order they can have had. It never adds one: a record that none of them makes is a failure. Records of acknowledged writes are compared too.
+- Regression test: the one above. `CrashHistoryTest.aRecordThatNoSentCommandMakesIsFound`, `aWrongValueInTheLogIsFound`, `theRecordsKeepAClientsOrder` and `theRecordsOfListsAndHashesMustFitExactly` show that the record cannot excuse a wrong server. So do the planted bugs W28 and W29. In one run of each, the harness before the fix missed W29 and found W28 only through later commands on the same key.
+- Planted or real: real, in a test. The server was right.
+
+### 2026-12-27 · Step 8.8 · On LazyFS every start was refused: "the disk has 0"
+- Symptom: in the first run of the server on LazyFS each start after a kill ended with "the start needs 614 bytes to rewrite the last log file, and the disk has 0".
+- How found: the first run of `scripts/lazyfs.sh` that got as far as the server.
+- Minimal reproduction: mount LazyFS 0.3.1 and run `stat -f` on it: 0 blocks in total, 0 available.
+- Root cause: LazyFS does not implement `statfs`, so the system reports a volume of size 0. The server refuses to start on a full disk, as it should.
+- Fix: only in the harness: `RealDiskLogs` takes the free space of the harness's own disk if the volume says that its total size is 0. The server is unchanged: on a file system without `statfs` it does not start again after its first run.
+- Regression test: `scripts/lazyfs.sh`.
+- Planted or real: real (a surprise, not a bug).
+
+### 2026-12-27 · Step 8.8 · The image for LazyFS could not be built any more
+- Symptom: `docker build` failed with "404 Not Found" for packages such as `git` and `perl`.
+- How found: the first build of the image. The script was written in step 7.4 without Docker.
+- Minimal reproduction: `apt-get update` and `apt-get install git` in the Debian 11 base image that the Dockerfile names.
+- Root cause: Debian 11 is out of support. Its mirror still has the lists of its security updates, but no longer all files in them. The base image was fixed by its digest, the packages were not fixed at all.
+- Fix: the packages come from snapshot.debian.org as of 2026-08-01.
+- Regression test: none; the image is built only by hand.
+- Planted or real: real, in a script.
+
+### 2026-12-27 · Step 8.9 · `compat.sh` failed on a slow machine: a reply took longer than it waits
+- Symptom: at `always` the case `hash-of-100000-fields` was "UNLISTED" on the event loop, twice: Strata's answer was empty and the connection open.
+- How found: the closing runs, beside `power-loss.sh` and `crash.sh`.
+- Minimal reproduction: start a server on a loaded machine in Low Power Mode and send one `HSET` of 100,000 fields. The reply comes after about 300 to 540 ms on a new server.
+- Root cause: the tool takes 300 ms without a byte for the end of an answer. The server was only slow: it runs the same code as in step 8.7, and both builds took the same time side by side. The Mac was in Low Power Mode, and the runs beside it were too many.
+- Fix: none in the tool. The same command passed later with less beside it. Such runs belong on a quiet machine without Low Power Mode.
+- Regression test: none.
+- Planted or real: real, in how the tool was run. The server was right.

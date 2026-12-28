@@ -5,8 +5,8 @@ import java.util.Locale;
 import java.util.Random;
 
 /**
- * Many cycles of {@link CrashHarnessTest}, for {@code scripts/crash.sh}. A directory takes a limited number of them, because its log
- * is never shortened and every start reads all of it; then the next one starts empty. Stops at the first failure.
+ * Many cycles of {@link CrashHarnessTest}, for {@code scripts/crash.sh}. A directory takes a limited number of them, because its tables
+ * are never merged and every start reads all of them; then the next one starts empty. Stops at the first failure.
  * Arguments: the level, the cycles, the cycles for each directory.
  */
 final class CrashCycles {

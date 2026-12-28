@@ -27,7 +27,8 @@ import java.util.function.Predicate;
  *   <li>Sure is what was written before a sync <em>began</em>, once that sync has ended without an error.
  *   <li>Everything else is loose: each sector of a file on its own, as it was at the last sync or after any later write to it;
  *       the size of each file, whatever its data; each change of a name on its own.
- *   <li>What a failed sync should have written stays loose for good.
+ *   <li>What a failed sync should have written stays loose for good, also changes of names, until newer data or a newer change of the
+ *       same name is synced over it.
  *   <li>Where data is missing there are zeros or, if the sector holds no synced byte, a block of a file that is gone.
  * </ul>
  */
@@ -71,7 +72,16 @@ public final class PowerCut {
         }
     }
 
-    private record NameChange(int at, DiskEvent change) {
+    private record NameChange(int at, DiskEvent change, boolean syncFailed) {
+        /** The name that the change is about; of a rename, the new one. */
+        String name() {
+            return switch (change) {
+                case DiskEvent.Create create -> create.name();
+                case DiskEvent.Rename rename -> rename.to();
+                case DiskEvent.Delete delete -> delete.name();
+                default -> throw new IllegalArgumentException("not a change of a name: " + change);
+            };
+        }
     }
 
     /** @param since the place in the record from which on its blocks could be used again */
@@ -90,13 +100,34 @@ public final class PowerCut {
 
     private static final Missing ZEROS = sector -> null;
 
+    /** Remembers whether there was an old block. */
+    private static final class Noticing implements Missing {
+        private final Missing missing;
+        private boolean used;
+
+        private Noticing(Missing missing) {
+            this.missing = missing;
+        }
+
+        @Override
+        public byte[] in(Sector sector) {
+            byte[] old = missing.in(sector);
+            used |= old != null;
+            return old;
+        }
+    }
+
     /**
-     * What a file holds: the first {@code from} bytes of {@code sure}, then {@code rest}. Many of them are kept at a time, and they
+     * What a file holds, and whether it has a torn sector or a block of a file that is gone: the first {@code from} bytes of {@code sure}, then {@code rest}. Many of them are kept at a time, and they
      * differ only behind what is sure.
      */
-    private record Content(byte[] sure, int from, byte[] rest, String what) {
+    private record Content(byte[] sure, int from, byte[] rest, String what, boolean torn, boolean oldBlocks) {
         Content(byte[] bytes, String what) {
-            this(bytes, 0, bytes, what);
+            this(bytes, what, false, false);
+        }
+
+        Content(byte[] bytes, String what, boolean torn, boolean oldBlocks) {
+            this(bytes, 0, bytes, what, torn, oldBlocks);
         }
 
         byte[] bytes() {
@@ -149,7 +180,9 @@ public final class PowerCut {
             case DiskEvent.SyncEnded ended -> {
                 if (ended.target() != DiskEvent.DIRECTORY) {
                     syncFile(files.get(ended.target()), ended.began(), ended.failed());
-                } else if (!ended.failed()) {
+                } else if (ended.failed()) {
+                    looseNames.replaceAll(loose -> loose.at() < ended.began() ? new NameChange(loose.at(), loose.change(), true) : loose);
+                } else {
                     syncNames(ended.began(), at);
                 }
             }
@@ -169,7 +202,7 @@ public final class PowerCut {
 
     private void changeName(int at, DiskEvent change) {
         apply(shownNames, change);
-        looseNames.add(new NameChange(at, change));
+        looseNames.add(new NameChange(at, change, false));
     }
 
     private static boolean touches(DiskEvent change, String name) {
@@ -192,6 +225,16 @@ public final class PowerCut {
             case DiskEvent.Delete delete -> names.remove(delete.name(), delete.file());
             default -> throw new IllegalArgumentException("not a change of a name: " + change);
         }
+    }
+
+    /** A change that is on the disk decides its names, whatever a failed sync has lost before it. */
+    private static void applySynced(Map<String, Integer> names, DiskEvent change) {
+        if (change instanceof DiskEvent.Rename rename) {
+            names.remove(rename.from());
+        } else if (change instanceof DiskEvent.Delete delete) {
+            names.remove(delete.name());
+        }
+        apply(names, change);
     }
 
     private static void syncFile(OnDisk file, int began, boolean failed) {
@@ -237,12 +280,18 @@ public final class PowerCut {
     }
 
     private void syncNames(int began, int now) {
+        List<NameChange> synced = looseNames.stream().filter(loose -> loose.at() < began && !loose.syncFailed()).toList();
+        synced.forEach(change -> applySynced(sureNames, change.change()));
+        looseNames.removeAll(synced);
+        List<NameChange> left = new ArrayList<>();
         for (NameChange loose : looseNames) {
-            if (loose.at() < began) {
-                apply(sureNames, loose.change());
+            NameChange still = loose.syncFailed() ? without(loose, synced) : loose;
+            if (still != null) {
+                left.add(still);
             }
         }
-        looseNames.removeIf(loose -> loose.at() < began);
+        looseNames.clear();
+        looseNames.addAll(left);
         // A file without any name, whose removal is on the disk: its blocks can be used again from now on.
         Set<Integer> used = new HashSet<>(sureNames.values());
         used.addAll(shownNames.values());
@@ -252,6 +301,18 @@ public final class PowerCut {
                 freed.add(new Freed(files.remove(number).shown, now));
             }
         }
+    }
+
+    /** What a failed sync has lost no longer matters where a newer change of the name is on the disk. Null if nothing is left. */
+    private static NameChange without(NameChange lost, List<NameChange> synced) {
+        List<DiskEvent> newer = synced.stream().filter(change -> change.at() > lost.at()).map(NameChange::change).toList();
+        if (newer.stream().noneMatch(change -> touches(change, lost.name()))) {
+            return lost;
+        }
+        if (lost.change() instanceof DiskEvent.Rename rename && newer.stream().noneMatch(change -> touches(change, rename.from()))) {
+            return new NameChange(lost.at(), new DiskEvent.Delete(rename.file(), rename.from()), true); // the old name can still be there
+        }
+        return null;
     }
 
     private static int fileOf(DiskEvent change) {
@@ -364,9 +425,15 @@ public final class PowerCut {
     private DiskState state(Map<String, Integer> names, Map<Integer, Content> changed, String what, boolean harmsSynced) {
         Map<String, byte[]> found = new TreeMap<>();
         StringBuilder text = new StringBuilder(this + ": " + what);
+        String[] torn = {null};
+        boolean[] withOldBlocks = {false};
         names.forEach((name, number) -> {
             Content content = changed.get(number);
             found.put(name, content == null ? files.get(number).sure.clone() : content.bytes());
+            if (content != null) {
+                torn[0] = content.torn() ? name : torn[0];
+                withOldBlocks[0] |= content.oldBlocks();
+            }
             text.append("; ").append(name).append(content == null ? " as synced" : content.what());
         });
         List<byte[]> left = new ArrayList<>();
@@ -377,7 +444,7 @@ public final class PowerCut {
             }
         }
         return new DiskState(text.toString(), found, List.copyOf(left.subList(Math.max(0, left.size() - MOST_FREED), left.size())),
-                harmsSynced);
+                harmsSynced, torn[0], withOldBlocks[0]);
     }
 
     // ---- all states
@@ -451,9 +518,10 @@ public final class PowerCut {
         for (int size : sizes(file)) {
             int[] versions = new int[(int) sectors.stream().filter(sector -> sector.from() < size).count()];
             do {
-                byte[] rest = build(file, sectors, start, size, versions, missing);
+                Noticing noticing = new Noticing(missing);
+                byte[] rest = build(file, sectors, start, size, versions, noticing);
                 if (seen.add(ByteBuffer.wrap(rest))) {
-                    contents.add(new Content(file.sure, start, rest, describe(size, sectors, versions)));
+                    contents.add(new Content(file.sure, start, rest, describe(size, sectors, versions), false, noticing.used));
                 }
             } while (next(versions, sectors));
         }
@@ -572,13 +640,22 @@ public final class PowerCut {
 
     /** Each piece kept or lost by chance; one in four shows old blocks, and one in ten has a torn sector. */
     private DiskState random(Random random) {
+        return random(random, random.nextInt(10) == 0 ? any(looseSectors(), random) : null);
+    }
+
+    /** As one of the random states of {@link #usual}, and always with a torn sector. Empty if no sector is loose. */
+    public Optional<DiskState> tornSector(Random random) {
+        return Optional.ofNullable(any(looseSectors(), random)).map(torn -> random(random, torn));
+    }
+
+    private List<Sector> looseSectors() {
+        return files.keySet().stream().flatMap(n -> sectors(n).stream()).toList();
+    }
+
+    private DiskState random(Random random, Sector torn) {
         double keep = List.of(0.1, 0.5, 0.9).get(random.nextInt(3));
         boolean oldBlocks = random.nextInt(4) == 0;
         Missing missing = oldBlocks ? sector -> anyOldBlock(sector, random) : ZEROS;
-        Sector torn = null;
-        if (random.nextInt(10) == 0) {
-            torn = any(files.keySet().stream().flatMap(n -> sectors(n).stream()).toList(), random);
-        }
         Map<Integer, Content> contents = new HashMap<>();
         for (int number : files.keySet()) {
             OnDisk file = files.get(number);
@@ -588,13 +665,14 @@ public final class PowerCut {
             boolean isTorn = torn != null && torn.file() == number;
             int size = isTorn || random.nextBoolean() ? file.largestSize()
                     : file.sure.length + random.nextInt(file.largestSize() - file.sure.length + 1);
-            byte[] bytes = build(file, sectors, size, versions, missing);
+            Noticing noticing = new Noticing(missing);
+            byte[] bytes = build(file, sectors, size, versions, noticing);
             String what = describe(size, sectors, versions);
             if (isTorn) {
                 tear(bytes, torn, random);
                 what += ", sector " + torn.number() + " torn";
             }
-            contents.put(number, new Content(bytes, what));
+            contents.put(number, new Content(bytes, what, isTorn, noticing.used));
         }
         return state(namesWith(loose -> random.nextDouble() < keep), contents, oldBlocks ? "random, old blocks" : "random", false);
     }

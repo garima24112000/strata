@@ -21,6 +21,8 @@ final class SegmentReader {
     private final byte[] buffer;
     private final CRC32C recordChecksum = new CRC32C();
     private final CRC32C fileChecksum = new CRC32C();
+    /** Up to here the tables hold every write, so the log up to here had been synced. */
+    private long checkpoint;
     private long lastSeq;
     private long lastTime;
     private long records;
@@ -28,6 +30,18 @@ final class SegmentReader {
     SegmentReader(RecordHandler handler, int bufferBytes) {
         this.handler = handler;
         this.buffer = new byte[bufferBytes];
+    }
+
+    /**
+     * For a log whose first records are in tables (ADR-011, section 7).
+     *
+     * @param lastSeq the seq before the first file that is read
+     * @param lastTime the time of the record there
+     */
+    void startAt(long lastSeq, long lastTime, long checkpoint) {
+        this.lastSeq = lastSeq;
+        this.lastTime = lastTime;
+        this.checkpoint = checkpoint;
     }
 
     static void readFully(StorageFile file, ByteBuffer target, long position) throws IOException {
@@ -81,6 +95,10 @@ final class SegmentReader {
         if (hasSuccessor) {
             throw new DamagedLogException(name, bad.offset(), seq,
                     bad.reason() + "; the file was synced before the next one was started");
+        }
+        if (seq <= checkpoint) {
+            throw new DamagedLogException(name, bad.offset(), seq, bad.reason() + "; the tables hold everything up to seq " + checkpoint
+                    + ", so the log up to there had been synced");
         }
         LaterRecordSearch.Found later =
                 new LaterRecordSearch(file, size, bad.offset(), seq, lastTime, header, buffer).find();

@@ -58,9 +58,18 @@ record History(List<Start> starts) {
      * @param failedFrom F, or 0 if the log did not fail
      * @param syncFailed whether it was a sync that failed, and not a write
      * @param lostBytes the log bytes of the records above the next start's P, up to {@code committed}; 0 if that is not known
+     * @param checkpoint K: the tables that were left held the writes up to it; 0 for no tables, or if that is not known
      */
-    record End(How how, long committed, long failedFrom, boolean syncFailed, long lostBytes) {
+    record End(How how, long committed, long failedFrom, boolean syncFailed, long lostBytes, long checkpoint) {
+        End(How how, long committed, long failedFrom, boolean syncFailed, long lostBytes) {
+            this(how, committed, failedFrom, syncFailed, lostBytes, 0);
+        }
+
         static final End STOPPED = new End(How.STOP, 0, 0, false, 0);
+
+        End withCheckpoint(long k) {
+            return new End(how, committed, failedFrom, syncFailed, lostBytes, k);
+        }
     }
 
     /**
@@ -96,8 +105,13 @@ record History(List<Start> starts) {
 
     /** The seq at which the log failed, as the errors after it say, or 0. */
     static long failedFrom(List<Entry> entries) {
-        return entries.stream().map(Entry::reply).filter(r -> r instanceof Result.Err e && e.text().contains("persistence failed at seq "))
+        return entries.stream().map(Entry::reply).filter(History::tellsOfAFailure)
                 .mapToLong(r -> Long.parseLong(((Result.Err) r).text().replaceAll(".*failed at seq ([0-9]+).*", "$1"))).findFirst().orElse(0);
+    }
+
+    /** The reply of a server whose log has failed. */
+    static boolean tellsOfAFailure(Result reply) {
+        return reply instanceof Result.Err e && e.text().contains("persistence failed at seq ");
     }
 
     static Command decode(List<byte[]> args) {

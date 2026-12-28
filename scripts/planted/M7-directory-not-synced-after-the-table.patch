@@ -1,0 +1,15 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/TableStore.java b/storage/src/main/java/io/github/garima24112000/strata/storage/TableStore.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/TableStore.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/TableStore.java
+@@ -56,11 +56,7 @@
+             }
+             table = writer.sync();
+         }
+-        if (stopped.getAsBoolean()) {
+-            return null;
+-        }
+         writtenBytes.addAndGet(table.bytes());
+-        directory.sync();
+         return table;
+     }
+ 

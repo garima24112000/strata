@@ -72,7 +72,7 @@ final class InfoReport {
             field(out, "read_only", engine.failurePoint() == 0 ? 0 : 1);
             field(out, "failed_from_seq", engine.failurePoint()); // 0: no write has failed
             if (server.log() != null) {
-                log(out, server.log());
+                log(out, server.log(), engine);
             }
         }
         if (all || sections.contains("stats")) {
@@ -90,8 +90,8 @@ final class InfoReport {
         return out.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    /** ADR-004, section 6. */
-    private static void log(StringBuilder out, LogInfo log) {
+    /** ADR-004, section 6, and ADR-011, section 1. */
+    private static void log(StringBuilder out, LogInfo log, EngineInfo engine) {
         field(out, "durable_seq", log.durableSeq());
         field(out, "unsynced_bytes", log.unsyncedBytes());
         field(out, "max_unsynced_bytes", log.maxUnsyncedBytes());
@@ -100,6 +100,12 @@ final class InfoReport {
         field(out, "log_stalled", log.stalled() ? 1 : 0);
         field(out, "log_bytes", log.logBytes());
         field(out, "log_segments", log.logSegments());
+        field(out, "checkpoint_seq", log.checkpointSeq());
+        field(out, "tables", log.tables());
+        field(out, "table_bytes", log.tableBytes());
+        field(out, "memtable_bytes", engine.memtableBytes());
+        field(out, "frozen_memtables", log.frozenMemtables());
+        field(out, "flush_stalled", log.flushStalled() ? 1 : 0);
     }
 
     private static void section(StringBuilder out, String name) {

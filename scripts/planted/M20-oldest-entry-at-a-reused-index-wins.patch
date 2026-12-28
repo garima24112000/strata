@@ -1,0 +1,16 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/TableLoader.java b/engine/src/main/java/io/github/garima24112000/strata/engine/TableLoader.java
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/TableLoader.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/TableLoader.java
+@@ -66,10 +66,10 @@
+                 if (keys.get(current) instanceof LoadedList list && list.header.generation() == e.generation()
+                         && e.index() >= list.header.head() && e.index() < list.header.tail()) {
+                     int at = (int) (e.index() - list.header.head());
+-                    if (list.elements[at] == null) { // otherwise a newer table had it (L-6)
+-                        list.elements[at] = e.element();
++                    if (list.elements[at] == null) {
+                         list.missing--;
+                     }
++                    list.elements[at] = e.element();
+                 }
+             }
+             case TableEntry.OfField f -> {

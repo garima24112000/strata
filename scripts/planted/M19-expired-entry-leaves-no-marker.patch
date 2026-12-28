@@ -1,0 +1,11 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/MemtableContent.java b/engine/src/main/java/io/github/garima24112000/strata/engine/MemtableContent.java
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/MemtableContent.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/MemtableContent.java
+@@ -38,7 +38,6 @@
+             Memtable.Entry entry = e.getValue();
+             if (droppable(entry)) {
+                 // Never nothing: an older table may hold an older version of the key.
+-                out.entry(new TableEntry.Deleted(entry.seq(), key));
+                 continue;
+             }
+             switch (entry) {

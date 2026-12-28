@@ -11,6 +11,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Set;
+import java.util.HashSet;
+import java.io.UncheckedIOException;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -29,11 +32,15 @@ import java.util.function.LongSupplier;
  * {@link #note}s. One machine is one start of the server; {@link #afterProcessCrash} and {@link LeftOver#restart} give the next one.
  */
 public final class PowerLossMachine {
-    /** @param maxUnsyncedBytes B, at {@link LogLevel#EVERYSEC} */
-    public record Settings(LogLevel level, long segmentBytes, long maxUnsyncedBytes) {
+    /**
+     * @param maxUnsyncedBytes B, at {@link LogLevel#EVERYSEC}
+     * @param memtables when committed writes go into tables; null for never
+     */
+    public record Settings(LogLevel level, long segmentBytes, long maxUnsyncedBytes, MemtableLimits memtables) {
         /** What the production server has. */
         public static Settings production(LogLevel level) {
-            return new Settings(level, LogSettings.DEFAULT.segmentBytes(), LogLimits.of(level, Long.MAX_VALUE).maxUnsyncedBytes());
+            return new Settings(level, LogSettings.DEFAULT.segmentBytes(), LogLimits.of(level, Long.MAX_VALUE).maxUnsyncedBytes(),
+                    MemtableLimits.DEFAULT);
         }
     }
 
@@ -41,8 +48,12 @@ public final class PowerLossMachine {
     public record Began(long lastSeq) {
     }
 
-    /** Noted just before the server hears that everything up to this seq is committed. */
-    public record Committed(long seq) {
+    /**
+     * Noted just before the server hears that everything up to this seq is committed.
+     *
+     * @param durable D: everything up to this seq is synced
+     */
+    public record Committed(long seq, long durable) {
     }
 
     /** Noted just before the server hears that a write or a sync failed at this seq. */
@@ -53,8 +64,16 @@ public final class PowerLossMachine {
     public record Content(Key key, byte[] string, List<byte[]> list, TreeMap<Key, byte[]> hash, long at) {
     }
 
-    /** @param refused why the server did not start, or null; then the rest is what it found */
-    public record Recovered(String refused, long lastSeq, List<Content> contents) {
+    /**
+     * @param refused why the server did not start, or null; then the rest is what it found
+     * @param checkpoint the writes up to this seq came from tables
+     * @param time where the executor's time starts
+     * @param tables the tables alone, read before the start; null in {@link #found}
+     */
+    public record Recovered(String refused, long lastSeq, long checkpoint, long time, List<Content> contents, TablesAlone tables) {
+        private static Recovered not(String reason, TablesAlone tables) {
+            return new Recovered(reason, 0, 0, 0, null, tables);
+        }
     }
 
     private final PowerLossDisk disk;
@@ -88,8 +107,8 @@ public final class PowerLossMachine {
 
     private static DurableLog open(PowerLossDisk disk, Settings settings, Consumer<String> warnings) throws IOException {
         return DurableLog.openIn(disk, new LogSettings(settings.segmentBytes(), 1 << 16),
-                LogLimits.of(settings.level(), Long.MAX_VALUE).withMaxUnsyncedBytes(settings.maxUnsyncedBytes()), LogClock.SYSTEM, StartState.empty(),
-                warnings);
+                LogLimits.of(settings.level(), Long.MAX_VALUE).withMaxUnsyncedBytes(settings.maxUnsyncedBytes()), settings.memtables(),
+                LogClock.SYSTEM, StartState.empty(), warnings);
     }
 
     /** The log, for one server. */
@@ -101,6 +120,42 @@ public final class PowerLossMachine {
         return log.state();
     }
 
+    /** What the start found. Only before the first command, because the store goes on from there. */
+    public Recovered found() {
+        return new Recovered(null, log.state().lastSeq(), log.checkpoint(), log.state().lastTime(), contents(log.state().store()), null);
+    }
+
+    /** K: the writes up to it came from tables. */
+    public long checkpoint() {
+        return log.checkpoint();
+    }
+
+    /**
+     * What flushes did since this server was ready.
+     *
+     * @param tables tables written to their end and synced
+     * @param deletedLogs log files deleted
+     */
+    public record Flushed(int tables, int deletedLogs) {
+    }
+
+    /** @param calls only up to this place in the disk's record */
+    public Flushed flushed(int calls) {
+        Set<String> begun = new HashSet<>();
+        int tables = 0;
+        int deleted = 0;
+        for (String line : disk.recordBefore(calls, calls - callsAtStart)) {
+            if (line.startsWith("create table-")) {
+                begun.add(line.substring(line.indexOf("(file ") + 1, line.length() - 1));
+            } else if (line.startsWith("sync of file") && line.endsWith(" ended") && begun.remove(line.substring(8, line.length() - 6))) {
+                tables++;
+            } else if (line.startsWith("delete wal-")) {
+                deleted++;
+            }
+        }
+        return new Flushed(tables, deleted);
+    }
+
     /** Records something that happens now, such as a reply that is about to leave. */
     public void note(Object what) {
         disk.note(what);
@@ -109,6 +164,11 @@ public final class PowerLossMachine {
     /** The next sync of a file fails. */
     public void failNextSync() {
         disk.failSyncs(1);
+    }
+
+    /** The next manifest gets its name, and the sync that would make it safe fails. */
+    public void failSyncAfterTheNextManifest() {
+        disk.failDirectorySyncAfterRenameTo("MANIFEST");
     }
 
     /** What the log records behind {@code seq} and up to {@code through} take, as the log's gate counts them. */
@@ -132,13 +192,77 @@ public final class PowerLossMachine {
             this.left = left;
         }
 
+        /** The lines of the disk's record so far. */
+        public int calls() {
+            return left.calls();
+        }
+
+        /** The place in the disk's record at which the process died. */
+        Cut cut() {
+            return new Cut(left.cutAt(left.calls()));
+        }
+
+        /** What the tables hold that the next process finds. */
+        public TablesAlone tables() throws IOException {
+            return TablesAlone.read(left);
+        }
+
         /** Everything noted before the process died. */
         public List<Object> notes() {
-            return left.cutAt(left.calls()).notes();
+            return cut().notes();
         }
 
         public PowerLossMachine restart() throws IOException {
             return new PowerLossMachine(left, settings, syncNanos, bytesThrough);
+        }
+    }
+
+    /**
+     * What the next process finds if this one died after {@code calls} lines of the disk's record.
+     *
+     * @param inTheNext it died in the middle of the next line, if that is a write
+     */
+    public Crashed processCrashAt(int calls, boolean inTheNext) {
+        return new Crashed(disk.afterProcessCrashAt(calls, inTheNext));
+    }
+
+    /**
+     * Waits until every frozen memtable is in a table that the manifest lists, and the log files that are no longer needed are deleted.
+     * At {@code everysec} that includes the wait for the sync of the log that a flush needs.
+     */
+    public void awaitFlushes() throws InterruptedException {
+        ((LogCommitStage) log.stage()).flusher().await(f -> f.waiting() == 0 && f.isIdle() || f.isStopped());
+    }
+
+    /** This process, killed when a flush had given the new manifest its name, and before that name was synced; one of these places. */
+    public Optional<Crashed> killedAfterARename(Random random) {
+        List<String> lines = disk.recordBefore(calls(), calls() - callsAtStart);
+        List<Integer> places = new ArrayList<>();
+        for (int i = 0; i < lines.size(); i++) {
+            if (lines.get(i).startsWith("rename MANIFEST")) {
+                places.add(callsAtStart + i + 1);
+            }
+        }
+        return places.isEmpty() ? Optional.empty() : Optional.of(processCrashAt(places.get(random.nextInt(places.size())), false));
+    }
+
+    private Recovered recover(PowerLossDisk left) {
+        TablesAlone tables;
+        try {
+            tables = TablesAlone.read(left);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e); // the list of names of a simulated disk
+        }
+        try {
+            DurableLog found = open(left, settings, warning -> { });
+            StartState state = found.state();
+            List<Content> contents = contents(state.store());
+            found.stage().close();
+            return new Recovered(null, state.lastSeq(), found.checkpoint(), state.lastTime(), contents, tables);
+        } catch (StartRefusedException e) {
+            return Recovered.not(e.getMessage(), tables);
+        } catch (IOException | RuntimeException e) { // no start either
+            return Recovered.not("it failed: " + e, tables);
         }
     }
 
@@ -195,6 +319,11 @@ public final class PowerLossMachine {
             return cut.usual(random).stream().map(LeftOver::new).toList();
         }
 
+        /** A random state with a torn sector ({@link PowerCut#tornSector}). */
+        public Optional<LeftOver> torn(Random random) {
+            return cut.tornSector(random).map(LeftOver::new);
+        }
+
         public LeftOver nothingKept() {
             return new LeftOver(cut.nothingKept());
         }
@@ -222,18 +351,23 @@ public final class PowerLossMachine {
             return state.what();
         }
 
+        /** The file with a torn sector, or null. */
+        public String torn() {
+            return state.torn();
+        }
+
+        public boolean oldBlocks() {
+            return state.oldBlocks();
+        }
+
         /** Starts the log on it, and closes it again. */
         public Recovered recover() {
-            try {
-                DurableLog found = open(state.disk(), settings, warning -> { });
-                List<Content> contents = contents(found.state().store());
-                found.stage().close();
-                return new Recovered(null, found.state().lastSeq(), contents);
-            } catch (StartRefusedException e) {
-                return new Recovered(e.getMessage(), 0, null);
-            } catch (IOException | RuntimeException e) { // no start either
-                return new Recovered("it failed: " + e, 0, null);
-            }
+            return PowerLossMachine.this.recover(state.disk());
+        }
+
+        /** What the tables that are left hold. */
+        public TablesAlone tables() throws IOException {
+            return TablesAlone.read(state.disk());
         }
 
         /** The machine after the power is back. */
@@ -250,7 +384,8 @@ public final class PowerLossMachine {
         }
     }
 
-    private static List<Content> contents(CommittedStore store) {
+    /** Everything in a store, expired or not. */
+    static List<Content> contents(CommittedStore store) {
         List<Content> contents = new ArrayList<>();
         store.forEach((key, found) -> {
             List<byte[]> list = null;
@@ -276,7 +411,7 @@ public final class PowerLossMachine {
             log.stage().start(new CommitListener() {
                 @Override
                 public void committedThrough(long seq) {
-                    disk.note(new Committed(seq));
+                    disk.note(new Committed(seq, log.stage().logInfo().durableSeq()));
                     listener.committedThrough(seq);
                 }
 

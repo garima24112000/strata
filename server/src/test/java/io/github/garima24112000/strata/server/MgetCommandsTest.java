@@ -181,7 +181,7 @@ class MgetCommandsTest {
             String[] mget = new String[count + 1];
             mget[0] = "MGET";
             Arrays.fill(mget, 1, mget.length, "k");
-            long liveBefore = liveHeap();
+            long liveBefore = TestServer.liveHeapWithoutClosedServers();
             big.send(mget);
             long overhead = t.server.config.replyOverhead();
             TestServer.await("the whole reply counted as output, as a long",

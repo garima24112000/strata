@@ -16,7 +16,7 @@ sealed interface DiskEvent {
     record Create(int file, String name) implements DiskEvent {
         @Override
         public String toString() {
-            return "create " + name;
+            return "create " + name + " (file " + file + ")";
         }
     }
 

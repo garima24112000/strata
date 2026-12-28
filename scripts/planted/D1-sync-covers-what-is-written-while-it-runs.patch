@@ -1,12 +1,12 @@
 diff --git a/faults/src/main/java/io/github/garima24112000/strata/faults/PowerCut.java b/faults/src/main/java/io/github/garima24112000/strata/faults/PowerCut.java
 --- a/faults/src/main/java/io/github/garima24112000/strata/faults/PowerCut.java
 +++ b/faults/src/main/java/io/github/garima24112000/strata/faults/PowerCut.java
-@@ -132,7 +132,7 @@ public final class PowerCut {
+@@ -158,7 +158,7 @@
              case DiskEvent.SyncBegan began -> { }
              case DiskEvent.SyncEnded ended -> {
                  if (ended.target() != DiskEvent.DIRECTORY) {
 -                    syncFile(files.get(ended.target()), ended.began(), ended.failed());
 +                    syncFile(files.get(ended.target()), at, ended.failed());
-                 } else if (!ended.failed()) {
-                     syncNames(ended.began(), at);
-                 }
+                 } else if (ended.failed()) {
+                     looseNames.replaceAll(loose -> loose.at() < ended.began() ? new NameChange(loose.at(), loose.change(), true) : loose);
+                 } else {

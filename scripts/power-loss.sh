@@ -7,8 +7,9 @@
 #   scripts/power-loss.sh --durability everysec   one level
 #
 # These are the runs of PowerLossTest and PowerLossRestartTest, which scripts/ci.sh makes a few of. They take turns: four loads, several
-# starts with crashes between them, and a failed sync; both connection layers. Every run has a new seed. The run with the real B of
-# 32 MiB is only in the test. Stops a level at its first failure and prints the seed. build/power-loss/<run>/ then has failure.txt, the
+# starts with crashes between them, and a failed sync; both connection layers. Most of them write many tables and delete log files. The
+# fourth load, and one in four of the others with restarts, have the memtables of the production server and write none. Every run has a
+# new seed. At everysec, a few runs with the real B of 32 MiB follow, with a total of their own. Stops a level at its first failure and prints the seed. build/power-loss/<run>/ then has failure.txt, the
 # history, and the files that the power failure left.
 #
 # Not part of scripts/ci.sh. Output: build/power-loss/<commit>-<time>/.

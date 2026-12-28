@@ -177,7 +177,7 @@ class LogStageTest extends CommitStageContract {
         assertEquals(6, recorder.failedFrom);
         assertEquals(2, log.warnings.size());
         assertTrue(log.warnings.get(0).contains("half of its limit"), log.warnings.get(0));
-        assertTrue(log.warnings.get(1).contains("--max-log-bytes") && log.warnings.get(1).contains("at seq 6"), log.warnings.get(1));
+        assertTrue(log.warnings.get(1).contains("--max-disk-bytes") && log.warnings.get(1).contains("at seq 6"), log.warnings.get(1));
 
         // A restart does not help.
         LogOnTestDisk next = new LogOnTestDisk(log.disk.afterPowerLoss(), LogKit.ONE_FILE, limit, UnaryOperator.identity());

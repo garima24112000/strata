@@ -1,0 +1,14 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/Manifest.java b/storage/src/main/java/io/github/garima24112000/strata/storage/Manifest.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/Manifest.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/Manifest.java
+@@ -139,9 +139,9 @@
+     void replaceIn(Directory directory) throws IOException {
+         try (StorageFile file = directory.create(TEMPORARY)) {
+             LogWriter.writeFully(file, encode(), 0);
++            directory.rename(TEMPORARY, NAME);
+             file.force(true);
+         }
+-        directory.rename(TEMPORARY, NAME);
+         directory.sync();
+     }
+ 

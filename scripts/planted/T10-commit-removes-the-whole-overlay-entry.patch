@@ -1,9 +1,8 @@
 diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-index b2f8d51..c7ee2a5 100644
 --- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
 +++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-@@ -1153,7 +1153,7 @@ public final class CommandExecutor implements AutoCloseable {
-             committed.apply(head); // never consults the clock (E-1)
+@@ -1316,7 +1316,7 @@
+             }
              for (Effect e : head.effects()) {
                  PendingValue latest = overlay.get(e.key());
 -                if (latest != null && latest.seq() == head.seq()) {

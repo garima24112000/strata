@@ -21,6 +21,7 @@ public final class LogOnTestDisk {
     static final long NO_LIMIT = Long.MAX_VALUE;
 
     private final LogLimits limits;
+    private final MemtableLimits memtables;
     /** Stands still, so a sync that is not asked for never comes; not used at the level {@code always}. */
     final ManualLogClock clock = new ManualLogClock();
 
@@ -30,17 +31,24 @@ public final class LogOnTestDisk {
     public final List<String> warnings = new CopyOnWriteArrayList<>();
     public final DurableLog log;
 
-    LogOnTestDisk(PowerLossDisk disk, LogSettings settings, long maxLogBytes, UnaryOperator<Directory> between)
+    LogOnTestDisk(PowerLossDisk disk, LogSettings settings, long maxDiskBytes, UnaryOperator<Directory> between)
             throws IOException {
-        this(disk, settings, LogLimits.of(LogLevel.ALWAYS, maxLogBytes), between);
+        this(disk, settings, LogLimits.of(LogLevel.ALWAYS, maxDiskBytes), between);
     }
 
     LogOnTestDisk(PowerLossDisk disk, LogSettings settings, LogLimits limits, UnaryOperator<Directory> between)
             throws IOException {
+        this(disk, settings, limits, null, between);
+    }
+
+    /** @param memtables null for none: then no tables are written */
+    LogOnTestDisk(PowerLossDisk disk, LogSettings settings, LogLimits limits, MemtableLimits memtables, UnaryOperator<Directory> between)
+            throws IOException {
         this.limits = limits;
+        this.memtables = memtables;
         this.disk = disk;
         this.gate = new GatedDisk(disk);
-        this.log = DurableLog.openIn(between.apply(gate), settings, limits, clock, StartState.empty(), warnings::add);
+        this.log = DurableLog.openIn(between.apply(gate), settings, limits, memtables, clock, StartState.empty(), warnings::add);
     }
 
     public static LogOnTestDisk create() throws IOException {
@@ -70,6 +78,15 @@ public final class LogOnTestDisk {
 
     static LogOnTestDisk create(LogLimits limits) throws IOException {
         return new LogOnTestDisk(new PowerLossDisk(), SMALL, limits, UnaryOperator.identity());
+    }
+
+    /** With memtables that are written into tables. */
+    static LogOnTestDisk create(LogLevel level, MemtableLimits memtables) throws IOException {
+        return new LogOnTestDisk(new PowerLossDisk(), SMALL, LogLimits.of(level, NO_LIMIT), memtables, UnaryOperator.identity());
+    }
+
+    Flusher flusher() {
+        return ((LogCommitStage) log.stage()).flusher();
     }
 
     /** Moves the time by which the log syncs, warns and stops. */
@@ -129,7 +146,7 @@ public final class LogOnTestDisk {
 
     /** Recovers what the disk holds now: after a power failure only what was synced, otherwise everything written. */
     public LogOnTestDisk restart(boolean powerFailure) throws IOException {
-        return new LogOnTestDisk(gate.between(powerFailure ? disk::afterPowerLoss : disk::afterProcessCrash), SMALL, limits,
+        return new LogOnTestDisk(gate.between(powerFailure ? disk::afterPowerLoss : disk::afterProcessCrash), SMALL, limits, memtables,
                 UnaryOperator.identity());
     }
 }

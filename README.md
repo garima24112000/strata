@@ -11,7 +11,8 @@ Section 6 added the write-ahead log ([ADR-004](docs/adr/004-write-ahead-log.md))
 [Section 6](docs/section-6.md) sums up what was built, checked and measured. Sections 1 to 5 are summed up in [Week 1](docs/week-1.md).
 Section 7 added a simulated disk that loses its power, and a checker that knows what each client was told ([ADR-005](docs/adr/005-power-loss-history-checker.md), [Section 7](docs/section-7.md)).
 [Guarantees](docs/guarantees.md) says what holds after a crash of the process, a power failure, a failed write or sync, a stalled disk and a damaged log, each with its test. The entries for a power failure rest on simulation only, and hold only if
-the disk honours fsync: no real power was cut, and the second opinion planned with LazyFS has not been run.
+the disk honours fsync: no real power was cut. A second opinion, the real server on LazyFS, agrees within its limits.
+Section 8 writes committed data into sorted table files in the background and deletes the log files they cover ([ADR-011](docs/adr/011-flush-manifest-checkpoint.md), [Section 8](docs/section-8.md)). All data still has to fit in memory, tables are not merged yet, and a start reads all of them.
 Section 5 added lists, hashes, `INFO`, `DBSIZE` and the client suites ([ADR-010](docs/adr/010-lists-hashes.md)). No measured case became slower, and no large
 read or pop holds up another client longer than Redis does.
 Section 4 added time and expiry, counters, `MGET`, and `MSET` as one write
@@ -36,7 +37,7 @@ answered write is still there (`CrashHarnessTest`). It is tested with
 compatibility.md. Array replies are streamed element by element, so a reply larger than the heap
 (an `MGET` naming one 64 MiB value 40 times) is written without being held whole. An `MSET` is one
 write: no reader sees part of it, and a failed commit leaves none of it. A push or a pop stages only what it changes, whatever the list's length, and popped elements are
-sent only after the pop is committed. Planted bugs (144 so far)
+sent only after the pop is committed. Planted bugs (175 so far)
 are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
 about performance, and about durability only what [guarantees.md](docs/guarantees.md) says.
 
@@ -54,7 +55,7 @@ It listens on `127.0.0.1:6380` by default, so it does not clash with a local Red
 the event-loop connection layer unless `--server threads` is given; it logs which at start. The log is in the directory `--dir` names, by default `strata-data` in the working directory (with `./gradlew :server:run`, that is `server/`);
 the server creates it, recovers it before it listens, and refuses to start if another server uses it. `--durability everysec` answers a write once it is
 written to the log and syncs about once a second; a power failure can then lose acknowledged writes, at most 32 MiB of log ([guarantees](docs/guarantees.md)), and when the disk stalls new writes wait (ADR-004, section 6). `--durability none` saves nothing and warns
-about it. Nothing in the log is ever deleted yet: at `--max-log-bytes` (8 GiB) the server accepts no more writes. `--bind ADDRESS` listens elsewhere and logs a warning:
+about it. At both levels the server also writes its data into sorted tables in the background and then deletes the log files they cover. **Tables are not merged yet: old versions of a key in them are never removed.** So a server that keeps overwriting the same few keys fills its disk limit too: when log and tables together reach `--max-disk-bytes` (8 GiB) it becomes read-only, and a restart usually does not help. Then start it with a higher limit. Merging tables comes in Section 11. `--bind ADDRESS` listens elsewhere and logs a warning:
 there is no authentication and no TLS. Stop it with Ctrl-C; replies to commands already received
 are sent first.
 
@@ -162,7 +163,7 @@ order of the writes. `scripts/ci.sh` runs 10 such kills for each level; the long
 ([ADR-005](docs/adr/005-power-loss-history-checker.md)). `scripts/ci.sh` makes a few of these runs at each level and on both connection layers; 1,000 at each level
 (`--runs 1000`) must pass before a section that changes the log closes. A failure keeps the history of the run, the disk's files and an explanation.
 
-`scripts/lazyfs.sh` runs the crash harness on LazyFS, a file system for Linux that forgets what was not synced. It needs Docker, already running, and never starts it. By hand only. **It has not been run on LazyFS yet.**
+`scripts/lazyfs.sh` runs the crash harness on LazyFS, a file system for Linux that forgets what was not synced. It needs Docker, already running, and never starts it. By hand only. Last run in step 8.9; what it can and cannot show is in [Guarantees](docs/guarantees.md).
 
 `scripts/clients.sh` tests the server with redis-py, a Python client library, on both connection layers. The
 packages are pinned with hashes and installed once into `build/clients/`. `scripts/clients.sh --upstream` runs
@@ -344,6 +345,7 @@ piece 2: 3 bytes 'K\x0d\x0a'
 - [Week 1](docs/week-1.md): what Sections 1 to 5 built, what was measured, and what is missing
 - [Section 6](docs/section-6.md): the write-ahead log: what was built, checked and measured, and what is missing
 - [Section 7](docs/section-7.md): power loss and the history checker: what was built, checked and found, and what is missing
+- [Section 8](docs/section-8.md): flush, manifest and checkpoint: what was built, checked, measured and found, and what is missing
 - [Guarantees](docs/guarantees.md): what holds after each failure type
 - [Compatibility](docs/compatibility.md): supported command subset
 - [Architecture decision records](docs/adr/README.md)

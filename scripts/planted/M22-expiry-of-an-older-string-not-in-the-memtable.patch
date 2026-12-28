@@ -1,0 +1,16 @@
+diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/Memtable.java b/engine/src/main/java/io/github/garima24112000/strata/engine/Memtable.java
+--- a/engine/src/main/java/io/github/garima24112000/strata/engine/Memtable.java
++++ b/engine/src/main/java/io/github/garima24112000/strata/engine/Memtable.java
+@@ -170,7 +170,11 @@
+                 case Effect.Put p -> put(p.key(), new StringEntry(seq, p.value(), p.at()));
+                 case Effect.Delete d -> put(d.key(), new DeletedEntry(seq));
+                 // The value may be in an older table only: the entry must not need it (ADR-011, section 3).
+-                case Effect.Expire x -> put(x.key(), new StringEntry(seq, committed.find(x.key()).value(), x.at()));
++                case Effect.Expire x -> {
++                    if (entries.get(x.key()) instanceof StringEntry s) {
++                        put(x.key(), new StringEntry(seq, s.value(), x.at()));
++                    }
++                }
+                 case Effect.ListWrite w -> {
+                     ListEntry list;
+                     if (entries.get(w.key()) instanceof ListEntry e && e.header.generation() == w.header().generation()) {

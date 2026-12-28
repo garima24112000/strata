@@ -1,5 +1,6 @@
 package io.github.garima24112000.strata.faults;
 
+import io.github.garima24112000.strata.faults.RecordingDisk.Kind;
 import io.github.garima24112000.strata.storage.Directory;
 import io.github.garima24112000.strata.storage.StorageFile;
 import java.io.IOException;
@@ -43,6 +44,7 @@ public final class FailingDisk implements Directory {
     private final CountDownLatch stallEnded = new CountDownLatch(1);
     private final AtomicInteger calls = new AtomicInteger();
     private volatile boolean stopped;
+    private volatile String failed;
 
     /** @param faultAt the number of the call that goes wrong, from 1; 0 for none */
     public FailingDisk(Directory disk, int faultAt, Fault fault) {
@@ -56,6 +58,11 @@ public final class FailingDisk implements Directory {
         return calls.get();
     }
 
+    /** What failed with {@link Fault#ERROR}: the kind of the call and the file; null before. */
+    public String failedCall() {
+        return failed;
+    }
+
     /** Waits until the chosen call has begun to stall. */
     public void awaitStall() throws InterruptedException {
         stallReached.await();
@@ -66,7 +73,8 @@ public final class FailingDisk implements Directory {
     }
 
     /** Counts a call; returns true if it is a write that must be cut in half. */
-    private boolean next(boolean write) throws IOException {
+    private boolean next(Kind kind, String name) throws IOException {
+        boolean write = kind == Kind.WRITE;
         if (stopped) {
             throw new ProcessStopped();
         }
@@ -75,7 +83,10 @@ public final class FailingDisk implements Directory {
             return false;
         }
         switch (fault) {
-            case ERROR -> throw new IOException("injected: call " + call + " failed");
+            case ERROR -> {
+                failed = (kind + " " + name).strip();
+                throw new IOException("injected: call " + call + " failed: " + failed);
+            }
             case STALL -> {
                 stallReached.countDown();
                 try {
@@ -111,30 +122,30 @@ public final class FailingDisk implements Directory {
 
     @Override
     public StorageFile create(String name) throws IOException {
-        next(false);
-        return new FailingFile(disk.create(name));
+        next(Kind.CREATE, name);
+        return new FailingFile(name, disk.create(name));
     }
 
     @Override
     public StorageFile open(String name) throws IOException {
-        return new FailingFile(disk.open(name));
+        return new FailingFile(name, disk.open(name));
     }
 
     @Override
     public void rename(String from, String to) throws IOException {
-        next(false);
+        next(Kind.RENAME, to);
         disk.rename(from, to);
     }
 
     @Override
     public void delete(String name) throws IOException {
-        next(false);
+        next(Kind.DELETE, name);
         disk.delete(name);
     }
 
     @Override
     public void sync() throws IOException {
-        next(false);
+        next(Kind.SYNC_DIRECTORY, "");
         disk.sync();
     }
 
@@ -149,15 +160,17 @@ public final class FailingDisk implements Directory {
     }
 
     private final class FailingFile implements StorageFile {
+        private final String name;
         private final StorageFile file;
 
-        private FailingFile(StorageFile file) {
+        private FailingFile(String name, StorageFile file) {
+            this.name = name;
             this.file = file;
         }
 
         @Override
         public int write(ByteBuffer source, long position) throws IOException {
-            if (!next(true)) {
+            if (!next(Kind.WRITE, name)) {
                 return file.write(source, position);
             }
             int length = source.remaining() / 2;
@@ -179,7 +192,7 @@ public final class FailingDisk implements Directory {
 
         @Override
         public void force(boolean metadata) throws IOException {
-            next(false);
+            next(Kind.FORCE, name);
             file.force(metadata);
         }
 

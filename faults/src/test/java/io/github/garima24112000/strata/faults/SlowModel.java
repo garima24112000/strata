@@ -12,10 +12,10 @@ import java.util.TreeSet;
 
 /**
  * The table of ADR-005, section 1, written down a second time, in another way and without a thought for speed: every question is
- * answered by going through all calls again from the first one. It knows no failed syncs and no torn sectors.
+ * answered by going through all calls again from the first one. It knows no failed syncs of files and no torn sectors.
  *
  * <p>Its idea: a sector is as the system showed it at some moment since the last sync of the file began, and a set of changed names
- * is any choice among those since the last sync of the directory began.
+ * is any choice among those since the last sync of the directory began, and those that a failed sync of the directory should have saved.
  */
 final class SlowModel {
     private static final int SECTOR = 512;
@@ -52,6 +52,10 @@ final class SlowModel {
         calls.add(new Call('e', file, 0, null, null, null, began));
     }
 
+    void directorySyncFailed(int began) {
+        calls.add(new Call('x', -1, 0, null, null, null, began));
+    }
+
     /** What the system showed of a file after the first {@code n} calls. */
     private byte[] shown(int file, int n) {
         byte[] bytes = new byte[0];
@@ -73,12 +77,40 @@ final class SlowModel {
         return "crd".indexOf(calls.get(i).kind) >= 0;
     }
 
-    private Map<String, Integer> names(Set<Integer> kept) {
+    /** The changes of names that failed syncs of the first {@code n} calls should have saved. No later sync saves them. */
+    private Set<Integer> lost(int n) {
+        Set<Integer> lost = new TreeSet<>();
+        for (int i = 0; i < n; i++) {
+            if (calls.get(i).kind == 'x') {
+                lost.addAll(nameCalls(safe(-1, i), calls.get(i).began));
+            }
+        }
+        return lost;
+    }
+
+    /** All that the names can be if the power fails after {@code n} calls. */
+    private Set<Map<String, Integer>> choices(int n) {
+        Set<Integer> sure = nameCalls(0, safe(-1, n));
+        sure.removeAll(lost(n));
+        Set<Integer> open = nameCalls(0, n);
+        open.removeAll(sure);
+        Set<Map<String, Integer>> choices = new HashSet<>();
+        for (Set<Integer> kept : subsets(List.copyOf(open))) {
+            kept.addAll(sure);
+            choices.add(names(kept, sure));
+        }
+        return choices;
+    }
+
+    /** @param sure what these have removed is gone, whichever file it was */
+    private Map<String, Integer> names(Set<Integer> kept, Set<Integer> sure) {
         Map<String, Integer> names = new TreeMap<>();
         for (int i = 0; i < calls.size(); i++) {
             Call call = calls.get(i);
             if (kept.contains(i)) {
-                if (call.kind != 'c') {
+                if (call.kind != 'c' && sure.contains(i)) {
+                    names.remove(call.name);
+                } else if (call.kind != 'c') {
                     names.remove(call.name, call.file);
                 }
                 if (call.kind != 'd') {
@@ -102,9 +134,7 @@ final class SlowModel {
     Set<Map<String, ByteBuffer>> all() {
         int now = calls.size();
         Set<Map<String, ByteBuffer>> states = new HashSet<>();
-        for (Set<Integer> loose : subsets(List.copyOf(nameCalls(safe(-1, now), now)))) {
-            loose.addAll(nameCalls(0, safe(-1, now)));
-            Map<String, Integer> names = names(loose);
+        for (Map<String, Integer> names : choices(now)) {
             for (boolean oldBlocks : new boolean[] {false, true}) {
                 List<Map<String, ByteBuffer>> built = List.of(new TreeMap<>());
                 for (Map.Entry<String, Integer> name : names.entrySet()) {
@@ -208,11 +238,10 @@ final class SlowModel {
         }
         for (int end = 0; end < calls.size(); end++) {
             if (calls.get(end).kind == 'e' && calls.get(end).file == -1) {
-                Set<Integer> before = nameCalls(0, safe(-1, end + 1));
+                Set<Integer> before = nameCalls(0, end);
                 boolean created = before.stream().anyMatch(i -> calls.get(i).kind == 'c' && calls.get(i).file == file);
-                boolean mentionedSince = nameCalls(safe(-1, end + 1), end).stream().anyMatch(i -> calls.get(i).file == file);
-                if (created && !mentionedSince && !names(before).containsValue(file)
-                        && !names(nameCalls(0, end)).containsValue(file)) {
+                if (created && !names(before, Set.of()).containsValue(file)
+                        && choices(end + 1).stream().noneMatch(names -> names.containsValue(file))) {
                     return end;
                 }
             }

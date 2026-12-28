@@ -4,6 +4,7 @@ import io.github.garima24112000.strata.engine.CommitStage;
 import io.github.garima24112000.strata.engine.DurableLog;
 import io.github.garima24112000.strata.engine.ImmediateCommitStage;
 import io.github.garima24112000.strata.engine.LogLevel;
+import io.github.garima24112000.strata.engine.MemtableLimits;
 import io.github.garima24112000.strata.engine.StartState;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -25,8 +26,8 @@ import java.util.stream.Collectors;
  */
 public final class Main {
     static final String USAGE = "usage: strata [--port N] [--bind ADDRESS] [--server threads|event-loop] [--dir PATH] "
-            + "[--durability always|everysec|none] [--max-log-bytes N]   (defaults: --dir strata-data --durability always "
-            + "--max-log-bytes " + Persistence.DEFAULT.maxLogBytes()
+            + "[--durability always|everysec|none] [--max-disk-bytes N]   (defaults: --dir strata-data --durability always "
+            + "--max-disk-bytes " + Persistence.DEFAULT.maxDiskBytes()
             + " --port 6380 --bind 127.0.0.1 --server event-loop)";
     static final String NOT_PERSISTED = "NOTHING IS SAVED: the server runs with --durability none, so every write is lost "
             + "when it stops";
@@ -67,7 +68,22 @@ public final class Main {
         return start(config, log, onFatal, ReplyObserver.NONE);
     }
 
+    /** Opens the log of a server; tests put something between it and the disk. */
+    interface LogOpener {
+        DurableLog open(Persistence persistence, ServerLog log) throws IOException;
+    }
+
+    private static DurableLog openLog(Persistence persistence, ServerLog log) throws IOException {
+        return DurableLog.open(persistence.directory(), level(persistence.durability()), persistence.maxDiskBytes(),
+                persistence.segmentBytes(), MemtableLimits.DEFAULT, log::info, log::warn);
+    }
+
     static StrataServer start(ServerConfig config, ServerLog log, Consumer<Throwable> onFatal, ReplyObserver observer)
+            throws IOException {
+        return start(config, log, onFatal, observer, Main::openLog);
+    }
+
+    static StrataServer start(ServerConfig config, ServerLog log, Consumer<Throwable> onFatal, ReplyObserver observer, LogOpener opener)
             throws IOException {
         Persistence persistence = config.persistence();
         CommitStage stage;
@@ -77,9 +93,7 @@ public final class Main {
             stage = new ImmediateCommitStage();
             state = StartState.empty();
         } else {
-            DurableLog recovered =
-                    DurableLog.open(persistence.directory(), level(persistence.durability()), persistence.maxLogBytes(),
-                            persistence.segmentBytes(), log::info, log::warn);
+            DurableLog recovered = opener.open(persistence, log);
             stage = recovered.stage();
             state = recovered.state();
         }
@@ -130,9 +144,9 @@ public final class Main {
                 }
                 case "--durability" ->
                         config = config.withPersistence(config.persistence().withDurability(durability(value)));
-                case "--max-log-bytes" -> {
+                case "--max-disk-bytes" -> {
                     try {
-                        config = config.withPersistence(config.persistence().withMaxLogBytes(Long.parseLong(value)));
+                        config = config.withPersistence(config.persistence().withMaxDiskBytes(Long.parseLong(value)));
                     } catch (NumberFormatException e) {
                         throw new IllegalArgumentException("not a number of bytes: " + value);
                     }

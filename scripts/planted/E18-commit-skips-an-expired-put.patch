@@ -1,8 +1,7 @@
 diff --git a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-index b2f8d51..c9715af 100644
 --- a/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
 +++ b/engine/src/main/java/io/github/garima24112000/strata/engine/CommandExecutor.java
-@@ -1150,7 +1150,11 @@ public final class CommandExecutor implements AutoCloseable {
+@@ -1306,7 +1306,11 @@
          while ((head = pendingLog.peekFirst()) != null && head.seq() <= seq) {
              pendingLog.removeFirst();
              ticketSettled(pendingTickets.removeFirst());
@@ -12,6 +11,6 @@ index b2f8d51..c9715af 100644
 +            if (!kept.isEmpty()) {
 +                committed.apply(new CommitRecord(head.seq(), head.time(), kept, head.bytes())); // skips a Put that has already expired
 +            }
-             for (Effect e : head.effects()) {
-                 PendingValue latest = overlay.get(e.key());
-                 if (latest != null && latest.seq() == head.seq()) {
+             if (memtables != null) {
+                 memtables.apply(head); // at the commit, never at the execution: a write that fails is in none (ADR-011, section 2)
+                 if (memtables.mustFreeze()) {

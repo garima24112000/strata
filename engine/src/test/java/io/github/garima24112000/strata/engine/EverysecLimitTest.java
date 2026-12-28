@@ -164,7 +164,7 @@ class EverysecLimitTest {
         submit(put(2, 100));
         recorder.awaitCommitted(2);
         assertEquals(new LogInfo(LogLevel.EVERYSEC, 0, size(put(1, 100)) * 2, size(put(1, 100)) * 2, 999, 999, false,
-                LogKit.HEADER + size(put(1, 100)) * 2, 1), log.info());
+                LogKit.HEADER + size(put(1, 100)) * 2, 1, 0, 0, 0, 0, false), log.info());
         log.advance(Duration.ofMillis(1));
         await("the sync", () -> log.info().durableSeq() == 2);
         assertEquals(0, log.info().unsyncedBytes());

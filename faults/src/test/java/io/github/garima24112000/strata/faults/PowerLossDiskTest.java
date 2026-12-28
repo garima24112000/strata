@@ -258,6 +258,39 @@ class PowerLossDiskTest {
         assertEquals(Set.of("", "f=s10", "g=", "h=", "f=s10, g=", "f=s10, h=", "g=, h=", "f=s10, g=, h="), allNow());
     }
 
+    /** A later sync succeeds and says nothing about them (ADR-011, section 9). */
+    @Test
+    void changesOfNamesThatAFailedSyncLostStayLooseForGood() throws IOException {
+        syncedFile("old", 10);
+        disk.create("new");
+        disk.delete("old");
+        disk.failDirectorySyncs(1);
+        assertThrows(IOException.class, disk::sync);
+        disk.create("later");
+        disk.sync();
+        assertEquals(Set.of("later=", "later=, new=", "later=, old=s10", "later=, new=, old=s10"), allNow());
+        assertEquals(List.of("later", "new"), disk.list(), "the system shows them");
+    }
+
+    @Test
+    void aNewerSyncedChangeOfANameEndsTheDoubt() throws IOException {
+        syncedFile("f", 10);
+        for (char with = 'a'; with <= 'b'; with++) {
+            StorageFile copy = disk.create("f.tmp");
+            write(copy, 0, with, 10);
+            copy.force(true);
+            disk.rename("f.tmp", "f");
+            if (with == 'a') {
+                disk.failDirectorySyncs(1);
+                assertThrows(IOException.class, disk::sync);
+                disk.sync();
+                assertEquals(Set.of("f=s10", "f=s10, f.tmp=a10", "f=a10"), allNow(), "still the old file or the new one");
+            }
+        }
+        disk.sync();
+        assertEquals(Set.of("f=b10"), allNow());
+    }
+
     @Test
     void aChangeOfANameDuringTheSyncOfTheDirectoryIsNotCovered() throws IOException {
         disk.create("f");

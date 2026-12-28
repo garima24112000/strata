@@ -1,0 +1,27 @@
+diff --git a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
+--- a/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
++++ b/storage/src/main/java/io/github/garima24112000/strata/storage/WriteAheadLog.java
+@@ -74,6 +74,23 @@
+         List<Segment> segments = readHeaders(logs.subList(begin, logs.size()), manifest);
+         List<String> leftovers = logs.subList(0, begin); // the tables hold all that is in them; never read
+ 
++        for (String name : tables.reversed()) {
++            if (manifest == null || manifest.tables().stream().noneMatch(listed -> listed.name().equals(name))) {
++                try (StorageFile file = directory.open(name)) {
++                    byte[] start = new byte[TableFormat.HEADER_BYTES];
++                    SegmentReader.readFully(file, ByteBuffer.wrap(start), 0);
++                    TableHeader header = TableHeader.decode(name, start);
++                    byte[] end = new byte[TableFormat.FOOTER_BYTES];
++                    long at = file.size() - end.length;
++                    SegmentReader.readFully(file, ByteBuffer.wrap(end), at);
++                    TableFooter footer = TableFooter.decode(name, header, at, end);
++                    TableReader.read(directory, header.logId(), new ListedTable(header.number(), file.size(), footer.minSeq(), footer.maxSeq(),
++                            header.fileValue(), ByteBuffer.wrap(end).getInt(TableFooter.CHECKSUM_AT)), handler::entry);
++                } catch (IOException | RuntimeException e) {
++                    continue; // not a whole table
++                }
++            }
++        }
+         if (manifest != null) { // the newest first
+             for (ListedTable table : manifest.tables().reversed()) {
+                 TableReader.read(directory, manifest.logId(), table, handler::entry);

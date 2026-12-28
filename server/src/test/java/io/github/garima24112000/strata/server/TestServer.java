@@ -8,6 +8,7 @@ import io.github.garima24112000.strata.engine.ControllableCommitStage;
 import io.github.garima24112000.strata.engine.ManualClock;
 import io.github.garima24112000.strata.engine.StoreView;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -41,6 +42,9 @@ final class TestServer implements AutoCloseable {
         }
         return Main.layer(value);
     }
+
+    /** The closed servers of this JVM and their stages, until they are collected. */
+    private static final List<WeakReference<Object>> CLOSED = new CopyOnWriteArrayList<>();
 
     final StrataServer server;
     final ControllableCommitStage stage;
@@ -114,6 +118,23 @@ final class TestServer implements AutoCloseable {
         }
     }
 
+    /**
+     * The heap in use after a full collection, once no closed test server is left in it: the first
+     * reading of a test that measures growth. Joining a server's threads is not enough. For a moment
+     * after {@code Thread.join} returns, the JVM still refers to the ended thread, and through its task
+     * to everything the server held (journal, 2026-12-27).
+     */
+    static long liveHeapWithoutClosedServers() {
+        await("every closed test server collected", () -> {
+            System.gc();
+            CLOSED.removeIf(c -> c.get() == null);
+            return CLOSED.isEmpty();
+        });
+        Runtime r = Runtime.getRuntime();
+        System.gc();
+        return r.totalMemory() - r.freeMemory();
+    }
+
     /** The one registered connection, waiting until the server has registered it. */
     Connection onlyConnection() {
         await("one connection registered", () -> server.connections().size() == 1);
@@ -169,6 +190,8 @@ final class TestServer implements AutoCloseable {
             }
         } finally {
             server.close();
+            CLOSED.add(new WeakReference<>(server));
+            CLOSED.add(new WeakReference<>(stage));
         }
         if (!expectFatal) {
             assertTrue(server.creditSnapshot().idle(), "credits after shutdown: " + server.creditSnapshot());

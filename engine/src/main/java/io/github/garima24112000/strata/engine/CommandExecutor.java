@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -104,6 +105,8 @@ public final class CommandExecutor implements AutoCloseable {
 
     // Store state: executor thread only.
     private final CommittedStore committed;
+    /** The committed changes that are in no table yet (ADR-011, section 1), or null if none are kept. */
+    private final Memtables memtables;
     private final ArrayDeque<CommitRecord> pendingLog = new ArrayDeque<>();
     /** The ticket of each write in the pending log, in the same order. */
     private final ArrayDeque<Ticket> pendingTickets = new ArrayDeque<>();
@@ -202,6 +205,7 @@ public final class CommandExecutor implements AutoCloseable {
         this.random = new SplittableRandom(settings.seed());
         this.nextIdleSliceNanos = System.nanoTime() + settings.idleTick().toNanos();
         this.committed = start.store();
+        this.memtables = start.memtables();
         this.keys = committed.size();
         this.lastAssigned = start.lastSeq();
         this.commitPoint = start.lastSeq();
@@ -272,6 +276,11 @@ public final class CommandExecutor implements AutoCloseable {
             }
             return done;
         });
+    }
+
+    /** As {@link #call}, with the memtables too; null if none are kept. For tests. */
+    <T> CompletableFuture<T> callWithMemtables(BiFunction<StoreView, Memtables, T> task) {
+        return call(v -> task.apply(v, memtables));
     }
 
     /**
@@ -831,7 +840,8 @@ public final class CommandExecutor implements AutoCloseable {
     /** ADR-010, section 7: what {@code INFO} may show of the engine; keys in committed state only. */
     private EngineInfo engineInfo() {
         return new EngineInfo(lastAssigned, commitPoint, pendingLog.size(), failurePoint, committed.size(),
-                committed.volatileCount(), lazilyRemoved + removedBySlices, commandsProcessed);
+                committed.volatileCount(), lazilyRemoved + removedBySlices, commandsProcessed,
+                memtables == null ? 0 : memtables.charge());
     }
 
     /** ADR-009, section 5: the expiry is checked before the condition, as in Redis. */
@@ -1297,6 +1307,14 @@ public final class CommandExecutor implements AutoCloseable {
             pendingLog.removeFirst();
             ticketSettled(pendingTickets.removeFirst());
             committed.apply(head); // never consults the clock (E-1)
+            if (memtables != null) {
+                memtables.apply(head); // at the commit, never at the execution: a write that fails is in none (ADR-011, section 2)
+                if (memtables.mustFreeze()) {
+                    // The next record to be applied, if there is one, has the lowest time of all that follow (ADR-009, E-5).
+                    CommitRecord next = pendingLog.peekFirst();
+                    memtables.freeze(next == null ? now : next.time());
+                }
+            }
             for (Effect e : head.effects()) {
                 PendingValue latest = overlay.get(e.key());
                 if (latest != null && latest.seq() == head.seq()) {

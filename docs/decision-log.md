@@ -21,6 +21,9 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 | What eviction means for data already in SSTables. | Step 12.1 |
 | The plan's Day 15 asks for one profiled optimization; its completion checklist asks for three. Which applies. | Step 15.2 |
 | What a write does when its effect depends on data that is only on disk (`INCR`, `SET NX`, `HSET`; ADR-010, section 1). | Section 9's design, before cache-miss reads are built |
+| How `DBSIZE` counts once finding out whether a key exists can take a disk read (moved from Section 8; [ADR-011](adr/011-flush-manifest-checkpoint.md), section 8). | Section 9's design |
+| Whether an `EXPIRE` of a string that is only on disk reads its value for the memtable, or stores the expiry alone (ADR-011, section 3). | Section 9's design |
+| What limits the disk once compaction deletes tables (ADR-011, section 9). | Section 11's design |
 | Whether the leader lease needs a majority to confirm each write, or only to confirm the leader (lease renewal) (ADR-006; B6). | Step 18.1 |
 
 ## Entries
@@ -809,3 +812,99 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 ### 2026-12-24 · Step 7.4 · How much the power-loss runs cover
 - Decision (owner, 2026-12-24): the run with the real B of 32 MiB is made on one connection layer only, because B belongs to the log. `scripts/power-loss.sh` runs 1,000 times at each level before a section closes; its default stays 60.
 - Why: the limit is enforced below the connections, and the runs with a small B use both layers.
+
+### 2026-12-25 · Step 8.1 · Design of the flush, the manifest and the checkpoint (proposed)
+- Decision: [ADR-011](adr/011-flush-manifest-checkpoint.md) is written, with the status "Proposed". Nothing in it holds before it is accepted, and no code changed in this step.
+- Moved: how `DBSIZE` counts (step 5.4 left it to Section 8) goes to Section 9's design. In Section 8 all data stays in memory, so the lookup never reads the disk. What it will cost depends on Section 9's bloom filters and on its rule for writes that need
+  data from the disk.
+- Answered there, if accepted: the form of element seqs in the memtable (one for each push; step 5.3), old blocks in tables (the sync order is enough, a value for each file is kept as detection; ADR-005, question 2), and the 8 GiB cap (it counts log and tables until
+  compaction exists).
+- Found while designing, both between accepted ADRs, and open until ADR-011 is accepted:
+  1. ADR-004, section 2, says that deleting log files oldest first leaves no gap. On the disk of ADR-005 it can. A throwaway program on the simulated disk showed it: of six files, five deleted, the first and the last were left.
+  2. ADR-009 has the checkpoint store the highest record time. That is too low for the clock after a restart if a flush has dropped an entry that expired after the last record.
+- Alternatives considered: in ADR-011, for each choice.
+
+### 2026-12-25 · Step 8.2 · ADR-011 is accepted
+- Decision (owner, 2026-12-25): ADR-011 accepted ([flush, manifest and checkpoint](adr/011-flush-manifest-checkpoint.md)), with all its recommendations.
+- That includes the answers to the two problems found in step 8.1: deleting log files can leave gaps, and the chain rule handles them; and the manifest stores a clock floor.
+- Added to its section 7, step 5: when the chain's first file starts at K + 1, the record at K is not in the log, and the first file's time floor is checked against the manifest's time of K instead.
+- ADR-004 and ADR-009 are amended in the steps that build each change, not now.
+
+### 2026-12-25 · Step 8.2 · Details of the table and manifest files
+- Decision: an entry of 4 KiB or more has a block of its own, so an open block is closed before it; the 4 KiB are counted without the checksum. ADR-011, section 3, could be read in two ways; now it says this.
+- The writer checks order, seq range and headers by the same code as the reader, and refuses a wrong entry. So a mistake in a flush shows when the table is written, not at the next start.
+- A manifest is also refused if its checksum is right but its tables do not join from 1 to K (T-2), list a number twice, or reach the next table number.
+- A wrong table or manifest is reported with file and offset (`DamagedFileException`). A newer version is named before any other check, because it may change everything behind the version.
+- The classes are visible only inside `storage` until the step that uses them. The server's behaviour has not changed.
+- The two stored examples (`table-v1.hex`, `manifest-v1.hex`) come from a separate program, like the log's.
+- Alternatives considered: a reader that trusts a right checksum (a bug in the writer would then be read as data).
+
+### 2026-12-26 · Step 8.3 · Details of the memtables
+- Decision: the server runs without memtables until step 8.4. They are a setting of the executor (`ExecutorSettings.withMemtables`), off by default. Nothing writes them into tables yet, so frozen ones would pile up until the heap is full.
+  At `--durability none` there will be none in any case (ADR-011, section 2).
+- A record is added to the memtable right after the in-memory map has applied it. The map has then checked that the record fits, and an `EXPIRE` of a string finds its value there.
+- An entry is charged for its key and value although the in-memory map usually shares them (ADR-011, section 1): after an overwrite the memtable is the last one that holds them.
+- The log bytes of a memtable are computed again at the commit, from the same code that sizes the log record. The log thread does not report them, so the freeze needs nothing from another thread.
+- Left for step 8.4: a frozen memtable will also have to keep the time of its last record and the time its expired entries were compared with (ADR-011, sections 3 and 7).
+- Alternatives considered: memtables on in the server at once (a server that overwrites keys would run out of heap); keeping the runs of a list in an array list (more heap for the many lists with a single push).
+
+### 2026-12-26 · Step 8.4 · The memtable stays a hash map beside the in-memory map
+- Decision (owner, 2026-12-26): the design of ADR-011, section 1, stays, after a third measurement (results log, e3b6b8a).
+- Why: the whole server loses 5.1% (`SET`), 4.3% (`RPUSH`) and 8.7% (`HSET`), all under ADR-001's limit of 10%. The executor alone loses more, about 20% for `SET` and 13% for `HSET`, but it is not what limits the server.
+- The machine was on battery with a browser open. In the part for the executor alone so many runs were disturbed that the script calls it not measured; the decision rests on the whole server's numbers.
+- `HSET` is close to the limit: it is measured again in step 8.9.
+- A candidate for Section 15, because of the executor's cost: a list of changes that the executor only appends to and the background thread sorts, instead of a second map.
+- Alternatives considered: building that list now (it also has to find replaced entries, for the charge and for the size of a table, so it needs a design of its own).
+
+### 2026-12-26 · Step 8.4 · Details of the flush and of the start
+- Decision: memtables are no longer a setting of the executor. They come out of the start (`StartState`), because its replay fills the first one, and `DurableLog.open` gets their limits. The server passes none until the gate exists (step 8.6), so it writes no tables. It would read tables that are there.
+- The installer replaces the manifest in one go (ADR-011, section 6, steps 4 to 7); a stop is looked at before steps 1 to 4 only.
+- What a flush may drop is decided by one time for each memtable: the time of the first record behind it, or the executor's time if there is none (ADR-009, E-5).
+- A start with memtables freezes what it replayed at most once, after the replay, however large it is. A long log from before the tables becomes one table.
+- The start reads only the chain of log files already now, although no file is deleted before step 8.5. Files before it are counted, not read.
+- Half of the power-loss runs of the server write tables, half do not, because the server that ships does not yet.
+- The history checker lets an entry be missing after a restart if it has expired at the time the server starts with. An entry that is there must be right, expired or not.
+- Alternatives considered: replacing the manifest by separate steps with a stop between them (a half-made manifest helps nobody, and the table is complete); keeping the memtables in `ExecutorSettings` (the replay's memtable would need a way around it).
+
+### 2026-12-26 · Step 8.5 · Who deletes log files, and what a failed directory sync means
+- Decision: the thread that installed a manifest deletes the log files behind it, before the next install. No thread of its own, no timer.
+- Every sync of the directory goes through one guard (`GuardedDirectory`). The first failure is final for the log thread and for the flushes, at once and not only after the commit stage has reported it.
+- After any failure no log file is deleted. The next start does it, behind a manifest that it has written again.
+- `INFO`'s size of the log no longer counts leftover files: a start deletes them.
+- The simulated disk can now fail a sync of the directory. The changes of names that it should have saved stay uncertain until a newer change of the same name is synced.
+- The crash tests no longer compare with a replay of the whole log, which is gone. They compare with the client's commands, run once more on a server without a disk.
+- Alternatives considered: only a flag that the installer looks at before it deletes (the failed sync of a flush could still make a new log file look safe); deleting on the log thread (its writes would wait for it).
+
+### 2026-12-26 · Step 8.6 · The gate, the disk limit, and memtables on by default
+- Decision: the real server writes tables at `always` and `everysec`, with 64 MiB, 256 MiB, 2 threads and at most 2 waiting memtables. At `none` there are none. There is no option for these numbers.
+- A full memtable is frozen only when fewer than 2 wait. Until then it stays the active one, and the log thread waits before its next record.
+- A stop or a failure opens the gate, because nothing is installed after either.
+- `--max-log-bytes` is now `--max-disk-bytes` and counts log files and tables. The old name is not accepted: nothing has been released.
+- A warning about flushes is separate from the one about the log's disk, and so is its field in `INFO` (`flush_stalled`): the log's disk can be fine while flushes are slow.
+- Alternatives considered: freezing a third memtable and closing the gate then (one more waits than the ADR says); keeping the gate closed during a stop (the log thread would wait until the stop's limit, and accepted writes would be answered `-UNCERTAIN`).
+
+### 2026-12-26 · Step 8.7 · The whole server with flushes, under the history checker
+- Decision: most power-loss and crash runs have small memtables and log files, and some the server's own. With its own sizes no such run is long enough to write a table.
+- Each place at which the power fails also gets one state with a torn sector, instead of a higher rate among the random states: where few pieces are loose all states are tried, and those had none.
+- The tables alone are checked by the code that reads them at a start, in a copy, before anything else opens it.
+- The crash harness keeps each deleted log file under a second name, because it takes the time of every write from the log.
+- `power-loss.sh` also makes a few runs with the real limit of 32 MiB, half of them with tables. Before, only the test did.
+- Alternatives considered: a second reader for the tables, only for tests (it would have to follow each change of the format, and the tables are also compared with the clients' commands); reading the time of old writes from the tables (they do not have it, and the check would believe what it checks).
+
+### 2026-12-27 · Step 8.8 · LazyFS with tables and log deletion
+- Decision: on LazyFS the crash harness has the same sizes as without it: small memtables and log files, and one server in five with the shipped sizes. With a torn write the log stays one large file, because LazyFS must be told the file's name before the write.
+- M5 (a table is not synced before the manifest names it) is planted there next to H1 (a log batch is not synced), because tables are what is new. After the planted bugs the clean code runs again.
+- The two levels run side by side, each in its own container with 2 processors.
+- A deleted log file is copied, not linked, when the harness keeps it on another file system than the data.
+- The packages of the image come from Debian's archive as of a fixed day; the base images and LazyFS were fixed already.
+- Alternatives considered: a newer Debian or Ubuntu for the image (LazyFS names only Debian 11 and Ubuntu 20.04 as tested); an option of the server to skip its check for free space (a change of the server for the sake of a test).
+
+### 2026-12-27 · Step 8.9 · The crash harness compares each log record with the command that made it
+- Decision (owner): where several commands without a reply explain what is read, the log's record chooses, and it must match one of them exactly. It never adds a command, a value or an order that no client sent.
+- Records of acknowledged writes are compared in the same way, because it costs nothing more and finds more.
+- What a record must be is worked out in the test code, from the command and the checker's own states. Only where a list or a hash lies, which no client sees, comes from the records before it.
+- Alternatives considered: let the tables choose (then R8 would judge the tables by themselves); keep every way that fits until the end (the ways multiply over the cycles, and a wrong record would still not be noticed).
+
+### 2026-12-27 · Step 8.9 · The flush limits stay
+- Decision: 64 MiB, 256 MiB of log, 2 waiting memtables and 2 threads stay. At full speed no sample had more than one memtable waiting (ADR-011, section 13).
+- A start with a full disk takes over a minute with tiny values. That is left to Sections 9 and 11, and is said in guarantees.md.

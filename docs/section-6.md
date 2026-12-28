@@ -93,7 +93,7 @@ All are in [ADR-004](adr/004-write-ahead-log.md); smaller ones are in the [decis
 ## Known to be missing or limited
 
 - **Power failure and crashes of the operating system** are not tested and not claimed.
-- **The log is never shortened.** It ends at 8 GiB (`--max-log-bytes`), then the server is read-only. Every start reads all of it. Section 8 changes both.
+- **The log is never shortened.** It ends at 8 GiB (`--max-log-bytes`, since step 8.6 `--max-disk-bytes`), then the server is read-only. Every start reads all of it. Section 8 changes both.
 - **All data must fit in memory**, as before.
 - **After any disk error the server needs a restart** before it accepts writes.
 - **Only one Mac, only APFS.** Nothing was run on Linux. Network volumes are refused.
