@@ -1542,3 +1542,12 @@ a "fail". Not changed in this step: it needs a decision about `TestServer` or ab
 - Fix: the packages come from snapshot.debian.org as of 2026-08-01.
 - Regression test: none; the image is built only by hand.
 - Planted or real: real, in a script.
+
+### 2026-12-27 · Step 8.9 · `compat.sh` failed on a slow machine: a reply took longer than it waits
+- Symptom: at `always` the case `hash-of-100000-fields` was "UNLISTED" on the event loop, twice: Strata's answer was empty and the connection open.
+- How found: the closing runs, beside `power-loss.sh` and `crash.sh`.
+- Minimal reproduction: start a server on a loaded machine in Low Power Mode and send one `HSET` of 100,000 fields. The reply comes after about 300 to 540 ms on a new server.
+- Root cause: the tool takes 300 ms without a byte for the end of an answer. The server was only slow: it runs the same code as in step 8.7, and both builds took the same time side by side. The Mac was in Low Power Mode, and the runs beside it were too many.
+- Fix: none in the tool. The same command passed later with less beside it. Such runs belong on a quiet machine without Low Power Mode.
+- Regression test: none.
+- Planted or real: real, in how the tool was run. The server was right.

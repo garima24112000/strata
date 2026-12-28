@@ -12,6 +12,7 @@ Section 6 added the write-ahead log ([ADR-004](docs/adr/004-write-ahead-log.md))
 Section 7 added a simulated disk that loses its power, and a checker that knows what each client was told ([ADR-005](docs/adr/005-power-loss-history-checker.md), [Section 7](docs/section-7.md)).
 [Guarantees](docs/guarantees.md) says what holds after a crash of the process, a power failure, a failed write or sync, a stalled disk and a damaged log, each with its test. The entries for a power failure rest on simulation only, and hold only if
 the disk honours fsync: no real power was cut. A second opinion, the real server on LazyFS, agrees within its limits.
+Section 8 writes committed data into sorted table files in the background and deletes the log files they cover ([ADR-011](docs/adr/011-flush-manifest-checkpoint.md), [Section 8](docs/section-8.md)). All data still has to fit in memory, tables are not merged yet, and a start reads all of them.
 Section 5 added lists, hashes, `INFO`, `DBSIZE` and the client suites ([ADR-010](docs/adr/010-lists-hashes.md)). No measured case became slower, and no large
 read or pop holds up another client longer than Redis does.
 Section 4 added time and expiry, counters, `MGET`, and `MSET` as one write
@@ -36,7 +37,7 @@ answered write is still there (`CrashHarnessTest`). It is tested with
 compatibility.md. Array replies are streamed element by element, so a reply larger than the heap
 (an `MGET` naming one 64 MiB value 40 times) is written without being held whole. An `MSET` is one
 write: no reader sees part of it, and a failed commit leaves none of it. A push or a pop stages only what it changes, whatever the list's length, and popped elements are
-sent only after the pop is committed. Planted bugs (144 so far)
+sent only after the pop is committed. Planted bugs (175 so far)
 are checked with `scripts/planted.sh` (below). Every test has a time limit. Nothing is claimed
 about performance, and about durability only what [guarantees.md](docs/guarantees.md) says.
 
@@ -162,7 +163,7 @@ order of the writes. `scripts/ci.sh` runs 10 such kills for each level; the long
 ([ADR-005](docs/adr/005-power-loss-history-checker.md)). `scripts/ci.sh` makes a few of these runs at each level and on both connection layers; 1,000 at each level
 (`--runs 1000`) must pass before a section that changes the log closes. A failure keeps the history of the run, the disk's files and an explanation.
 
-`scripts/lazyfs.sh` runs the crash harness on LazyFS, a file system for Linux that forgets what was not synced. It needs Docker, already running, and never starts it. By hand only. Last run in step 8.8; what it can and cannot show is in [Guarantees](docs/guarantees.md).
+`scripts/lazyfs.sh` runs the crash harness on LazyFS, a file system for Linux that forgets what was not synced. It needs Docker, already running, and never starts it. By hand only. Last run in step 8.9; what it can and cannot show is in [Guarantees](docs/guarantees.md).
 
 `scripts/clients.sh` tests the server with redis-py, a Python client library, on both connection layers. The
 packages are pinned with hashes and installed once into `build/clients/`. `scripts/clients.sh --upstream` runs
@@ -344,6 +345,7 @@ piece 2: 3 bytes 'K\x0d\x0a'
 - [Week 1](docs/week-1.md): what Sections 1 to 5 built, what was measured, and what is missing
 - [Section 6](docs/section-6.md): the write-ahead log: what was built, checked and measured, and what is missing
 - [Section 7](docs/section-7.md): power loss and the history checker: what was built, checked and found, and what is missing
+- [Section 8](docs/section-8.md): flush, manifest and checkpoint: what was built, checked, measured and found, and what is missing
 - [Guarantees](docs/guarantees.md): what holds after each failure type
 - [Compatibility](docs/compatibility.md): supported command subset
 - [Architecture decision records](docs/adr/README.md)

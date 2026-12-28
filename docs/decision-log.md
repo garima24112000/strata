@@ -898,3 +898,13 @@ Undecided. Each is settled by the step named, and the answer is then recorded as
 - A deleted log file is copied, not linked, when the harness keeps it on another file system than the data.
 - The packages of the image come from Debian's archive as of a fixed day; the base images and LazyFS were fixed already.
 - Alternatives considered: a newer Debian or Ubuntu for the image (LazyFS names only Debian 11 and Ubuntu 20.04 as tested); an option of the server to skip its check for free space (a change of the server for the sake of a test).
+
+### 2026-12-27 · Step 8.9 · The crash harness compares each log record with the command that made it
+- Decision (owner): where several commands without a reply explain what is read, the log's record chooses, and it must match one of them exactly. It never adds a command, a value or an order that no client sent.
+- Records of acknowledged writes are compared in the same way, because it costs nothing more and finds more.
+- What a record must be is worked out in the test code, from the command and the checker's own states. Only where a list or a hash lies, which no client sees, comes from the records before it.
+- Alternatives considered: let the tables choose (then R8 would judge the tables by themselves); keep every way that fits until the end (the ways multiply over the cycles, and a wrong record would still not be noticed).
+
+### 2026-12-27 · Step 8.9 · The flush limits stay
+- Decision: 64 MiB, 256 MiB of log, 2 waiting memtables and 2 threads stay. At full speed no sample had more than one memtable waiting (ADR-011, section 13).
+- A start with a full disk takes over a minute with tiny values. That is left to Sections 9 and 11, and is said in guarantees.md.

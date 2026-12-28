@@ -4,7 +4,7 @@ Purpose: how committed writes move from memory into table files, when a log file
 
 - Status: Accepted (2026-12-25)
 - Date: 2026-12-25
-- Step: 8.1 (design), 8.2 (table and manifest files), 8.3 (memtables), 8.4 (flush and start), 8.5 (log deletion), 8.6 (limits and errors), 8.7 (whole-server runs, R8); the rest in steps 8.8 and 8.9 (section 12)
+- Step: 8.1 (design), 8.2 (table and manifest files), 8.3 (memtables), 8.4 (flush and start), 8.5 (log deletion), 8.6 (limits and errors), 8.7 (whole-server runs, R8), 8.8 (LazyFS), 8.9 (closing runs). All steps of section 12 are done
 - Issues: [B4 (#5)](https://github.com/garima24112000/strata/issues/5). Builds on ADR-002, ADR-003, ADR-004, ADR-005, ADR-009 and ADR-010
 
 ## Context
@@ -627,14 +627,27 @@ LazyFS can check steps 2 and 5 of the sync order. It cannot check the directory 
 
 | # | Question | Settled in |
 |---|---|---|
-| 1 | What an entry in a memtable is charged, and whether the second structure slows the executor by 10% or more (ADR-001's limit for a real difference) | The charge: settled in step 8.3 (section 1). The executor: settled in step 8.3 (section 8), the design stays; `HSET` is measured again in step 8.9 |
-| 2 | Are 64 MiB, 256 MiB, 2 waiting memtables and 2 threads right? They are computed, not measured | Step 8.9 |
-| 3 | How long does a start take with many tables, up to the cap? | Step 8.9 |
+| 1 | What an entry in a memtable is charged, and whether the second structure slows the executor by 10% or more (ADR-001's limit for a real difference) | The charge: settled in step 8.3 (section 1). The executor: settled in step 8.3 (section 8), the design stays. `HSET` for the whole server was -8.7% (e3b6b8a), under the limit but close to it. Step 8.9 could not repeat it, because the machine was not quiet; it stays open |
+| 2 | Are 64 MiB, 256 MiB, 2 waiting memtables and 2 threads right? They are computed, not measured | Settled in step 8.9: they stay (below) |
+| 3 | How long does a start take with many tables, up to the cap? | Measured in step 8.9: up to 77 s (below) |
 | 4 | Does LazyFS run here at all? | Settled in step 8.8: yes (ADR-005, section 7) |
 | 5 | How `DBSIZE` counts when a lookup can be a disk read | Section 9's design |
 | 6 | Where the value comes from when an `EXPIRE` changes a string that is only on disk: read it for the memtable, or store the expiry alone | Section 9's design |
 | 7 | The block size, and the bloom filter's format | Section 9's design |
 | 8 | What limits the disk once compaction exists | Section 11's design |
+
+### As built (step 8.9)
+
+**The flush limits stay as they are** ([results log](../../results/results-log.md), 2026-12-27, 9ce7483). The server was filled as fast as `redis-benchmark` can, with large and tiny values and with one key overwritten.
+
+- **64 MiB and 2 waiting:** at most one memtable was waiting in every sample, the gate never closed, and the charge stayed at or under 122 MiB. So the disk keeps up, and the limits are a reserve for a slower one.
+- **256 MiB of log:** it is what freezes a memtable when few keys are overwritten. The log then stayed under 260 MiB.
+- **2 threads:** one would have been enough for flushes. The second is there for compaction (Section 11).
+- **What this does not show:** a slow disk. There the gate was only tried with writes that are slowed on purpose (`RealGateTest`).
+- **A side effect:** with tiny values most of the charge is overhead, so 64 MiB make a table of only about 14 MB, and 8 GiB hold about 600 of them.
+
+**A start reads every table, and that takes long when the disk is full:** 15 to 20 s with 146 tables of 1,000-byte values, 71 to 77 s with 606 tables of 3-byte values, both at the limit of 8 GiB. With 1,000 tables and a higher limit it was 107 to 112 s. Most of the
+entries read are old versions of a few keys. The heap follows the live data, not the number of tables: at most 2.2 GiB were in use for about 1 GB of values, and 1.1 GiB for a million tiny ones, with 100 tables as with 1,000. Merging tables (Section 11) and a start that does not read them all (Section 9) are the answer; no limit here changes for it.
 
 ## Decision (summary)
 
